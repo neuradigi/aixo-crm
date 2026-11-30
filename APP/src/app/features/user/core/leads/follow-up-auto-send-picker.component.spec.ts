@@ -6,24 +6,40 @@ import { FollowUpAutoSendPickerComponent } from './follow-up-auto-send-picker.co
 import { AutoSendSummary, LeadsApiService } from './leads-api.service';
 
 /**
- * follow-up-auto-send Steps 8, 10, 11 — the Update Status auto-send picker:
- * only usable templates are requested, an opted-out / address-less contact
- * blocks the picker, an existing scheduled message makes the choice wait
- * for Replace / Keep, an own send time travels with the choice, and the
- * preview shows the template filled with the lead's details.
+ * follow-up-auto-send Steps 8, 10, 11 + update-status-refresh Step 3 — the
+ * Update Status auto-send picker: only usable templates are requested and
+ * only those the server marks auto-send-ready are offered (the rest are
+ * counted in a note), each row carries a category · language · opening
+ * hint, an opted-out / address-less contact blocks the picker (judged on
+ * the form's live phone / email), an existing scheduled message makes the
+ * choice wait for Replace / Keep, an own send time travels with the
+ * choice, and the preview shows the template filled with the lead's
+ * details.
  */
 describe('FollowUpAutoSendPickerComponent', () => {
   let fixture: ComponentFixture<FollowUpAutoSendPickerComponent>;
   let listCalls: unknown[];
   let pending: AutoSendSummary | null;
   let previewCalls: [string, string][];
+  let items: Record<string, unknown>[];
 
   const template = {
     id: 't1',
     name: 'Following up',
-    body_text: 'Hi {{contact.first_name}}',
+    category: 'marketing',
+    language: 'en',
+    body_text: '\nHi {{contact.first_name}},\nthanks for visiting.',
     body_html: null,
     subject: null,
+    auto_send_ready: true,
+  };
+  const needsValues = {
+    ...template,
+    id: 't2',
+    name: 'Numbered',
+    body_text: 'Hi {{1}}',
+    auto_send_ready: false,
+    auto_send_blocker: 'template_needs_values',
   };
 
   function setup(contact: Record<string, unknown>, channel: 'whatsapp' | 'email' = 'whatsapp') {
@@ -37,7 +53,7 @@ describe('FollowUpAutoSendPickerComponent', () => {
           useValue: {
             list: (q: unknown) => {
               listCalls.push(q);
-              return of({ items: [template], total: 1, limit: 200, offset: 0 });
+              return of({ items, total: items.length, limit: 200, offset: 0 });
             },
           },
         },
@@ -72,8 +88,59 @@ describe('FollowUpAutoSendPickerComponent', () => {
     fixture.detectChanges();
   }
 
+  function options(): { value: string; label: string; description?: string }[] {
+    return (
+      fixture.componentInstance as unknown as {
+        options(): { value: string; label: string; description?: string }[];
+      }
+    ).options();
+  }
+
+  function text(): string {
+    return (fixture.nativeElement as HTMLElement).textContent ?? '';
+  }
+
   beforeEach(() => {
     pending = null;
+    items = [template];
+  });
+
+  it('offers only auto-send-ready templates, with a category · language · opening hint', () => {
+    items = [template, needsValues, { ...template, id: 't3', auto_send_ready: undefined }];
+    setup({ phone: '+919000000001', whatsapp_opt_in_status: 'implicit' });
+    expect(options().map((o) => o.value)).toEqual(['', 't1']);
+    expect(options()[1].description).toBe('Marketing · en · Hi {{contact.first_name}},');
+    expect(text()).toContain("2 templates hidden — they have fields auto-send can't fill in.");
+  });
+
+  it('says one template is hidden, and nothing when none are', () => {
+    items = [template, needsValues];
+    setup({ phone: '+919000000001', whatsapp_opt_in_status: 'implicit' });
+    expect(text()).toContain("1 template hidden — it has fields auto-send can't fill in.");
+    TestBed.resetTestingModule();
+    items = [template];
+    setup({ phone: '+919000000001', whatsapp_opt_in_status: 'implicit' });
+    expect(text()).not.toContain('hidden');
+  });
+
+  it('explains when every template is hidden', () => {
+    items = [needsValues];
+    setup({ phone: '+919000000001', whatsapp_opt_in_status: 'implicit' });
+    expect(text()).toContain('None of your WhatsApp templates can be sent automatically');
+    expect(fixture.nativeElement.querySelector('crm-mobile-select')).toBeNull();
+  });
+
+  it("judges the address on the form's live phone, not the saved contact", () => {
+    setup({ phone: null, whatsapp_opt_in_status: 'implicit' });
+    expect(text()).toContain('Add a phone number');
+    fixture.componentRef.setInput('phone', '+919000000001');
+    fixture.detectChanges();
+    expect(text()).not.toContain('Add a phone number');
+    pick('t1');
+    expect(fixture.componentInstance.choice()?.templateId).toBe('t1');
+    fixture.componentRef.setInput('phone', '');
+    fixture.detectChanges();
+    expect(fixture.componentInstance.choice()).toBeNull();
   });
 
   it('asks only for published, active, Meta-approved WhatsApp templates', () => {

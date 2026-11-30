@@ -306,6 +306,17 @@ export class UpdateStatusModalComponent {
     void this.formValue();
     return this.form.dirty;
   });
+  /** Phone / email as they stand in the form (locked shared-contact
+   *  fields included) — the auto-send picker checks the address on
+   *  these, since the save applies contact edits before scheduling. */
+  protected readonly formPhone = computed(() => {
+    void this.formValue();
+    return this.form.controls.contact_phone.value;
+  });
+  protected readonly formEmail = computed(() => {
+    void this.formValue();
+    return this.form.controls.contact_email.value;
+  });
   /** The follow-up channel when it can carry an auto-message. */
   protected readonly autoSendChannel = computed<AutoSendChannel | null>(() => {
     const type = this.formValue()?.next_follow_up_type;

@@ -92,6 +92,11 @@ describe('AutoSendBadgeComponent', () => {
     expect(text()).toContain('the contact opted out');
   });
 
+  it('explains a template auto-send could not fill', () => {
+    setup({ ...base, status: 'skipped', reason: 'template_needs_values' });
+    expect(text()).toContain("the template has fields auto-send can't fill in");
+  });
+
   it('cancels after confirming and emits the new state', async () => {
     setup(base);
     const emitted: AutoSendSummary[] = [];

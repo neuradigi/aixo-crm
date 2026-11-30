@@ -82,6 +82,12 @@ export interface TemplateRead {
    *  for rejected WA rows; `null` for every other case. Drives the
    *  library + campaign picker tooltip on the status badge. */
   external_rejection_reason: string | null;
+  /** update-status-refresh — can this template go out with no typed-in
+   *  values (follow-up auto-send)? Set by the list / single read for
+   *  WhatsApp and email; absent or `null` means "not worked out", never
+   *  "ready". `auto_send_blocker` is the reason code when not ready. */
+  auto_send_ready?: boolean | null;
+  auto_send_blocker?: string | null;
   external_provider_id: string | null;
   current_version: number;
   created_by_user_id: string | null;

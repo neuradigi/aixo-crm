@@ -308,6 +308,8 @@
               class="block sm:col-span-2"
               [leadId]="lead().id"
               [contact]="contact()"
+              [phone]="formPhone()"
+              [email]="formEmail()"
               [channel]="autoSendChannel()"
               [dueAt]="form.controls.next_follow_up_at.value"
               [minAt]="followUpMin"

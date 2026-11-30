@@ -17,7 +17,11 @@ import { catchError, of } from 'rxjs';
 import { Contact } from '../contacts/contacts-api.service';
 import { MobileDateTimeComponent } from '../shared/forms/mobile-datetime.component';
 import { MobileSelectComponent, MobileSelectOption } from '../shared/forms/mobile-select.component';
-import { TemplateRead, TemplatesApiService } from '../templates/templates-api.service';
+import {
+  TemplateCategory,
+  TemplateRead,
+  TemplatesApiService,
+} from '../templates/templates-api.service';
 import { AutoSendPreview, AutoSendSummary, LeadsApiService } from './leads-api.service';
 
 export type AutoSendChannel = 'whatsapp' | 'email';
@@ -40,6 +44,23 @@ const SEND_WHEN_OPTIONS: MobileSelectOption[] = [
   { value: 'follow_up', label: 'At the follow-up time' },
   { value: 'custom', label: 'At a different time' },
 ];
+const CATEGORY_LABEL: Record<TemplateCategory, string> = {
+  marketing: 'Marketing',
+  transactional: 'Transactional',
+  service: 'Service',
+};
+
+/** "Marketing · en · Hi {{contact.first_name}}, your visit…" — the hint
+ *  line under a template's name: category, language, and the subject
+ *  (email) or the body's first non-blank line. */
+function describeTemplate(t: TemplateRead): string {
+  const opening =
+    (t.subject || t.body_text)
+      .split('\n')
+      .map((line) => line.trim())
+      .find((line) => line) ?? '';
+  return [CATEGORY_LABEL[t.category], t.language, opening].filter(Boolean).join(' · ');
+}
 
 /**
  * "Auto-send template (optional)" for a WhatsApp / Email follow-up in the
@@ -65,6 +86,11 @@ const SEND_WHEN_OPTIONS: MobileSelectOption[] = [
 
       @if (blockedReason(); as reason) {
         <p class="mt-2 text-xs text-muted">{{ reason }}</p>
+      } @else if (allHidden()) {
+        <p class="mt-2 text-xs text-muted">
+          None of your {{ channelLabel() }} templates can be sent automatically — each has fields
+          auto-send can't fill in.
+        </p>
       } @else {
         <crm-mobile-select
           class="mt-1.5 block"
@@ -76,6 +102,12 @@ const SEND_WHEN_OPTIONS: MobileSelectOption[] = [
           ariaLabel="Auto-send template"
           (valueChange)="onPick($event)"
         />
+        @if (hiddenNote(); as note) {
+          <p class="mt-1 flex items-start gap-1 text-[11px] text-faint">
+            <lucide-icon name="info" class="mt-px h-3 w-3 shrink-0" />
+            <span>{{ note }}</span>
+          </p>
+        }
 
         @if (selected()) {
           <div class="mt-2 grid gap-2 sm:grid-cols-2">
@@ -187,6 +219,11 @@ const SEND_WHEN_OPTIONS: MobileSelectOption[] = [
 export class FollowUpAutoSendPickerComponent {
   readonly leadId = input.required<string>();
   readonly contact = input<Contact | null>(null);
+  /** The contact's phone / email as currently in the form — the save
+   *  applies contact edits before scheduling, so these decide whether
+   *  there is an address. `null` falls back to the saved contact. */
+  readonly phone = input<string | null>(null);
+  readonly email = input<string | null>(null);
   readonly channel = input<AutoSendChannel | null>(null);
   /** The follow-up time as the date picker emits it (local, no zone). */
   readonly dueAt = input<string>('');
@@ -219,9 +256,33 @@ export class FollowUpAutoSendPickerComponent {
     return ch ? (this.templatesByChannel()[ch] ?? []) : [];
   });
 
+  /** Templates auto-send can fill on its own; the server works it out
+   *  per template, and anything not confirmed ready stays hidden. */
+  protected readonly sendable = computed<TemplateRead[]>(() =>
+    this.templates().filter((t) => t.auto_send_ready === true),
+  );
+  private readonly hiddenCount = computed(() => this.templates().length - this.sendable().length);
+  protected readonly hiddenNote = computed<string | null>(() => {
+    const n = this.hiddenCount();
+    if (n === 0) return null;
+    return n === 1
+      ? "1 template hidden — it has fields auto-send can't fill in."
+      : `${n} templates hidden — they have fields auto-send can't fill in.`;
+  });
+  protected readonly allHidden = computed(
+    () => !this.loading() && this.templates().length > 0 && this.sendable().length === 0,
+  );
+  protected readonly channelLabel = computed(() =>
+    this.channel() === 'email' ? 'email' : 'WhatsApp',
+  );
+
   protected readonly options = computed<MobileSelectOption[]>(() => [
     { value: '', label: "Don't send automatically" },
-    ...this.templates().map((t) => ({ value: t.id, label: t.name })),
+    ...this.sendable().map((t) => ({
+      value: t.id,
+      label: t.name,
+      description: describeTemplate(t),
+    })),
   ]);
 
   protected readonly placeholder = computed(() =>
@@ -229,7 +290,7 @@ export class FollowUpAutoSendPickerComponent {
   );
 
   protected readonly selected = computed<TemplateRead | null>(
-    () => this.templates().find((t) => t.id === this.templateId()) ?? null,
+    () => this.sendable().find((t) => t.id === this.templateId()) ?? null,
   );
 
   /** The chosen template filled with this lead's details, once loaded. */
@@ -268,12 +329,16 @@ export class FollowUpAutoSendPickerComponent {
     if (!c || !ch) return null;
     if (c.anonymised_at) return 'This contact was anonymised and can no longer be messaged.';
     if (ch === 'whatsapp') {
-      if (!c.phone) return 'Add a phone number to the contact to send WhatsApp automatically.';
+      if (!(this.phone() ?? c.phone)?.trim()) {
+        return 'Add a phone number to the contact to send WhatsApp automatically.';
+      }
       if (c.whatsapp_opt_in_status === 'opted_out') {
         return 'This contact has opted out of WhatsApp.';
       }
     } else {
-      if (!c.email) return 'Add an email address to the contact to send email automatically.';
+      if (!(this.email() ?? c.email)?.trim()) {
+        return 'Add an email address to the contact to send email automatically.';
+      }
       if (c.email_opt_in_status === 'opted_out') return 'This contact has opted out of email.';
     }
     return null;
@@ -296,6 +361,13 @@ export class FollowUpAutoSendPickerComponent {
     effect(() => {
       this.channel();
       untracked(() => this.reset());
+    });
+
+    // Typing or clearing the phone / email in the form can block or
+    // unblock the send — re-tell the modal.
+    effect(() => {
+      this.blockedReason();
+      untracked(() => this.emit());
     });
 
     // The person's existing scheduled auto-message, if any.

@@ -46,6 +46,10 @@ export interface MobileSelectOption {
    *  the native `<optgroup>` behaviour. Options without a `group` render
    *  ungrouped (also legal). */
   readonly group?: string;
+  /** Optional muted second line under the label (one line, truncated) —
+   *  context that helps choose, e.g. a template's category and opening
+   *  words. Rendered as plain text. Search still matches the label. */
+  readonly description?: string;
 }
 
 @Component({
@@ -120,7 +124,14 @@ export interface MobileSelectOption {
                 [class.hover:bg-surface-2]="opt.value !== currentValue()"
                 (click)="pick(opt.value)"
               >
-                {{ opt.label }}
+                @if (opt.description) {
+                  <span class="flex min-w-0 flex-col">
+                    <span class="truncate">{{ opt.label }}</span>
+                    <span class="truncate text-[11px] text-faint">{{ opt.description }}</span>
+                  </span>
+                } @else {
+                  {{ opt.label }}
+                }
               </button>
             } @empty {
               <div class="px-2 py-3 text-center text-xs text-faint">No matches</div>
