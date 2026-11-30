@@ -30,7 +30,7 @@ from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.permissions.models import Permission, Role, RolePermission
-from src.app.core.users.models import OrganizationMember
+from src.app.core.users.models import OrganizationMember, User
 
 # --- Permission registry ------------------------------------------------
 
@@ -293,26 +293,29 @@ async def list_user_ids_with_permission(
     org_id: uuid.UUID,
     permission_key: str,
 ) -> list[uuid.UUID]:
-    """All active user ids in ``org_id`` whose role grants ``permission_key``.
+    """Legacy-UUID ids of the active members of ``org_id`` whose role
+    grants ``permission_key`` — the ids notifications are addressed to.
 
     Powers cross-module fan-out notifications (e.g. "a template was
     submitted for review — notify everyone who can approve it").
     Returns an empty list when nobody holds the key — the notifier
     should handle that gracefully (usually a no-op)."""
     stmt = (
-        select(OrganizationMember.user_id)
-        .join(Role, Role.id == OrganizationMember.role_id)
-        .join(RolePermission, RolePermission.role_id == Role.id)
+        select(User.legacy_uuid)
+        .join(OrganizationMember, OrganizationMember.user_member_id == User.id)
+        .join(RolePermission, RolePermission.role_id == OrganizationMember.role_id)
         .join(Permission, Permission.id == RolePermission.permission_id)
         .where(
-            OrganizationMember.org_id == org_id,
+            OrganizationMember.organization_id == org_id,
             OrganizationMember.is_active.is_(True),
+            OrganizationMember.status == "active",
+            User.legacy_uuid.is_not(None),
             Permission.key == permission_key,
         )
         .distinct()
     )
     result = await session.execute(stmt)
-    return [row for row in result.scalars().all()]
+    return list(result.scalars().all())
 
 
 __all__ = [

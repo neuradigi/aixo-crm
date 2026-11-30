@@ -32,7 +32,7 @@ from sqlalchemy import text as sql_text
 from src.app.core.conversations.models import ConversationChannel
 from src.app.core.templates import data_access as templates_da
 from src.app.core.templates import service as templates_service
-from src.app.core.templates import sync as templates_sync
+from src.app.core.templates import sync_service as templates_sync
 from src.app.core.templates.exceptions import TemplateError
 from src.app.core.templates.models import (
     MessageTemplateReview,
@@ -84,12 +84,14 @@ async def _make_wa_template(test_db, *, org_id, external_status=None):
     return template
 
 
-async def _make_wa_extension(test_db, *, org_id, message_template_id, meta_template_id="meta-1"):
+async def _make_wa_extension(
+    test_db, *, org_id, message_template_id, meta_template_id="meta-1", integration_id=None
+):
     """Insert a `tbl_whatsapp_templates` row (under a connected WhatsApp
     integration — `integration_id` is NOT NULL) pointed at the central
     template. Returns the row id so callers can poke at it."""
     wa_id = uuid.uuid4()
-    integration_id = uuid.uuid4()
+    integration_id = integration_id or uuid.uuid4()
     await test_db.execute(
         sql_text(
             """
@@ -125,19 +127,22 @@ async def _make_wa_extension(test_db, *, org_id, message_template_id, meta_templ
     return wa_id
 
 
+_INTEGRATION_ID = uuid.uuid4()
+
+
 def _patch_wa_bundle():
-    """Patch the WA `get_active_config` + `decrypt` chain so the
-    sync resolver returns a fake bundle without needing a real
-    integrations row."""
-    integration = SimpleNamespace(access_token_enc=b"encrypted-token")
+    """Patch the `get_active_config` + `decrypt` names the sync service
+    calls so it gets a fake bundle — the integration id is the one
+    ``_make_wa_extension(..., integration_id=_INTEGRATION_ID)`` rows use."""
+    integration = SimpleNamespace(id=_INTEGRATION_ID, access_token_enc=b"encrypted-token")
     config = SimpleNamespace(api_version="v19.0", waba_id="waba-1")
     return [
         patch(
-            "src.app.core.integrations.whatsapp.connect.get_active_config",
+            "src.app.core.templates.sync_service.get_active_config",
             new=AsyncMock(return_value=(integration, config)),
         ),
         patch(
-            "src.app.core.integrations.crypto.decrypt",
+            "src.app.core.templates.sync_service.decrypt",
             return_value="plain-token",
         ),
     ]
@@ -152,7 +157,9 @@ async def test_sync_status_calls_meta_for_wa_template(test_db, org_id):
     template = await _make_wa_template(
         test_db, org_id=org_id, external_status=TemplateExternalStatus.pending
     )
-    await _make_wa_extension(test_db, org_id=org_id, message_template_id=template.id)
+    await _make_wa_extension(
+        test_db, org_id=org_id, message_template_id=template.id, integration_id=_INTEGRATION_ID
+    )
     fake_get = AsyncMock(return_value={"status": "APPROVED"})
     with (
         _patch_wa_bundle()[0],
@@ -175,13 +182,16 @@ async def test_sync_status_calls_meta_for_wa_template(test_db, org_id):
     assert kwargs["meta_template_id"] == "meta-1"
 
 
-async def test_sync_status_writes_central_status(test_db, org_id):
-    """Sync persists Meta's verdict onto the central row + writes a
-    review row of action=external_sync."""
+async def test_sync_status_writes_central_status_and_no_review_row(test_db, org_id):
+    """Sync persists Meta's verdict onto the central row and writes no
+    review row (templates-page-refresh Step 5 — a sync row used to
+    replace "Approved by" in the editor)."""
     template = await _make_wa_template(
         test_db, org_id=org_id, external_status=TemplateExternalStatus.pending
     )
-    await _make_wa_extension(test_db, org_id=org_id, message_template_id=template.id)
+    await _make_wa_extension(
+        test_db, org_id=org_id, message_template_id=template.id, integration_id=_INTEGRATION_ID
+    )
     with (
         _patch_wa_bundle()[0],
         _patch_wa_bundle()[1],
@@ -212,8 +222,79 @@ async def test_sync_status_writes_central_status(test_db, org_id):
         .scalars()
         .all()
     )
-    assert len(reviews) == 1
-    assert "approved" in (reviews[0].note or "")
+    assert reviews == []
+
+
+async def test_sync_status_updates_submission_status_and_quality(test_db, org_id):
+    """The per-template sync writes what the webhook writes — the WA
+    row's submission status too — plus Meta's quality rating."""
+    from src.app.core.integrations.whatsapp.models import (
+        WhatsAppTemplate,
+        WhatsAppTemplateSubmissionStatus,
+    )
+
+    template = await _make_wa_template(
+        test_db, org_id=org_id, external_status=TemplateExternalStatus.pending
+    )
+    await _make_wa_extension(
+        test_db, org_id=org_id, message_template_id=template.id, integration_id=_INTEGRATION_ID
+    )
+    meta_body = {"status": "APPROVED", "quality_score": {"score": "GREEN", "date": 1764400000}}
+    with (
+        _patch_wa_bundle()[0],
+        _patch_wa_bundle()[1],
+        patch(
+            "src.app.core.integrations.whatsapp.meta_graph_client.MetaGraphClient.get_message_template",
+            new=AsyncMock(return_value=meta_body),
+        ),
+        patch("src.app.core.audit.log", new=AsyncMock(return_value=None)),
+    ):
+        await templates_sync.sync_external_status(
+            test_db,
+            org_id=org_id,
+            template_id=template.id,
+            user_id=None,
+            app_id="app",
+            app_secret="secret",
+        )
+    wa_row = (
+        await test_db.execute(
+            select(WhatsAppTemplate).where(WhatsAppTemplate.message_template_id == template.id)
+        )
+    ).scalar_one()
+    await test_db.refresh(wa_row)
+    assert wa_row.submission_status == WhatsAppTemplateSubmissionStatus.approved
+    assert wa_row.quality_score == "GREEN"
+
+
+async def test_sync_status_turns_a_meta_error_into_meta_unavailable(test_db, org_id):
+    from src.app.core.integrations.whatsapp.exceptions import MetaUnavailable
+    from src.app.core.integrations.whatsapp.meta_graph_client import MetaGraphError
+
+    template = await _make_wa_template(
+        test_db, org_id=org_id, external_status=TemplateExternalStatus.pending
+    )
+    await _make_wa_extension(
+        test_db, org_id=org_id, message_template_id=template.id, integration_id=_INTEGRATION_ID
+    )
+    meta_error = MetaGraphError(http_status=502, meta_code=1, user_message="Unknown error")
+    with (
+        _patch_wa_bundle()[0],
+        _patch_wa_bundle()[1],
+        patch(
+            "src.app.core.integrations.whatsapp.meta_graph_client.MetaGraphClient.get_message_template",
+            new=AsyncMock(side_effect=meta_error),
+        ),
+        pytest.raises(MetaUnavailable),
+    ):
+        await templates_sync.sync_external_status(
+            test_db,
+            org_id=org_id,
+            template_id=template.id,
+            user_id=None,
+            app_id="app",
+            app_secret="secret",
+        )
 
 
 # --- webhook handler --------------------------------------------------
@@ -229,7 +310,9 @@ async def test_webhook_status_update_writes_central_row(test_db, org_id):
     template = await _make_wa_template(
         test_db, org_id=org_id, external_status=TemplateExternalStatus.pending
     )
-    await _make_wa_extension(test_db, org_id=org_id, message_template_id=template.id)
+    await _make_wa_extension(
+        test_db, org_id=org_id, message_template_id=template.id, integration_id=_INTEGRATION_ID
+    )
     # Patch the audit shim so the test isn't entangled with the audit
     # pipeline (audit.log opens its own session).
     with patch(
@@ -261,7 +344,9 @@ async def test_webhook_status_rejected_emits_notification(test_db, org_id):
     template = await _make_wa_template(
         test_db, org_id=org_id, external_status=TemplateExternalStatus.pending
     )
-    await _make_wa_extension(test_db, org_id=org_id, message_template_id=template.id)
+    await _make_wa_extension(
+        test_db, org_id=org_id, message_template_id=template.id, integration_id=_INTEGRATION_ID
+    )
     notify_mock = AsyncMock(return_value=None)
     with (
         patch(
@@ -289,31 +374,23 @@ async def test_webhook_status_rejected_emits_notification(test_db, org_id):
 
 
 async def test_celery_task_picks_up_pending_only(test_db, org_id):
-    """`list_pending_external` returns only pending + paused rows.
-    Approved + draft + archived are excluded so the sweep doesn't
-    poll Meta for stable values."""
-    # pending
-    pending = await _make_wa_template(
-        test_db, org_id=org_id, external_status=TemplateExternalStatus.pending
-    )
-    # paused
-    paused = await _make_wa_template(
-        test_db, org_id=org_id, external_status=TemplateExternalStatus.paused
-    )
-    paused.name = "WA Paused"
-    await test_db.commit()
-    # approved (must be skipped)
-    approved = await _make_wa_template(
-        test_db, org_id=org_id, external_status=TemplateExternalStatus.approved
-    )
-    approved.name = "WA Approved"
-    await test_db.commit()
+    """The sweep's worklist holds the Meta ids of pending + paused
+    WhatsApp templates only — approved ones are stable, so the sweep
+    doesn't poll Meta for them."""
+    for status, meta_id in (
+        (TemplateExternalStatus.pending, "meta-pending"),
+        (TemplateExternalStatus.paused, "meta-paused"),
+        (TemplateExternalStatus.approved, "meta-approved"),
+    ):
+        template = await _make_wa_template(test_db, org_id=org_id, external_status=status)
+        template.name = f"WA {status.value}"
+        await test_db.commit()
+        await _make_wa_extension(
+            test_db, org_id=org_id, message_template_id=template.id, meta_template_id=meta_id
+        )
 
-    rows = await templates_da.list_pending_external(test_db, org_id=org_id)
-    ids = {r.id for r in rows}
-    assert pending.id in ids
-    assert paused.id in ids
-    assert approved.id not in ids
+    meta_ids = await templates_da.list_pending_meta_template_ids(test_db, org_id=org_id)
+    assert sorted(meta_ids) == ["meta-paused", "meta-pending"]
 
 
 # --- manual refresh end-to-end ---------------------------------------
@@ -326,7 +403,9 @@ async def test_manual_refresh_updates_external_status(test_db, org_id):
     template = await _make_wa_template(
         test_db, org_id=org_id, external_status=TemplateExternalStatus.pending
     )
-    await _make_wa_extension(test_db, org_id=org_id, message_template_id=template.id)
+    await _make_wa_extension(
+        test_db, org_id=org_id, message_template_id=template.id, integration_id=_INTEGRATION_ID
+    )
     with (
         _patch_wa_bundle()[0],
         _patch_wa_bundle()[1],
@@ -340,7 +419,7 @@ async def test_manual_refresh_updates_external_status(test_db, org_id):
             ),
         ),
         patch(
-            "src.app.core.templates.sync.notify_external_status_change",
+            "src.app.core.integrations.whatsapp.template_sync_service.notify_external_status_change",
             new=AsyncMock(return_value=None),
         ),
     ):

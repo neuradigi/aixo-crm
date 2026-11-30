@@ -47,7 +47,7 @@ from src.app.core.templates.models import (
     TemplateExternalStatus,
     TemplateInternalStatus,
 )
-from src.app.core.templates.sync import (
+from src.app.core.templates.status_notifications import (
     notify_external_status_change,
     notify_external_status_digest,
 )

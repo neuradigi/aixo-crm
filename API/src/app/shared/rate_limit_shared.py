@@ -31,10 +31,10 @@ Design notes:
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections import defaultdict, deque
-from typing import Deque
 
 from redis import asyncio as aioredis
 
@@ -92,9 +92,7 @@ def _redis() -> aioredis.Redis | None:
 def _log_fallback_once(reason: str) -> None:
     global _redis_disabled_logged
     if not _redis_disabled_logged:
-        logger.warning(
-            "rate_limit_shared: falling back to in-process store (%s)", reason
-        )
+        logger.warning("rate_limit_shared: falling back to in-process store (%s)", reason)
         _redis_disabled_logged = True
 
 
@@ -156,13 +154,35 @@ async def is_on_cooldown(key: str) -> bool:
         return expiry is not None and expiry > now
 
 
+async def cooldown_remaining_seconds(key: str) -> int:
+    """Whole seconds left on ``key``'s cooldown (rounded up), 0 when it
+    isn't held — what a 429 tells the caller to wait. Same Redis /
+    in-process paths as :func:`acquire_cooldown`."""
+    redis_key = f"{_KEY_PREFIX}cd:{key}"
+    client = _redis()
+    if client is not None:
+        try:
+            remaining_ms = await client.pttl(redis_key)
+            # PTTL is -2 for a missing key and -1 for one without a TTL.
+            return max(0, math.ceil(int(remaining_ms) / 1000))
+        except Exception as exc:  # pragma: no cover — defensive
+            _log_fallback_once(f"cooldown redis error: {exc}")
+
+    now = time.monotonic()
+    with _INPROC_COOLDOWN_LOCK:
+        expiry = _INPROC_COOLDOWN.get(key)
+    if expiry is None or expiry <= now:
+        return 0
+    return math.ceil(expiry - now)
+
+
 # --- Sliding-window rate limit (K.68 quick-link redirect) -----------------
 #
 # ``rate_hit`` returns True when the caller is UNDER the limit and
 # should be allowed through; False when they're OVER and should be
 # blocked (429 / etc.).
 
-_INPROC_WINDOWS: dict[str, Deque[float]] = defaultdict(deque)
+_INPROC_WINDOWS: dict[str, deque[float]] = defaultdict(deque)
 _INPROC_WINDOW_LOCK = threading.Lock()
 
 
@@ -209,4 +229,4 @@ async def rate_hit(key: str, limit: int, window_seconds: int) -> bool:
         return True
 
 
-__all__ = ["acquire_cooldown", "is_on_cooldown", "rate_hit"]
+__all__ = ["acquire_cooldown", "cooldown_remaining_seconds", "is_on_cooldown", "rate_hit"]

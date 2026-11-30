@@ -29,7 +29,7 @@ from src.app.core.integrations.whatsapp.models import (
     WhatsAppTemplateSubmissionStatus,
 )
 from src.app.core.templates import service as templates_service
-from src.app.core.templates import sync as templates_sync
+from src.app.core.templates import sync_service as templates_sync
 from src.app.core.templates.models import (
     MessageTemplate,
     TemplateExternalStatus,

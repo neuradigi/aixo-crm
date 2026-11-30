@@ -3,7 +3,7 @@
 
 One beat-driven task — :func:`sync_external_status_all` — iterates
 every org with at least one ``pending`` or ``paused`` central
-template and runs :func:`core.templates.sync.sync_all_pending` under
+template and runs :func:`core.templates.sync_service.sync_all_pending` under
 the org's RLS context. Per-org failures are logged + the loop
 continues so one broken integration doesn't stall the others.
 
@@ -23,8 +23,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
-
-from sqlalchemy import text as sql_text
 
 try:
     from celery import shared_task as _shared_task
@@ -68,9 +66,7 @@ def sync_external_status_all() -> dict[str, Any]:
 
 
 async def _sync_external_status_all_async() -> dict[str, Any]:
-    from src.app.core.templates.sync import sync_all_pending
-    from src.app.shared.context import RequestContext, reset_context, set_context
-    from src.app.shared.db import async_session
+    from src.app.core.templates.sync_service import sync_pending_for_all_orgs
 
     try:
         from config import META_APP_ID, WHATSAPP_APP_SECRET
@@ -82,73 +78,7 @@ async def _sync_external_status_all_async() -> dict[str, Any]:
         logger.error("templates.sync sweep skipped: Meta credentials empty")
         return {"checked": 0, "updated": 0, "failed": 0, "skipped": True}
 
-    total_checked = 0
-    total_updated = 0
-    total_failed = 0
-    orgs_visited = 0
-
-    async with async_session() as session:
-        # Bypass-tenant scan — beat has no tenant context. Pull every
-        # org that has both a connected WA integration AND at least
-        # one pending/paused central template. The double-join keeps
-        # the loop tight: orgs that connect WA but never submit a
-        # template won't show up, neither will orgs whose templates
-        # are all approved/archived.
-        rows = (
-            (
-                await session.execute(
-                    sql_text(
-                        """
-                    SELECT DISTINCT i.org_id
-                    FROM tbl_integrations i
-                    JOIN tbl_message_templates t
-                      ON t.org_id = i.org_id
-                     AND t.external_status IN ('pending', 'paused')
-                    WHERE i.provider = 'whatsapp'
-                      AND i.status = 'connected'
-                      AND i.access_token_enc IS NOT NULL
-                    """
-                    )
-                )
-            )
-            .mappings()
-            .all()
-        )
-
-        for row in rows:
-            org_id = row["org_id"]
-            orgs_visited += 1
-            token = set_context(RequestContext(org_id=org_id, user_id=None))
-            try:
-                result = await sync_all_pending(
-                    session,
-                    org_id=org_id,
-                    app_id=META_APP_ID,
-                    app_secret=WHATSAPP_APP_SECRET,
-                )
-                total_checked += result["checked"]
-                total_updated += result["updated"]
-                total_failed += result["failed"]
-            except Exception:
-                logger.exception("templates.sync sweep failed for org %s", org_id)
-                total_failed += 1
-                await session.rollback()
-            finally:
-                reset_context(token)
-
-    logger.info(
-        "templates.sync sweep: orgs=%d checked=%d updated=%d failed=%d",
-        orgs_visited,
-        total_checked,
-        total_updated,
-        total_failed,
-    )
-    return {
-        "orgs": orgs_visited,
-        "checked": total_checked,
-        "updated": total_updated,
-        "failed": total_failed,
-    }
+    return await sync_pending_for_all_orgs(app_id=META_APP_ID, app_secret=WHATSAPP_APP_SECRET)
 
 
 __all__ = ["sync_external_status_all"]

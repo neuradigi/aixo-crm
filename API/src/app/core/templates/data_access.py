@@ -23,6 +23,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.conversations.models import ConversationChannel
@@ -118,32 +119,60 @@ async def list_linked_for_update(
     return list(result.scalars().all())
 
 
-async def list_pending_external(
+async def list_pending_meta_template_ids(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
-) -> list[MessageTemplate]:
-    """Every template whose ``external_status`` is still in flux
-    (``pending`` or ``paused``) for this org. Used by the Step-14
-    hourly Celery sweep to know which rows to re-check against Meta.
+) -> list[str]:
+    """Meta template ids of this org's WhatsApp templates still in flux at
+    Meta (central ``external_status`` ``pending`` or ``paused``) — what
+    the 2-min sweep re-reads, one join instead of a lookup per template.
 
-    ``rejected`` is NOT included on purpose — once Meta rejects the
-    operator must Resubmit to move it forward; the sweep would just
-    poll a frozen value otherwise. ``approved`` rows are also stable
-    until Meta proactively pauses or disables them, which arrives via
-    the webhook path."""
+    ``rejected`` is NOT included on purpose — once Meta rejects, the
+    operator must Resubmit to move it forward; the sweep would just poll
+    a frozen value. ``approved`` rows are stable until Meta pauses or
+    disables them, which the webhook and the hourly refresh pick up."""
     result = await session.execute(
-        select(MessageTemplate).where(
-            MessageTemplate.org_id == org_id,
-            MessageTemplate.external_status.in_(
-                (
-                    TemplateExternalStatus.pending,
-                    TemplateExternalStatus.paused,
-                )
+        select(WhatsAppTemplate.meta_template_id)
+        .join(
+            MessageTemplate,
+            and_(
+                MessageTemplate.id == WhatsAppTemplate.message_template_id,
+                MessageTemplate.org_id == WhatsAppTemplate.org_id,
             ),
         )
+        .where(
+            MessageTemplate.org_id == org_id,
+            MessageTemplate.external_status.in_(
+                (TemplateExternalStatus.pending, TemplateExternalStatus.paused)
+            ),
+            WhatsAppTemplate.meta_template_id.is_not(None),
+        )
+        .order_by(WhatsAppTemplate.meta_template_id)
     )
     return list(result.scalars().all())
+
+
+async def list_orgs_with_pending_whatsapp_templates(session: AsyncSession) -> list[uuid.UUID]:
+    """Orgs with a connected WhatsApp integration (token present) and at
+    least one template still pending / paused at Meta — the 2-min sweep's
+    worklist. Reads across tenants on purpose (Celery beat has no tenant
+    context); raw SQL keeps the ORM tenant filter out. Returns ids only."""
+    result = await session.execute(
+        sql_text(
+            """
+            SELECT DISTINCT i.org_id
+            FROM tbl_integrations i
+            JOIN tbl_message_templates t
+              ON t.org_id = i.org_id
+             AND t.external_status IN ('pending', 'paused')
+            WHERE i.provider = 'whatsapp'
+              AND i.status = 'connected'
+              AND i.access_token_enc IS NOT NULL
+            """
+        )
+    )
+    return [row.org_id for row in result]
 
 
 async def list_for_channel(
@@ -480,7 +509,9 @@ __all__ = [
     "get_template",
     "get_version",
     "list_for_channel",
-    "list_pending_external",
+    "list_linked_for_update",
+    "list_orgs_with_pending_whatsapp_templates",
+    "list_pending_meta_template_ids",
     "list_templates",
     "list_versions",
 ]

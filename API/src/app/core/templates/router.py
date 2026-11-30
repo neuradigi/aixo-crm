@@ -34,10 +34,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.app.core.auth.dependencies import require_permissions
 from src.app.core.conversations.adapters.whatsapp import WhatsAppNotConnected
 from src.app.core.conversations.models import ConversationChannel
+from src.app.core.integrations.whatsapp.exceptions import MetaUnavailable
 from src.app.core.permissions.service import list_permissions_for_role
 from src.app.core.templates import external_submission as templates_external
 from src.app.core.templates import service as templates_service
-from src.app.core.templates import sync as templates_sync
+from src.app.core.templates import sync_service as templates_sync
 from src.app.core.templates import test_send as templates_test_send
 from src.app.core.templates import workflow as templates_workflow
 from src.app.core.templates.exceptions import (
@@ -84,8 +85,12 @@ from src.app.core.templates.variables import (
 )
 from src.app.core.users.models import User
 from src.app.shared.db import get_db
+from src.app.shared.rate_limit_shared import acquire_cooldown, cooldown_remaining_seconds
 
 router = APIRouter(prefix="/templates", tags=["Templates"])
+
+# One manual Meta re-read per template per window (guards the WABA's Graph quota).
+_SYNC_ONE_COOLDOWN_SECONDS = 10
 
 
 # --- response wrappers -------------------------------------------------
@@ -745,14 +750,25 @@ async def sync_external_endpoint(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permissions(PERM_SUBMIT_EXTERNAL)),
 ) -> TemplateRead:
-    """Step 14 — manually refresh ``external_status`` against the
-    provider (Meta for WhatsApp). Admin escape hatch to force a
-    per-template sync outside the every-2-min Celery sweep; the
-    editor UI polls the DB directly and doesn't call this endpoint.
+    """Step 14 — manually re-read one WhatsApp template from Meta
+    (status, reason, category, quality) outside the every-2-min sweep.
 
-    Same permission gate as ``/submit-external`` — the operator who
-    can submit can also re-check. Returns the updated central row."""
+    Same permission gate as ``/submit-external`` — the operator who can
+    submit can also re-check. At most one call per template every
+    ``_SYNC_ONE_COOLDOWN_SECONDS`` (429 carries ``retry_after_seconds``);
+    a Meta failure is a 502 with a fixed message. Returns the updated
+    central row."""
     app_id, app_secret = _meta_app_credentials()
+    cooldown_key = f"templates:sync-one:{user.org_id}:{template_id}"
+    if not await acquire_cooldown(cooldown_key, _SYNC_ONE_COOLDOWN_SECONDS):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": "sync_cooldown",
+                "message": "This template was just synced — try again in a few seconds.",
+                "retry_after_seconds": await cooldown_remaining_seconds(cooldown_key),
+            },
+        )
     try:
         template = await templates_sync.sync_external_status(
             db,
@@ -777,7 +793,21 @@ async def sync_external_endpoint(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+    except MetaUnavailable as exc:
+        raise _meta_unavailable() from exc
     return TemplateRead.model_validate(template)
+
+
+def _meta_unavailable() -> HTTPException:
+    """502 for a Meta read that failed — a fixed message; Meta's own text
+    is in the server log, never sent to the browser."""
+    return HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail={
+            "code": "meta_unavailable",
+            "message": "Meta didn't answer the status check. Try again in a minute.",
+        },
+    )
 
 
 @router.post("/{template_id}/resubmit", response_model=TemplateRead)

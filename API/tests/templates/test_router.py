@@ -160,6 +160,41 @@ async def test_display_status_filters_list_and_counts(layered_client, seeded_adm
     assert bad.status_code == 422
 
 
+async def test_sync_external_cooldown_and_meta_failure(layered_client, seeded_admin, monkeypatch):
+    """templates-page-refresh Step 5 — a Meta failure is a 502 with a fixed
+    message (Meta's text stays in the log), and a second sync of the same
+    template inside the cooldown is a 429 carrying the seconds to wait."""
+    import config
+    from src.app.core.integrations.whatsapp.exceptions import MetaUnavailable
+    from src.app.core.templates import sync_service
+
+    await _grant_keys(seeded_admin["role"].id, "templates.read", "templates.submit_external")
+    token = await _login(
+        layered_client,
+        org_slug=seeded_admin["org"].slug,
+        email=seeded_admin["user"].email,
+        password=seeded_admin["password"],
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    monkeypatch.setattr(config, "META_APP_ID", "app")
+    monkeypatch.setattr(config, "WHATSAPP_APP_SECRET", "secret")
+
+    async def _meta_down(*_args, **_kwargs):
+        raise MetaUnavailable("Graph said: secret internal detail")
+
+    monkeypatch.setattr(sync_service, "sync_external_status", _meta_down)
+    url = f"/api/v1/templates/{uuid.uuid4()}/sync-external"
+
+    first = await layered_client.post(url, headers=headers)
+    assert first.status_code == 502, first.text
+    assert first.json()["detail"]["code"] == "meta_unavailable"
+    assert "secret internal detail" not in first.text
+
+    second = await layered_client.post(url, headers=headers)
+    assert second.status_code == 429, second.text
+    assert 1 <= second.json()["detail"]["retry_after_seconds"] <= 10
+
+
 async def test_create_requires_write_perm(layered_client, seeded_admin):
     # Only read; create should 403.
     await _grant_keys(seeded_admin["role"].id, "templates.read")

@@ -50,7 +50,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.conversations.models import ConversationChannel
 from src.app.core.integrations.whatsapp import data_access as wa_da
-from src.app.core.integrations.whatsapp.constants import META_CATEGORY_TO_LIBRARY
+from src.app.core.integrations.whatsapp.constants import (
+    META_CATEGORY_TO_LIBRARY,
+    META_TEMPLATE_STATUS,
+)
 from src.app.core.integrations.whatsapp.models import WhatsAppTemplate
 from src.app.core.templates import data_access
 from src.app.core.templates.exceptions import (
@@ -75,7 +78,6 @@ from src.app.core.templates.schemas import (
     WhatsAppExtensionRead,
     WhatsAppTemplateButton,
 )
-from src.app.core.templates.sync import META_STATUS_TO_EXTERNAL
 from src.app.core.templates.variables import (
     extract_variable_paths,
     reject_jinja_statements,
@@ -901,9 +903,10 @@ async def reconcile_whatsapp_library(
         key=lambda row: (row.status != "APPROVED", row.name, row.language),
     )
     for row in unlinked:
-        external_status = META_STATUS_TO_EXTERNAL.get((row.status or "").upper())
-        if external_status is None or len(row.name) > _LIBRARY_NAME_MAX:
+        mapped = META_TEMPLATE_STATUS.get((row.status or "").upper())
+        if mapped is None or len(row.name) > _LIBRARY_NAME_MAX:
             continue
+        external_status = mapped[1]
         match = by_name.get(row.name.lower())
         if match is None:
             template = _stage_imported_template(
