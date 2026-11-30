@@ -78,6 +78,42 @@ async def test_media_without_cloud_media_id_is_410_without_provider_call(monkeyp
     storage.put.assert_not_awaited()
 
 
+async def test_media_is_served_when_cache_write_fails(monkeypatch):
+    """An unwritable storage root must not turn a successful Meta fetch
+    into an error — the bytes are still returned."""
+    conversation_id = uuid.uuid4()
+    message = SimpleNamespace(
+        id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        conversation_id=conversation_id,
+        attachments=[{"type": "document", "id": "meta-media-1", "mime_type": "application/pdf"}],
+    )
+    monkeypatch.setattr(
+        conversations_service._da, "get_message_by_id", AsyncMock(return_value=message)
+    )
+    storage = MagicMock()
+    storage.get = AsyncMock(side_effect=FileNotFoundError)
+    storage.put = AsyncMock(side_effect=PermissionError("storage root not writable"))
+    monkeypatch.setattr(conversations_service, "get_storage", lambda: storage)
+    monkeypatch.setattr(
+        conversations_service,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(received_via_phone_id="phone-1")),
+    )
+    adapter = SimpleNamespace(download_media=AsyncMock(return_value=(b"%PDF-1.7", None)))
+    monkeypatch.setattr(
+        conversations_service, "resolve_whatsapp_adapter", AsyncMock(return_value=adapter)
+    )
+
+    data, mime = await conversations_service.open_message_media(
+        MagicMock(), conversation_id=conversation_id, message_id=message.id, index=0
+    )
+
+    assert (data, mime) == (b"%PDF-1.7", "application/pdf")
+    adapter.download_media.assert_awaited_once_with("meta-media-1")
+    storage.put.assert_awaited_once()
+
+
 def _conversation():
     return SimpleNamespace(id=uuid.uuid4(), org_id=uuid.uuid4(), channel="whatsapp")
 

@@ -204,6 +204,9 @@ async def open_message_media(
         data, fetched_mime = await adapter.download_media(media_id)
         mime = mime or fetched_mime
     except (WhatsAppMediaUnavailable, WhatsAppNotConnected) as exc:
+        logger.warning(
+            "conversations.media_unavailable message=%s index=%s: %s", message.id, index, exc
+        )
         raise HTTPException(
             status_code=status.HTTP_410_GONE,
             detail="This media is no longer available from WhatsApp.",
@@ -214,7 +217,14 @@ async def open_message_media(
             detail="This media is too large to preview.",
         )
 
-    await storage.put(cache_key, data, content_type=mime)
+    # Best-effort: the bytes are already in hand, so a storage fault
+    # (e.g. an unwritable storage root) must not hide the media. Logged
+    # so the broken cache is visible — until fixed, every view re-fetches
+    # from Meta and the media is lost once Meta's copy expires.
+    try:
+        await storage.put(cache_key, data, content_type=mime)
+    except Exception:
+        logger.exception("conversations.media_cache_write_failed key=%s", cache_key)
     return data, mime
 
 
