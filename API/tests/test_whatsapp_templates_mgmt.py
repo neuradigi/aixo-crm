@@ -271,12 +271,17 @@ class _FakeResult:
 
 
 class _FakeSession:
+    """Answers WhatsApp-row lookups with ``row``; any other entity (the
+    central ``MessageTemplate`` lookup) finds nothing — the central-row
+    sync is covered against a real DB in ``templates/test_status_sync``."""
+
     def __init__(self, *, row: WhatsAppTemplate | None):
         self._row = row
         self.commits = 0
 
-    async def execute(self, _stmt):
-        return _FakeResult(self._row)
+    async def execute(self, stmt):
+        entity = stmt.column_descriptions[0].get("entity")
+        return _FakeResult(self._row if entity is WhatsAppTemplate else None)
 
     async def commit(self):
         self.commits += 1

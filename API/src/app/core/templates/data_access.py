@@ -22,7 +22,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.conversations.models import ConversationChannel
@@ -31,6 +31,7 @@ from src.app.core.templates.models import (
     MessageTemplate,
     MessageTemplateReview,
     MessageTemplateVersion,
+    TemplateDisplayStatus,
     TemplateExternalStatus,
     TemplateInternalStatus,
 )
@@ -40,9 +41,9 @@ from src.app.core.templates.sms_extension import SMSDLTTemplate
 def _as_list(v):
     """Normalise a single-or-list filter param to a list. ``None`` and
     empty lists both collapse to ``[]`` so callers can just check
-    truthiness. Used by :func:`list_templates` so the router / service
-    can accept either shape for ``channel`` / ``internal_status``
-    without the DAL needing two branches per predicate."""
+    truthiness. Used by :func:`_apply_list_filters` so the router /
+    service can accept either shape for ``channel`` / ``internal_status``
+    / ``display_status`` without two branches per predicate."""
     if v is None:
         return []
     if isinstance(v, list):
@@ -136,6 +137,59 @@ async def list_for_channel(
     return list(result.scalars().all())
 
 
+def _apply_list_filters(
+    stmt: Select,
+    *,
+    org_id: uuid.UUID,
+    channel: ConversationChannel | list[ConversationChannel] | None = None,
+    internal_status: TemplateInternalStatus | list[TemplateInternalStatus] | None = None,
+    external_status: TemplateExternalStatus | None = None,
+    is_active: bool | None = None,
+    q: str | None = None,
+    display_status: TemplateDisplayStatus | list[TemplateDisplayStatus] | None = None,
+) -> Select:
+    """WHERE clauses shared by the library list, its total and the
+    channel counts — one builder, so a count always equals the rows the
+    list returns for the same filters. Multi-value filters are OR-ed
+    within themselves and AND-ed with each other."""
+    channels = _as_list(channel)
+    internal_statuses = _as_list(internal_status)
+    display_statuses = _as_list(display_status)
+
+    stmt = stmt.where(MessageTemplate.org_id == org_id)
+    if channels:
+        stmt = stmt.where(MessageTemplate.channel.in_(channels))
+    else:
+        # `ai_prompt` is an internal channel used exclusively by the
+        # AI Assistants editor's "Preset" dropdown — the rows are
+        # starter prompts, not sends. Excluding them by default keeps
+        # the org's Templates library scoped to real customer-facing
+        # templates. Callers that need them (the AI editor) pass
+        # ``channel=ai_prompt`` explicitly and the branch above kicks in.
+        stmt = stmt.where(MessageTemplate.channel != ConversationChannel.ai_prompt)
+    if internal_statuses:
+        stmt = stmt.where(MessageTemplate.internal_status.in_(internal_statuses))
+    if external_status is not None:
+        stmt = stmt.where(MessageTemplate.external_status == external_status)
+    if is_active is not None:
+        stmt = stmt.where(MessageTemplate.is_active.is_(is_active))
+    if display_statuses:
+        stmt = stmt.where(
+            MessageTemplate.display_status.in_(
+                [TemplateDisplayStatus(s).value for s in display_statuses]
+            )
+        )
+    if q:
+        pattern = f"%{q.lower()}%"
+        stmt = stmt.where(
+            or_(
+                func.lower(MessageTemplate.name).like(pattern),
+                func.lower(MessageTemplate.body_text).like(pattern),
+            )
+        )
+    return stmt
+
+
 async def list_templates(
     session: AsyncSession,
     *,
@@ -145,90 +199,53 @@ async def list_templates(
     external_status: TemplateExternalStatus | None = None,
     is_active: bool | None = None,
     q: str | None = None,
+    display_status: TemplateDisplayStatus | list[TemplateDisplayStatus] | None = None,
     limit: int = 50,
     offset: int = 0,
     sort: str = "updated",
 ) -> tuple[list[tuple[MessageTemplate, WhatsAppTemplate | None]], int]:
     """Filterable + paginated list. ``sort`` is ``updated`` (newest
     edit first, default), ``created`` (newest first) or ``name`` (A→Z).
-    ``q`` matches against ``name`` or
-    ``body_text`` (case-insensitive). ``is_active`` filters on the
-    activation toggle — pickers pass ``True`` so operators never see
-    an inactive template; the library page passes ``None`` so admins
-    can review everything. Returns ``(rows, total)`` where each row
-    is ``(MessageTemplate, whatsapp_extension)`` — a LEFT OUTER JOIN
-    onto the WhatsApp extension so its rejection reason and Meta copy
-    come back without an N+1 fetch. Non-WA rows carry None.
+    ``q`` matches against ``name`` or ``body_text`` (case-insensitive).
+    ``is_active`` filters on the activation toggle — pickers pass
+    ``True`` so operators never see an inactive template; the library
+    page passes ``None`` so admins can review everything.
+    ``display_status`` filters on the merged status the library's tabs
+    use. Returns ``(rows, total)`` where each row is
+    ``(MessageTemplate, whatsapp_extension)`` — a LEFT OUTER JOIN onto
+    the WhatsApp extension so its Meta fields come back without an N+1
+    fetch. Non-WA rows carry None.
 
-    ``channel`` and ``internal_status`` accept either a single value or
-    a list of values (OR-semantics) so the library page's column-header
-    filters can send multi-selects."""
-    channels = _as_list(channel)
-    internal_statuses = _as_list(internal_status)
-
-    base = select(MessageTemplate).where(MessageTemplate.org_id == org_id)
-
-    if channels:
-        base = base.where(MessageTemplate.channel.in_(channels))
-    else:
-        # `ai_prompt` is an internal channel used exclusively by the
-        # AI Assistants editor's "Preset" dropdown — the rows are
-        # starter prompts, not sends. Excluding them from the default
-        # list keeps the org's Templates library scoped to real
-        # customer-facing templates (WhatsApp / Email / SMS / Web).
-        # Callers that need them (the AI editor) pass
-        # ``channel=ai_prompt`` explicitly and the branch above kicks
-        # in.
-        base = base.where(MessageTemplate.channel != ConversationChannel.ai_prompt)
-    if internal_statuses:
-        base = base.where(MessageTemplate.internal_status.in_(internal_statuses))
-    if external_status is not None:
-        base = base.where(MessageTemplate.external_status == external_status)
-    if is_active is not None:
-        base = base.where(MessageTemplate.is_active.is_(is_active))
-    if q:
-        pattern = f"%{q.lower()}%"
-        base = base.where(
-            or_(
-                func.lower(MessageTemplate.name).like(pattern),
-                func.lower(MessageTemplate.body_text).like(pattern),
-            )
+    ``channel``, ``internal_status`` and ``display_status`` accept a
+    single value or a list (OR-semantics)."""
+    filters = {
+        "org_id": org_id,
+        "channel": channel,
+        "internal_status": internal_status,
+        "external_status": external_status,
+        "is_active": is_active,
+        "q": q,
+        "display_status": display_status,
+    }
+    total = (
+        await session.execute(
+            _apply_list_filters(select(func.count(MessageTemplate.id)), **filters)
         )
+    ).scalar_one()
 
-    total = (await session.execute(select(func.count()).select_from(base.subquery()))).scalar_one()
-
-    # Attach the WhatsApp extension via LEFT OUTER JOIN.
     # message_template_id is the reciprocal FK back to tbl_message_templates,
-    # one-to-one for WA rows and NULL for every other channel.
-    listing = (
-        select(MessageTemplate, WhatsAppTemplate)
-        .outerjoin(
+    # one-to-one for WA rows and NULL for every other channel. The org
+    # equality keeps the join inside the tenant even without request context.
+    listing = _apply_list_filters(
+        select(MessageTemplate, WhatsAppTemplate).outerjoin(
             WhatsAppTemplate,
-            WhatsAppTemplate.message_template_id == MessageTemplate.id,
-        )
-        .where(MessageTemplate.org_id == org_id)
+            and_(
+                WhatsAppTemplate.message_template_id == MessageTemplate.id,
+                WhatsAppTemplate.org_id == MessageTemplate.org_id,
+            ),
+        ),
+        **filters,
     )
-    if channels:
-        listing = listing.where(MessageTemplate.channel.in_(channels))
-    else:
-        # Mirror the count-query exclusion above so listing + total
-        # stay in lockstep (otherwise `total` and `len(items)` diverge
-        # on a page where `ai_prompt` rows would have appeared).
-        listing = listing.where(MessageTemplate.channel != ConversationChannel.ai_prompt)
-    if internal_statuses:
-        listing = listing.where(MessageTemplate.internal_status.in_(internal_statuses))
-    if external_status is not None:
-        listing = listing.where(MessageTemplate.external_status == external_status)
-    if is_active is not None:
-        listing = listing.where(MessageTemplate.is_active.is_(is_active))
-    if q:
-        pattern = f"%{q.lower()}%"
-        listing = listing.where(
-            or_(
-                func.lower(MessageTemplate.name).like(pattern),
-                func.lower(MessageTemplate.body_text).like(pattern),
-            )
-        )
 
     order = {
         "name": (func.lower(MessageTemplate.name).asc(), MessageTemplate.id.asc()),
@@ -294,19 +311,26 @@ async def latest_reviews_for_templates(
 
 
 async def count_templates_by_channel(
-    session: AsyncSession, *, org_id: uuid.UUID, include_archived: bool
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    include_archived: bool,
+    display_status: TemplateDisplayStatus | list[TemplateDisplayStatus] | None = None,
+    q: str | None = None,
 ) -> dict[str, int]:
-    """``{channel: count}`` for the library's channel tabs (one
-    GROUP BY). Internal ``ai_prompt`` presets are never counted."""
-    stmt = (
-        select(MessageTemplate.channel, func.count())
-        .where(
-            MessageTemplate.org_id == org_id,
-            MessageTemplate.channel != ConversationChannel.ai_prompt,
-        )
-        .group_by(MessageTemplate.channel)
+    """``{channel: count}`` for the library's channel chips (one
+    GROUP BY), through the same filter builder as :func:`list_templates`
+    so each count equals that channel's list total for the same
+    ``display_status`` + ``q``. Internal ``ai_prompt`` presets are never
+    counted. Without ``display_status``, archived templates count only
+    when ``include_archived``; with it, the statuses decide."""
+    stmt = _apply_list_filters(
+        select(MessageTemplate.channel, func.count()).group_by(MessageTemplate.channel),
+        org_id=org_id,
+        display_status=display_status,
+        q=q,
     )
-    if not include_archived:
+    if not display_status and not include_archived:
         stmt = stmt.where(MessageTemplate.internal_status != TemplateInternalStatus.archived)
     result = await session.execute(stmt)
     return {channel.value: int(n) for channel, n in result.all()}

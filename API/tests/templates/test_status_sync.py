@@ -85,18 +85,29 @@ async def _make_wa_template(test_db, *, org_id, external_status=None):
 
 
 async def _make_wa_extension(test_db, *, org_id, message_template_id, meta_template_id="meta-1"):
-    """Insert a `tbl_whatsapp_templates` row pointed at the central
+    """Insert a `tbl_whatsapp_templates` row (under a connected WhatsApp
+    integration — `integration_id` is NOT NULL) pointed at the central
     template. Returns the row id so callers can poke at it."""
     wa_id = uuid.uuid4()
+    integration_id = uuid.uuid4()
+    await test_db.execute(
+        sql_text(
+            """
+            INSERT INTO tbl_integrations (id, org_id, provider, status)
+            VALUES (:id, :org_id, 'whatsapp', 'connected')
+            """
+        ),
+        {"id": str(integration_id), "org_id": str(org_id)},
+    )
     await test_db.execute(
         sql_text(
             """
             INSERT INTO tbl_whatsapp_templates (
-                id, org_id, message_template_id, meta_template_id,
+                id, org_id, integration_id, message_template_id, meta_template_id,
                 name, language, category, body, submission_status,
                 status, created_at, updated_at
             ) VALUES (
-                :id, :org_id, :mtid, :meta_id,
+                :id, :org_id, :integration_id, :mtid, :meta_id,
                 'WA Welcome', 'en', 'MARKETING', 'Hi {{1}}', 'pending_review',
                 'PENDING', NOW(), NOW()
             )
@@ -105,6 +116,7 @@ async def _make_wa_extension(test_db, *, org_id, message_template_id, meta_templ
         {
             "id": str(wa_id),
             "org_id": str(org_id),
+            "integration_id": str(integration_id),
             "mtid": str(message_template_id),
             "meta_id": meta_template_id,
         },

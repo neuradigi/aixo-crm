@@ -9,8 +9,8 @@ status tabs with channel counts.
 
 1. `templates/models.py` — `TemplateDisplayStatus` enum (`draft`, `in_review`, `not_submitted`,
    `pending`, `approved`, `rejected`, `paused`, `archived`) and
-   `MessageTemplate.display_status = column_property(case(...))` implementing the README
-   Decision 2 table in order. No migration (computed in SELECT).
+   `MessageTemplate.display_status` as a `hybrid_property` (Python getter + SQL `CASE`)
+   implementing the README Decision 2 table in order. No migration (never stored).
 2. `templates/schemas.py` — `TemplateRead.display_status` (output only; not in create/update).
 3. `templates/data_access.py` — one `_apply_list_filters(stmt, *, org_id, channel, internal_status,
    external_status, is_active, q, display_status)` used by `list_templates` (total + page queries,
@@ -20,6 +20,8 @@ status tabs with channel counts.
    `GET /templates/counts` accepts `display_status: list[...]` and `q`. Without them: today's
    behaviour (`include_archived` kept).
 5. List rows populate `whatsapp` (`WhatsAppExtensionRead`) from the joined WA row — no new query.
+6. Layering: the router's `latest_reviews_for_templates` DAL call goes through the service, and
+   `_load_read_extras` reads the WA row through `whatsapp/data_access`.
 
 ## Tests
 

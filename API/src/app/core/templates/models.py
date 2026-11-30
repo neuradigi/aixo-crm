@@ -34,15 +34,19 @@ from typing import Any
 
 from sqlalchemy import (
     Boolean,
+    ColumnElement,
     DateTime,
     ForeignKey,
     Index,
     Integer,
     String,
     Text,
+    and_,
+    case,
 )
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import ENUM, JSONB, UUID
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.app.core.conversations.models import (
@@ -81,6 +85,31 @@ class TemplateExternalStatus(str, enum.Enum):
     approved = "approved"
     rejected = "rejected"
     paused = "paused"
+
+
+class TemplateDisplayStatus(str, enum.Enum):
+    """One merged status for the library's tabs and badges, derived from
+    ``internal_status`` + ``external_status`` + ``channel`` by
+    :attr:`MessageTemplate.display_status` — never stored.
+
+    ``approved`` means "can be sent on this channel": Meta-approved for
+    WhatsApp, published for every other channel. ``not_submitted`` is a
+    published WhatsApp template that was never sent to Meta.
+    """
+
+    draft = "draft"
+    in_review = "in_review"
+    not_submitted = "not_submitted"
+    pending = "pending"
+    approved = "approved"
+    rejected = "rejected"
+    paused = "paused"
+    archived = "archived"
+
+
+# Internal statuses shown as DRAFT: draft itself plus the legacy
+# ``approved`` ("ready to publish") that no transition produces any more.
+_DRAFT_INTERNAL_STATUSES = (TemplateInternalStatus.draft, TemplateInternalStatus.approved)
 
 
 class TemplateCategory(str, enum.Enum):
@@ -248,6 +277,70 @@ class MessageTemplate(Base, TenantScoped):
         nullable=False,
         server_default=sql_text("now()"),
     )
+
+    # The merged status, in the same rule order twice: Python reads the
+    # live attributes (always current, even right after a transition in
+    # the same request), SQL filters and counts the list. First matching
+    # rule wins; `tests/templates/test_display_status.py` pins the two
+    # against each other for every combination.
+    @hybrid_property
+    def display_status(self) -> TemplateDisplayStatus:
+        if self.internal_status == TemplateInternalStatus.archived:
+            return TemplateDisplayStatus.archived
+        if self.external_status == TemplateExternalStatus.rejected:
+            return TemplateDisplayStatus.rejected
+        if self.external_status == TemplateExternalStatus.paused:
+            return TemplateDisplayStatus.paused
+        if self.external_status == TemplateExternalStatus.pending:
+            return TemplateDisplayStatus.pending
+        if self.internal_status == TemplateInternalStatus.in_review:
+            return TemplateDisplayStatus.in_review
+        if self.internal_status in _DRAFT_INTERNAL_STATUSES:
+            return TemplateDisplayStatus.draft
+        if (
+            self.channel == ConversationChannel.whatsapp
+            and self.external_status == TemplateExternalStatus.n_a
+        ):
+            return TemplateDisplayStatus.not_submitted
+        return TemplateDisplayStatus.approved
+
+    @display_status.inplace.expression
+    @classmethod
+    def _display_status_expression(cls) -> ColumnElement[str]:
+        return case(
+            (
+                cls.internal_status == TemplateInternalStatus.archived,
+                TemplateDisplayStatus.archived.value,
+            ),
+            (
+                cls.external_status == TemplateExternalStatus.rejected,
+                TemplateDisplayStatus.rejected.value,
+            ),
+            (
+                cls.external_status == TemplateExternalStatus.paused,
+                TemplateDisplayStatus.paused.value,
+            ),
+            (
+                cls.external_status == TemplateExternalStatus.pending,
+                TemplateDisplayStatus.pending.value,
+            ),
+            (
+                cls.internal_status == TemplateInternalStatus.in_review,
+                TemplateDisplayStatus.in_review.value,
+            ),
+            (
+                cls.internal_status.in_(_DRAFT_INTERNAL_STATUSES),
+                TemplateDisplayStatus.draft.value,
+            ),
+            (
+                and_(
+                    cls.channel == ConversationChannel.whatsapp,
+                    cls.external_status == TemplateExternalStatus.n_a,
+                ),
+                TemplateDisplayStatus.not_submitted.value,
+            ),
+            else_=TemplateDisplayStatus.approved.value,
+        )
 
 
 class MessageTemplateVersion(Base, TenantScoped):

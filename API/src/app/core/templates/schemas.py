@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from src.app.core.conversations.models import ConversationChannel
 from src.app.core.templates.models import (
     TemplateCategory,
+    TemplateDisplayStatus,
     TemplateExternalStatus,
     TemplateInternalStatus,
     TemplateReviewAction,
@@ -197,6 +198,12 @@ class WhatsAppExtensionRead(BaseModel):
     header_text: str | None = None
     footer_text: str | None = None
     buttons: list[WhatsAppTemplateButton] | None = None
+    # templates-page-refresh Step 3 — Meta's quality rating (`GREEN` /
+    # `YELLOW` / `RED` / `UNKNOWN`) and when Meta measured it; drives the
+    # library's Health column. Output only — written by syncs and the
+    # quality webhook, never by `WhatsAppExtensionPayload`.
+    quality_score: str | None = None
+    quality_updated_at: datetime | None = None
 
 
 class TemplateRead(ORMModel):
@@ -216,6 +223,10 @@ class TemplateRead(ORMModel):
     variables: list[Any]
     internal_status: TemplateInternalStatus
     external_status: TemplateExternalStatus
+    # templates-page-refresh Step 2 — the one merged status the library's
+    # tabs and badges show (``MessageTemplate.display_status``). Output
+    # only: derived on every read, never accepted on create / update.
+    display_status: TemplateDisplayStatus
     # Populated by the service layer for WA templates that carry an
     # extension row; ``None`` for other channels and for legacy WA
     # rows that pre-date extension writes.

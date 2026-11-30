@@ -35,7 +35,6 @@ from src.app.core.auth.dependencies import require_permissions
 from src.app.core.conversations.adapters.whatsapp import WhatsAppNotConnected
 from src.app.core.conversations.models import ConversationChannel
 from src.app.core.permissions.service import list_permissions_for_role
-from src.app.core.templates import data_access as templates_da
 from src.app.core.templates import external_submission as templates_external
 from src.app.core.templates import service as templates_service
 from src.app.core.templates import sync as templates_sync
@@ -57,6 +56,7 @@ from src.app.core.templates.external_submission import (
     MissingExtensionRow,
 )
 from src.app.core.templates.models import (
+    TemplateDisplayStatus,
     TemplateExternalStatus,
     TemplateInternalStatus,
 )
@@ -163,6 +163,10 @@ async def list_endpoint(
         ),
     ),
     q: str | None = Query(default=None, max_length=255),
+    display_status: list[TemplateDisplayStatus] | None = Query(
+        default=None,
+        description="Merged status the library's tabs filter on (repeat for OR).",
+    ),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     sort: Literal["updated", "created", "name"] = Query(default="updated"),
@@ -177,6 +181,7 @@ async def list_endpoint(
         external_status=external_status,
         is_active=is_active,
         q=q,
+        display_status=display_status,
         limit=limit,
         offset=offset,
         sort=sort,
@@ -188,7 +193,7 @@ async def list_endpoint(
     # action" trio so the list page can render "Approved by X on Y"
     # inline without a per-row followup fetch.
     template_ids = [tpl.id for tpl, _ in rows]
-    latest_reviews = await templates_da.latest_reviews_for_templates(db, template_ids)
+    latest_reviews = await templates_service.latest_reviews_for_templates(db, template_ids)
     items: list[TemplateRead] = []
     for template, rejection_reason in rows:
         payload = TemplateRead.model_validate(template)
@@ -237,13 +242,21 @@ async def create_endpoint(
 @router.get("/counts", response_model=dict[str, int])
 async def counts_endpoint(
     include_archived: bool = Query(default=False),
+    display_status: list[TemplateDisplayStatus] | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=255),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permissions(PERM_READ)),
 ) -> dict[str, int]:
-    """Template counts per channel for the library's channel tabs.
-    Declared before ``/{template_id}`` so the path isn't swallowed."""
+    """Template counts per channel for the library's channel chips —
+    each equals the list total for that channel under the same
+    ``display_status`` + ``q``. Declared before ``/{template_id}`` so the
+    path isn't swallowed."""
     return await templates_service.count_templates_by_channel(
-        db, org_id=user.org_id, include_archived=include_archived
+        db,
+        org_id=user.org_id,
+        include_archived=include_archived,
+        display_status=display_status,
+        q=q,
     )
 
 
@@ -279,7 +292,7 @@ async def get_endpoint(
     payload_out = TemplateRead.model_validate(template)
     # Attribution track — same last-reviewed hydration as the list
     # endpoint so the editor's metadata bar shows "Approved by X on Y".
-    latest = await templates_da.latest_reviews_for_templates(db, [template.id])
+    latest = await templates_service.latest_reviews_for_templates(db, [template.id])
     review = latest.get(template.id)
     if review is not None:
         reviewer_id, action, reviewed_at, note = review

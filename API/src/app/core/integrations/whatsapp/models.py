@@ -263,6 +263,14 @@ class WhatsAppTemplate(Base, TenantScoped):
     # sync. The follow-up auto-send reads it to know every parameter
     # Meta expects; `body_components` stays the authored copy.
     meta_components: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
+    # templates-page-refresh Step 3 — Meta's quality rating for this
+    # template (`GREEN` / `YELLOW` / `RED` / `UNKNOWN`) and when Meta
+    # measured it. NULL until a sync or quality webhook; cleared on every
+    # new submission so an old score never sits on a new one.
+    quality_score: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    quality_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     submission_status: Mapped[WhatsAppTemplateSubmissionStatus] = mapped_column(
         whatsapp_template_submission_status_enum,
         nullable=False,

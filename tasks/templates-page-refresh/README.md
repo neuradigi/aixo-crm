@@ -53,8 +53,8 @@ Owner decisions (2026-11-30):
    routed on an ambiguous claim. Uniqueness spans two tables, so it is a service check, not an
    index; the step report carries SQL to find existing duplicates before deploy.
 
-2. **One merged status — `display_status` — defined once as a SQLAlchemy `column_property(case(...))`
-   on `MessageTemplate`.** First matching rule wins:
+2. **One merged status — `display_status` — a `hybrid_property` on `MessageTemplate`.** First
+   matching rule wins:
 
    | # | Condition | `display_status` | Label |
    |---|---|---|---|
@@ -68,9 +68,13 @@ Owner decisions (2026-11-30):
    | 8 | `published`, WhatsApp, external `n_a` | `not_submitted` | NOT SUBMITTED |
    | 9 | `published`, other channel | `approved` | **PUBLISHED** (owner) |
 
-   One SQL definition serves the list filter, counts and every `TemplateRead` (loaded with the
-   row; output-only, never in create/update schemas). `approved` means "can be sent on this
-   channel". SMS DLT registration is not folded in.
+   The Python side reads the live attributes, so every `TemplateRead` is current, even right
+   after a transition in the same request (sessions run `expire_on_commit=False`, so a
+   load-time `column_property` would return the old status there). The SQL side is the same
+   rules as a `CASE`, for the list filter and the counts. Both sit side by side in `models.py`,
+   and a test pins both to this table for every combination. Output only, never in
+   create/update schemas. `approved` means "can be sent on this channel". SMS DLT registration
+   is not folded in. *(Revised in Step 2 from `column_property` for that staleness.)*
 
 3. **Tabs.** All (everything but archived) · Draft (`draft` + `not_submitted`) · In review ·
    Pending · Approved · Rejected · Paused · Archived, each with a registered lucide icon (`list`,
@@ -191,7 +195,7 @@ Owner decisions (2026-11-30):
   columns to drop.
 - *Add a Language column* — AiSensy shows none; kept lean. Follow-up below.
 - *Postgres generated column for the status* — a rule change would need a migration;
-  `column_property` gives one definition without one.
+  the `hybrid_property` keeps both sides in one place without one.
 - *Submit-to-Meta skips internal review* — real, outside this page's work; listed under Noticed.
 - *Cap the webhook body size* — the body is read by the shared conversations webhook (messages
   too); listed under Noticed rather than changed here.
@@ -204,6 +208,14 @@ Owner decisions (2026-11-30):
   `display_status=approved&is_active=true` instead of their own copies of the sending rule.
 - Language column / filter; "used in" list on the archive confirm; alert when quality drops to Low.
 - Folding SMS DLT registration into `display_status`.
+
+### Layering pin-test (owner, 2026-11-30)
+
+`tests/test_layered_architecture_convention.py` already fails on `dev`: 315 violations in 77
+files across 26 modules. This track clears the ones in files it rewrites — `templates/sync.py`
+(8, Step 5), `templates/tasks.py` (2, Steps 5 + 8), `templates/service.py` (6, Steps 2 + 8),
+`templates/router.py` (1) and `conversations/router.py` (1, Step 6) — and adds none. The rest
+(email, automation, workflows, AI assistants, …) is a separate cleanup track.
 
 ### Noticed, not fixed here (pre-existing)
 

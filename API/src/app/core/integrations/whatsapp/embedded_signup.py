@@ -55,6 +55,7 @@ from src.app.core.integrations.models import (
 )
 from src.app.core.integrations.whatsapp.connect import (
     WabaAlreadyConnected,
+    _get_config_row,
     ensure_waba_not_held_elsewhere,
 )
 from src.app.core.integrations.whatsapp.meta_graph_client import (
@@ -344,18 +345,6 @@ async def _get_integration_row(
     return (
         await session.execute(
             select(Integration).where(Integration.provider == IntegrationProvider.whatsapp)
-        )
-    ).scalar_one_or_none()
-
-
-async def _get_config_row(
-    session: AsyncSession, *, integration_id: uuid.UUID
-) -> WhatsAppAccountConfig | None:
-    return (
-        await session.execute(
-            select(WhatsAppAccountConfig).where(
-                WhatsAppAccountConfig.integration_id == integration_id
-            )
         )
     ).scalar_one_or_none()
 

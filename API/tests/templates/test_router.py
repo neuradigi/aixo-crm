@@ -114,6 +114,52 @@ async def test_create_then_read(layered_client, seeded_admin):
     assert "org.name" in body["variables"]
 
 
+async def test_display_status_filters_list_and_counts(layered_client, seeded_admin):
+    """templates-page-refresh Step 2 — the tab filter and chip counts are
+    wired through the HTTP layer, and every row carries its merged status."""
+    await _grant_keys(seeded_admin["role"].id, "templates.read", "templates.write")
+    token = await _login(
+        layered_client,
+        org_slug=seeded_admin["org"].slug,
+        email=seeded_admin["user"].email,
+        password=seeded_admin["password"],
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    create_resp = await layered_client.post(
+        "/api/v1/templates",
+        json={"name": "Promo", "channel": "email", "body_text": "Hi", "subject": "Hello"},
+        headers=headers,
+    )
+    assert create_resp.status_code == 201, create_resp.text
+    assert create_resp.json()["display_status"] == "draft"
+
+    drafts = await layered_client.get(
+        "/api/v1/templates",
+        params=[("display_status", "draft"), ("display_status", "not_submitted")],
+        headers=headers,
+    )
+    assert drafts.status_code == 200, drafts.text
+    assert [row["display_status"] for row in drafts.json()["items"]] == ["draft"]
+
+    approved = await layered_client.get(
+        "/api/v1/templates", params={"display_status": "approved"}, headers=headers
+    )
+    assert approved.json()["total"] == 0
+
+    counts = await layered_client.get(
+        "/api/v1/templates/counts",
+        params={"display_status": "draft", "q": "promo"},
+        headers=headers,
+    )
+    assert counts.status_code == 200, counts.text
+    assert counts.json() == {"email": 1}
+
+    bad = await layered_client.get(
+        "/api/v1/templates", params={"display_status": "live"}, headers=headers
+    )
+    assert bad.status_code == 422
+
+
 async def test_create_requires_write_perm(layered_client, seeded_admin):
     # Only read; create should 403.
     await _grant_keys(seeded_admin["role"].id, "templates.read")

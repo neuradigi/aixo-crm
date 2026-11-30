@@ -894,6 +894,10 @@ async def submit_for_approval(
     row.submitted_by_user_id = actor_id
     row.submitted_at = datetime.now(UTC)
     row.rejection_reason = None
+    # A new submission starts unrated — an earlier submission's quality
+    # rating must not show on it (templates-page-refresh Step 3).
+    row.quality_score = None
+    row.quality_updated_at = None
     await session.commit()
     await session.refresh(row)
 

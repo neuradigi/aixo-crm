@@ -432,7 +432,11 @@ async def prepare_resubmit(
     Only valid when the template's current ``external_status`` is
     ``rejected``. Other states raise :class:`TemplateError` and the
     router maps to 409 — protects against accidental clicks that
-    would wipe a real provider verdict."""
+    would wipe a real provider verdict.
+
+    Also clears the WhatsApp row's quality rating: it belongs to the
+    rejected submission, not the one the operator is about to make."""
+    from src.app.core.integrations.whatsapp import data_access as wa_da
     from src.app.core.templates.models import TemplateInternalStatus
     from src.app.core.templates.service import get_template
 
@@ -443,6 +447,10 @@ async def prepare_resubmit(
 
     template.internal_status = TemplateInternalStatus.draft
     template.external_status = TemplateExternalStatus.n_a
+    wa_row = await wa_da.get_by_message_template_id(session, template.id, org_id=org_id)
+    if wa_row is not None:
+        wa_row.quality_score = None
+        wa_row.quality_updated_at = None
 
     review = MessageTemplateReview(
         org_id=org_id,

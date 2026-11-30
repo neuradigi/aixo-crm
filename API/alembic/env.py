@@ -12,45 +12,9 @@ if config.config_file_name is not None:
 
 # Import Base with all models registered
 from src.models import Base
-# Register new layered models with the shared metadata so autogenerate sees them.
-from src.app.core.tenants import models as _organizations_models  # noqa: F401
-
-from src.app.core.permissions import models as _permissions_models  # noqa: F401
-from src.app.core.users import models as _users_models  # noqa: F401
-from src.app.core.auth import models as _auth_models  # noqa: F401
-from src.app.core.contacts import models as _contacts_models  # noqa: F401
-from src.app.core.activities import models as _activities_models  # noqa: F401
-from src.app.core.tasks import models as _tasks_models  # noqa: F401
-from src.app.core.pipelines import models as _pipelines_models  # noqa: F401
-from src.app.core.leads import models as _leads_models  # noqa: F401
-from src.app.core.appointments import models as _appointments_models  # noqa: F401
-from src.app.core.notifications import models as _notifications_models  # noqa: F401
-from src.app.core.walk_ins import models as _walk_ins_models  # noqa: F401
-from src.app.core.catalog import models as _catalog_models  # noqa: F401
-from src.app.core.staff import models as _staff_models  # noqa: F401
-from src.app.core.staff_portal import models as _staff_portal_models  # noqa: F401
-from src.app.core.conversations import models as _conversations_models  # noqa: F401
-from src.app.core.calls import models as _calls_models  # noqa: F401
-from src.app.core.reviews import models as _reviews_models  # noqa: F401
-from src.app.core.campaigns import models as _campaigns_models  # noqa: F401
-from src.app.core.settings import models as _settings_models  # noqa: F401
-from src.app.core.packs import models as _packs_models  # noqa: F401
-from src.app.core.billing import models as _billing_models  # noqa: F401
-from src.app.core.dev import models as _dev_models  # noqa: F401
-from src.app.core.subscriptions import models as _subscriptions_models  # noqa: F401
-from src.app.core.chatbots import models as _chatbots_models  # noqa: F401
-from src.app.core.email import mailgun as _mailgun_pkg  # noqa: F401  # registers EmailInboundDlq
-# Layer-2 pack models. Core/Alembic loads them so autogenerate sees
-# the `fp_*` tables; the pack itself never imports core.
-from src.app.packs.furniture.modules.inventory import (
-    models as _fp_inventory_models,  # noqa: F401
-)
-from src.app.packs.furniture.modules.custom_orders import (
-    models as _fp_custom_orders_models,  # noqa: F401
-)
-from src.app.packs.furniture.modules.field_ops import (
-    models as _fp_field_ops_models,  # noqa: F401
-)
+# Register the layered core + pack models with the shared metadata so
+# autogenerate sees them (the same list the test fixtures build from).
+import src.app.model_imports  # noqa: F401,E402
 target_metadata = Base.metadata
 
 # Override sqlalchemy.url from environment. Alembic's config is a ConfigParser,

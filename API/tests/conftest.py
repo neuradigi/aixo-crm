@@ -4,9 +4,12 @@ import asyncpg
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
+from sqlalchemy.sql import sqltypes
 
+import src.app.model_imports  # noqa: F401  — every model on Base.metadata, as Alembic sees it
 from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
 from src.core.db import DATABASE_URL
 from src.core.security.jwt import create_access_token
@@ -49,24 +52,55 @@ async def _ensure_test_db_exists():
         await sys_conn.close()
 
 
-async def _ensure_test_db_extensions():
-    """Install Postgres extensions the layered models depend on (citext, pgcrypto).
+# Postgres extensions the models depend on: CITEXT emails,
+# gen_random_uuid(), trigram indexes, pgvector embeddings.
+_TEST_DB_EXTENSIONS = ("citext", "pgcrypto", "pg_trgm", "vector")
 
-    Idempotent. Runs once per test session against the test DB so
-    `Base.metadata.create_all` can construct tables that reference
-    these types/functions (e.g. `users.email CITEXT`,
-    `id UUID DEFAULT gen_random_uuid()`).
-    """
+
+async def _reset_schema():
+    """Drop and recreate the test DB's `public` schema, then reinstall
+    the extensions — an empty database whatever the previous test left.
+
+    Used instead of `Base.metadata.drop_all`: `create_all` skips tables
+    that already exist, so a crashed run used to leave stale tables
+    behind whose foreign keys no longer matched the models, and
+    `drop_all` then failed on them for every later test."""
     async with test_engine.begin() as conn:
-        await conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS citext")
-        await conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS pgcrypto")
+        await conn.exec_driver_sql("DROP SCHEMA IF EXISTS public CASCADE")
+        await conn.exec_driver_sql("CREATE SCHEMA public")
+        for extension in _TEST_DB_EXTENSIONS:
+            await conn.exec_driver_sql(f"CREATE EXTENSION IF NOT EXISTS {extension}")
+
+
+@event.listens_for(Base.metadata, "before_create")
+def _install_extensions_and_enums(_metadata, connection, **_kw):
+    """Runs before every `Base.metadata.create_all` in the test suite —
+    conftest's fixtures and the module-local ones that drop the schema
+    themselves — so each schema build has what migrations provide in
+    real databases:
+
+    * the extensions (a module that ran `DROP SCHEMA public CASCADE`
+      took them with it, and every later test then failed in setup);
+    * every native ENUM type. Many models declare theirs with
+      `create_type=False` because an Alembic migration creates the type;
+      `create_all` then skips it, while an explicit `.create()` doesn't."""
+    for extension in _TEST_DB_EXTENSIONS:
+        connection.exec_driver_sql(f"CREATE EXTENSION IF NOT EXISTS {extension}")
+    created: set[str] = set()
+    for table in Base.metadata.tables.values():
+        for column in table.columns:
+            col_type = getattr(column.type, "item_type", column.type)
+            if isinstance(col_type, sqltypes.Enum) and col_type.native_enum:
+                if col_type.name not in created:
+                    col_type.create(connection, checkfirst=True)
+                    created.add(col_type.name)
 
 
 @pytest_asyncio.fixture(scope="session", autouse=True, loop_scope="session")
 async def ensure_test_db():
-    """Auto-create the test database and install required extensions."""
+    """Auto-create the test database and start the session on an empty schema."""
     await _ensure_test_db_exists()
-    await _ensure_test_db_extensions()
+    await _reset_schema()
 
 
 @pytest_asyncio.fixture(scope="function")
@@ -77,8 +111,7 @@ async def test_db():
     async with TestSession() as session:
         yield session
 
-    async with test_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
+    await _reset_schema()
 
 
 @pytest_asyncio.fixture(scope="function")
@@ -203,8 +236,7 @@ async def test_client():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         yield client
 
-    async with test_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
+    await _reset_schema()
 
     _restore_all_async_sessions(originals)
 
@@ -242,8 +274,7 @@ async def layered_client():
     ) as client:
         yield client
 
-    async with test_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
+    await _reset_schema()
 
     _restore_all_async_sessions(originals)
 

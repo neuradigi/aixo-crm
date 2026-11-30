@@ -41,6 +41,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func
@@ -48,6 +49,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.conversations.models import ConversationChannel
+from src.app.core.integrations.whatsapp import data_access as wa_da
 from src.app.core.integrations.whatsapp.models import WhatsAppTemplate
 from src.app.core.templates import data_access
 from src.app.core.templates.exceptions import (
@@ -60,12 +62,18 @@ from src.app.core.templates.models import (
     MessageTemplateReview,
     MessageTemplateVersion,
     TemplateCategory,
+    TemplateDisplayStatus,
     TemplateExternalStatus,
     TemplateInternalStatus,
     TemplateReviewAction,
 )
 from src.app.core.templates.sanitizer import derive_plain_text, sanitize_email_html
-from src.app.core.templates.schemas import TemplateCreate, TemplateUpdate
+from src.app.core.templates.schemas import (
+    TemplateCreate,
+    TemplateUpdate,
+    WhatsAppExtensionRead,
+    WhatsAppTemplateButton,
+)
 from src.app.core.templates.sync import META_STATUS_TO_EXTERNAL
 from src.app.core.templates.variables import (
     extract_variable_paths,
@@ -126,6 +134,7 @@ async def list_templates(
     external_status: TemplateExternalStatus | None = None,
     is_active: bool | None = None,
     q: str | None = None,
+    display_status: TemplateDisplayStatus | list[TemplateDisplayStatus] | None = None,
     limit: int = 50,
     offset: int = 0,
     sort: str = "updated",
@@ -135,7 +144,8 @@ async def list_templates(
     is the WhatsApp extension's rejection text (Step 02 of
     ``tasks/campaigns-page-update``); ``None`` for non-WA rows or
     unrejected WA rows. Each template carries its auto-send readiness
-    (:func:`_attach_auto_send`), worked out from the same row."""
+    (:func:`_attach_auto_send`) and its ``whatsapp`` extension fields,
+    both worked out from the row the list query already joined."""
     rows, total = await data_access.list_templates(
         session,
         org_id=org_id,
@@ -144,24 +154,46 @@ async def list_templates(
         external_status=external_status,
         is_active=is_active,
         q=q,
+        display_status=display_status,
         limit=limit,
         offset=offset,
         sort=sort,
     )
     for template, wa_row in rows:
         _attach_auto_send(template, wa_row)
+        template.whatsapp = _whatsapp_extension_read(wa_row) if wa_row else None
     return [
         (template, wa_row.rejection_reason if wa_row else None) for template, wa_row in rows
     ], total
 
 
 async def count_templates_by_channel(
-    session: AsyncSession, *, org_id: uuid.UUID, include_archived: bool = False
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    include_archived: bool = False,
+    display_status: list[TemplateDisplayStatus] | None = None,
+    q: str | None = None,
 ) -> dict[str, int]:
-    """Per-channel template counts for the library's channel tabs."""
+    """Per-channel template counts for the library's channel chips —
+    each equals the list total for that channel under the same
+    ``display_status`` + ``q``."""
     return await data_access.count_templates_by_channel(
-        session, org_id=org_id, include_archived=include_archived
+        session,
+        org_id=org_id,
+        include_archived=include_archived,
+        display_status=display_status,
+        q=q,
     )
+
+
+async def latest_reviews_for_templates(
+    session: AsyncSession, template_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, tuple[uuid.UUID | None, str, datetime, str | None]]:
+    """``{template_id: (reviewer, action, at, note)}`` of each template's
+    latest review, for the list + detail endpoints' ``last_reviewed_*``
+    fields (one batched read)."""
+    return await data_access.latest_reviews_for_templates(session, template_ids)
 
 
 async def list_versions(
@@ -354,26 +386,16 @@ async def _load_read_extras(session: AsyncSession, *, template: MessageTemplate)
     footer / buttons, None on non-WA rows or when no extension exists —
     and the auto-send readiness (:func:`_attach_auto_send`).
     """
-    from sqlalchemy import select as _select
-
-    from src.app.core.templates.schemas import (
-        WhatsAppExtensionRead,
-        WhatsAppTemplateButton,
-    )
-
     row: WhatsAppTemplate | None = None
     if template.channel == ConversationChannel.whatsapp:
-        row = (
-            await session.execute(
-                _select(WhatsAppTemplate).where(WhatsAppTemplate.message_template_id == template.id)
-            )
-        ).scalar_one_or_none()
+        row = await wa_da.get_by_message_template_id(session, template.id, org_id=template.org_id)
     _attach_auto_send(template, row)
+    template.whatsapp = _whatsapp_extension_read(row) if row else None
 
-    if row is None:
-        template.whatsapp = None
-        return
 
+def _whatsapp_extension_read(row: WhatsAppTemplate) -> WhatsAppExtensionRead:
+    """``TemplateRead.whatsapp`` from an extension row — shared by the
+    single read and the list, which already joined the row."""
     # Reverse the components payload into structured buttons so the
     # frontend can render them without re-parsing Meta's shape.
     buttons: list[WhatsAppTemplateButton] | None = None
@@ -395,12 +417,14 @@ async def _load_read_extras(session: AsyncSession, *, template: MessageTemplate)
                     )
                 break
 
-    template.whatsapp = WhatsAppExtensionRead(
+    return WhatsAppExtensionRead(
         category=row.category,
         header_type=row.header_type,
         header_text=row.header_text,
         footer_text=row.footer_text,
         buttons=buttons,
+        quality_score=row.quality_score,
+        quality_updated_at=row.quality_updated_at,
     )
 
 
@@ -762,7 +786,6 @@ async def ensure_wa_extension_row(
         Integration,
         IntegrationProvider,
     )
-    from src.app.core.integrations.whatsapp import data_access as wa_da
     from src.app.core.integrations.whatsapp.models import (
         WhatsAppTemplate,
         WhatsAppTemplateSubmissionStatus,
