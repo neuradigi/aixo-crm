@@ -11,8 +11,8 @@ Pure-Python boundary tests; no DB, no FastAPI. Covers:
   5. ``_payload_to_components`` builds Meta's components array
      correctly for a full template with header + body + footer + 2
      CTA buttons.
-  6. ``_META_EVENT_TO_STATUS`` covers every Meta-shipped event with a
-     defined enum mapping.
+  6. ``META_TEMPLATE_STATUS`` covers every Meta-shipped event with a
+     defined mapping to both our WA and central statuses.
   7. ``_extract_template_status_event`` correctly parses Meta's
      webhook envelope shape AND returns None on non-template payloads.
   8. ``apply_template_status_update`` updates a matching row and
@@ -30,6 +30,7 @@ from pydantic import ValidationError
 from src.app.core.conversations.router import (
     _extract_template_status_event,
 )
+from src.app.core.integrations.whatsapp.constants import META_TEMPLATE_STATUS
 from src.app.core.integrations.whatsapp.models import (
     WhatsAppTemplate,
     WhatsAppTemplateSubmissionStatus,
@@ -38,10 +39,10 @@ from src.app.core.integrations.whatsapp.schemas import (
     WhatsAppTemplateUpsert,
 )
 from src.app.core.integrations.whatsapp.templates_service import (
-    _META_EVENT_TO_STATUS,
     _payload_to_components,
     apply_template_status_update,
 )
+from src.app.core.templates.models import TemplateExternalStatus
 
 _ORG_ID = uuid.uuid4()
 
@@ -165,7 +166,7 @@ class TestComponentsBuilder:
 class TestEventMapping:
     def test_every_meta_event_maps_to_a_status(self):
         # The full set of Meta-published events. Keep this in sync with
-        # `_META_EVENT_TO_STATUS` so a new Meta event gets a CI failure
+        # `META_TEMPLATE_STATUS` so a new Meta event gets a CI failure
         # instead of a silent default-to-pending.
         meta_events = {
             "APPROVED",
@@ -177,16 +178,22 @@ class TestEventMapping:
             "PENDING_DELETION",
             "IN_APPEAL",
         }
-        assert meta_events == set(_META_EVENT_TO_STATUS.keys())
+        assert meta_events == set(META_TEMPLATE_STATUS.keys())
 
     def test_approved_maps_to_approved(self):
-        assert _META_EVENT_TO_STATUS["APPROVED"] == WhatsAppTemplateSubmissionStatus.approved
+        assert META_TEMPLATE_STATUS["APPROVED"] == (
+            WhatsAppTemplateSubmissionStatus.approved,
+            TemplateExternalStatus.approved,
+        )
 
     def test_flagged_maps_to_rejected(self):
         # Meta's "FLAGGED" means temporarily unavailable due to a
         # specific complaint — we surface as rejected so the operator
         # gets the same "fix and resubmit" UX.
-        assert _META_EVENT_TO_STATUS["FLAGGED"] == WhatsAppTemplateSubmissionStatus.rejected
+        assert META_TEMPLATE_STATUS["FLAGGED"] == (
+            WhatsAppTemplateSubmissionStatus.rejected,
+            TemplateExternalStatus.rejected,
+        )
 
 
 # --- webhook envelope parsing --------------------------------------------
@@ -268,6 +275,12 @@ class _FakeResult:
 
     def scalar_one_or_none(self):
         return self._row
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return [] if self._row is None else [self._row]
 
 
 class _FakeSession:

@@ -90,6 +90,34 @@ async def get_template(
     return result.scalar_one_or_none()
 
 
+async def list_linked_for_update(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    template_ids: set[uuid.UUID],
+    external_provider_ids: set[str],
+) -> list[MessageTemplate]:
+    """Central rows linked to a batch of WhatsApp rows — by the WA row's
+    ``message_template_id``, or by ``external_provider_id`` for legacy
+    rows whose link was never backfilled — in one read, locked
+    ``FOR UPDATE`` in id order (same reasoning as the WA side's
+    ``list_templates_for_update``)."""
+    if not template_ids and not external_provider_ids:
+        return []
+    matches = []
+    if template_ids:
+        matches.append(MessageTemplate.id.in_(template_ids))
+    if external_provider_ids:
+        matches.append(MessageTemplate.external_provider_id.in_(external_provider_ids))
+    result = await session.execute(
+        select(MessageTemplate)
+        .where(MessageTemplate.org_id == org_id, or_(*matches))
+        .order_by(MessageTemplate.id)
+        .with_for_update()
+    )
+    return list(result.scalars().all())
+
+
 async def list_pending_external(
     session: AsyncSession,
     *,

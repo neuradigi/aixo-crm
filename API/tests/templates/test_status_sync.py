@@ -265,7 +265,7 @@ async def test_webhook_status_rejected_emits_notification(test_db, org_id):
     notify_mock = AsyncMock(return_value=None)
     with (
         patch(
-            "src.app.core.templates.sync.notify_external_status_change",
+            "src.app.core.integrations.whatsapp.template_sync_service.notify_external_status_change",
             new=notify_mock,
         ),
         patch("src.app.core.audit.log", new=AsyncMock(return_value=None)),

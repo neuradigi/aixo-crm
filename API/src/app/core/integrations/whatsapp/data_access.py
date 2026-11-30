@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, tuple_
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -115,9 +115,42 @@ async def get_by_integration_name_lang(
     return result.scalar_one_or_none()
 
 
+async def list_templates_for_update(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    meta_template_ids: set[str],
+    name_language_keys: set[tuple[str, str]],
+    integration_id: uuid.UUID | None = None,
+) -> list[WhatsAppTemplate]:
+    """Every WA row in ``org_id`` matching any of Meta's template ids or
+    ``(name, language)`` keys — one read for a whole batch of Meta data —
+    locked ``FOR UPDATE`` in id order. The lock makes concurrent writers
+    (webhook, sweep, Sync button) take turns on a row, so each one's
+    freshness check sees the other's committed values; id order keeps
+    two batches from deadlocking. ``integration_id`` narrows the key
+    match to one WhatsApp account when the caller knows it."""
+    if not meta_template_ids and not name_language_keys:
+        return []
+    matches = []
+    if meta_template_ids:
+        matches.append(WhatsAppTemplate.meta_template_id.in_(meta_template_ids))
+    if name_language_keys:
+        matches.append(
+            tuple_(WhatsAppTemplate.name, WhatsAppTemplate.language).in_(name_language_keys)
+        )
+    stmt = select(WhatsAppTemplate).where(WhatsAppTemplate.org_id == org_id, or_(*matches))
+    if integration_id is not None:
+        stmt = stmt.where(WhatsAppTemplate.integration_id == integration_id)
+    result = await session.execute(stmt.order_by(WhatsAppTemplate.id).with_for_update())
+    return list(result.scalars().all())
+
+
 __all__ = [
     "get_by_id",
     "get_by_integration_name_lang",
     "get_by_message_template_id",
     "get_by_meta_template_id",
+    "list_live_claims_for_waba",
+    "list_templates_for_update",
 ]

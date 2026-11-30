@@ -50,6 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.conversations.models import ConversationChannel
 from src.app.core.integrations.whatsapp import data_access as wa_da
+from src.app.core.integrations.whatsapp.constants import META_CATEGORY_TO_LIBRARY
 from src.app.core.integrations.whatsapp.models import WhatsAppTemplate
 from src.app.core.templates import data_access
 from src.app.core.templates.exceptions import (
@@ -853,15 +854,6 @@ async def ensure_wa_extension_row(
     return row
 
 
-# Meta's WhatsApp category → the library's send-guard category. Utility
-# and authentication messages are transactional; anything unrecognised
-# falls back to the strictest band (marketing).
-_META_CATEGORY_TO_LIBRARY: dict[str, TemplateCategory] = {
-    "MARKETING": TemplateCategory.marketing,
-    "UTILITY": TemplateCategory.transactional,
-    "AUTHENTICATION": TemplateCategory.transactional,
-}
-
 # ``MessageTemplate.name`` is ``String(120)``; Meta allows longer names.
 _LIBRARY_NAME_MAX = 120
 
@@ -1003,7 +995,7 @@ def _stage_imported_template(
             org_id=org_id,
             channel=ConversationChannel.whatsapp,
             name=row.name,
-            category=_META_CATEGORY_TO_LIBRARY.get(
+            category=META_CATEGORY_TO_LIBRARY.get(
                 (row.category or "").upper(), TemplateCategory.marketing
             ),
             language=row.language,

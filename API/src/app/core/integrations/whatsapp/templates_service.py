@@ -53,50 +53,20 @@ from src.app.core.integrations.whatsapp.models import (
 from src.app.core.integrations.whatsapp.schemas import (
     WhatsAppTemplateUpsert,
 )
+from src.app.core.integrations.whatsapp.template_sync_service import (
+    MetaTemplateItem,
+    apply_meta_snapshot,
+    finish_snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
 _VARIABLE_RE = re.compile(r"\{\{(\d+)\}\}")
 
-# Mapping from Meta's webhook event names to our enum. Meta uses
-# ALL_CAPS in the webhook (`APPROVED`, `REJECTED`, …); we store lower-
-# snake-case. Unknown event strings are ignored — the audit log
-# records the raw event for forensic follow-up.
-_META_EVENT_TO_STATUS = {
-    "APPROVED": WhatsAppTemplateSubmissionStatus.approved,
-    "REJECTED": WhatsAppTemplateSubmissionStatus.rejected,
-    "FLAGGED": WhatsAppTemplateSubmissionStatus.rejected,
-    "PAUSED": WhatsAppTemplateSubmissionStatus.paused,
-    "DISABLED": WhatsAppTemplateSubmissionStatus.disabled,
-    "PENDING": WhatsAppTemplateSubmissionStatus.pending_review,
-    "PENDING_DELETION": WhatsAppTemplateSubmissionStatus.pending_review,
-    "IN_APPEAL": WhatsAppTemplateSubmissionStatus.rejected,
-}
-
 _EDITABLE_STATUSES = {
     WhatsAppTemplateSubmissionStatus.draft,
     WhatsAppTemplateSubmissionStatus.rejected,
 }
-
-
-# tasks/template-library Step 9 — mirror of `_META_EVENT_TO_STATUS`
-# but mapping the WA submission_status into the central
-# `tbl_message_templates.external_status` value. Used by
-# `apply_template_status_update` to keep the central row in sync.
-def _build_central_external_map():
-    from src.app.core.templates.models import TemplateExternalStatus
-
-    return {
-        WhatsAppTemplateSubmissionStatus.approved: TemplateExternalStatus.approved,
-        WhatsAppTemplateSubmissionStatus.rejected: TemplateExternalStatus.rejected,
-        WhatsAppTemplateSubmissionStatus.paused: TemplateExternalStatus.paused,
-        WhatsAppTemplateSubmissionStatus.disabled: TemplateExternalStatus.rejected,
-        WhatsAppTemplateSubmissionStatus.pending_review: TemplateExternalStatus.pending,
-        WhatsAppTemplateSubmissionStatus.draft: TemplateExternalStatus.n_a,
-    }
-
-
-_WA_STATUS_TO_CENTRAL_EXTERNAL = _build_central_external_map()
 
 
 # --- helpers --------------------------------------------------------------
@@ -987,142 +957,33 @@ async def apply_template_status_update(
     event: str,
     reason: str | None,
 ) -> bool:
-    """Apply a ``message_template_status_update`` webhook event to the
-    matching local row.
+    """Apply a ``message_template_status_update`` webhook event through
+    :func:`template_sync_service.apply_meta_snapshot` — the same writes,
+    guards and alerts as every other path that applies Meta's data.
 
-    Lookup priority: ``meta_template_id`` (when Meta sent it),
-    falling back to the ``(name, language)`` pair. Returns True if a
-    row was updated, False when no match was found (silent no-op —
-    Meta sometimes replays for templates we don't track)."""
-    row: WhatsAppTemplate | None = None
-    if meta_template_id:
-        row = (
-            await session.execute(
-                select(WhatsAppTemplate).where(
-                    WhatsAppTemplate.meta_template_id == meta_template_id,
-                    WhatsAppTemplate.org_id == org_id,
-                )
-            )
-        ).scalar_one_or_none()
-    if row is None and template_name and language:
-        row = (
-            await session.execute(
-                select(WhatsAppTemplate).where(
-                    WhatsAppTemplate.name == template_name,
-                    WhatsAppTemplate.language == language,
-                    WhatsAppTemplate.org_id == org_id,
-                )
-            )
-        ).scalar_one_or_none()
-    if row is None:
+    Matches by ``meta_template_id``, falling back to ``(name, language)``.
+    Returns True when a row took the event; False for an unknown template
+    or event (Meta replays events for templates we don't track)."""
+    item = MetaTemplateItem(
+        meta_template_id=meta_template_id,
+        name=template_name,
+        language=language,
+        status=event,
+        rejected_reason=reason,
+    )
+    result = await apply_meta_snapshot(
+        session, org_id=org_id, items=[item], observed_at=datetime.now(UTC)
+    )
+    await session.commit()
+    await finish_snapshot(result, actor_id=None)
+    if not result.applied:
         logger.info(
-            "template_status_update no match: event=%s meta_id=%s name=%s",
+            "template_status_update not applied: event=%s meta_id=%s name=%s",
             event,
             meta_template_id,
             template_name,
         )
-        return False
-
-    new_status = _META_EVENT_TO_STATUS.get(event.upper())
-    if new_status is None:
-        logger.warning("unknown template status event: %s", event)
-        return False
-
-    before_status = row.submission_status
-    row.submission_status = new_status
-    # Mirror Meta's text for legacy callers reading `status`.
-    row.status = event.upper()
-    if new_status == WhatsAppTemplateSubmissionStatus.rejected:
-        row.rejection_reason = reason or row.rejection_reason
-    elif new_status == WhatsAppTemplateSubmissionStatus.approved:
-        # Cleared on approval so a re-approved row doesn't carry stale
-        # text from a previous rejection.
-        row.rejection_reason = None
-    if meta_template_id and not row.meta_template_id:
-        # Backfill — Meta sent us an id we hadn't recorded yet (e.g.
-        # the submit response was lost in transit).
-        row.meta_template_id = meta_template_id
-    row.last_synced_at = datetime.now(UTC)
-
-    # tasks/template-library Step 9 — also sync the central
-    # `tbl_message_templates.external_status` so the unified library's
-    # editor + list show the live Meta verdict without an extra call.
-    # Lookup priority: the reciprocal `message_template_id` link
-    # (preferred — set by migration 0120 + by new-template create);
-    # falls back to `external_provider_id == meta_template_id` for any
-    # extension row whose link wasn't backfilled yet.
-    central_external = _WA_STATUS_TO_CENTRAL_EXTERNAL.get(new_status)
-    # Step 14 — capture for the post-commit notification fan-out.
-    # Lazy import to avoid a core.integrations → core.templates cycle
-    # at module load time.
-    from src.app.core.templates.models import (
-        MessageTemplate,
-        TemplateExternalStatus,
-    )
-
-    central_row = None
-    central_before = None
-    if central_external is not None:
-        if row.message_template_id:
-            central_row = (
-                await session.execute(
-                    select(MessageTemplate).where(
-                        MessageTemplate.id == row.message_template_id,
-                        MessageTemplate.org_id == org_id,
-                    )
-                )
-            ).scalar_one_or_none()
-        if central_row is None and row.meta_template_id:
-            central_row = (
-                await session.execute(
-                    select(MessageTemplate).where(
-                        MessageTemplate.external_provider_id == row.meta_template_id,
-                        MessageTemplate.org_id == org_id,
-                    )
-                )
-            ).scalar_one_or_none()
-        if central_row is not None:
-            central_before = central_row.external_status
-            central_row.external_status = central_external
-
-    await session.commit()
-
-    # Step 14 — fan out a notification when Meta moved the central row
-    # INTO rejected / paused. Done after commit so the notification's
-    # own session can read the freshly persisted central row state,
-    # and so a slow notification path doesn't block the webhook ack.
-    if (
-        central_row is not None
-        and central_external is not None
-        and central_before is not None
-        and central_external != central_before
-        and central_external
-        in (
-            TemplateExternalStatus.rejected,
-            TemplateExternalStatus.paused,
-        )
-    ):
-        from src.app.core.templates.sync import notify_external_status_change
-
-        await notify_external_status_change(
-            org_id=org_id,
-            template=central_row,
-            new_status=central_external,
-            rejection_reason=reason,
-        )
-
-    await audit.log(
-        "integration.whatsapp.template_status_synced",
-        entity_type="whatsapp_template",
-        entity_id=row.id,
-        before={"submission_status": before_status.value},
-        after={
-            "submission_status": new_status.value,
-            "event": event,
-            "reason": reason,
-        },
-    )
-    return True
+    return result.applied > 0
 
 
 __all__ = [

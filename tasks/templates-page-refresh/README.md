@@ -135,15 +135,17 @@ Owner decisions (2026-11-30):
      `external_status`; the old three maps go.
    - **One matching rule**: `meta_template_id`, then `(name, language)` within the org's
      integration. Explicit `org_id` on every read/write.
-   - **Batched**: one read of WA rows by id/key set, one read of linked central rows; pure in-memory
-     diff; writes through DAL functions; the caller commits once. No SQL in
-     `templates_service.py` (pin-test exception list).
+   - **Batched**: one read of WA rows by id/key set, one read of linked central rows, both
+     `FOR UPDATE` in id order; in-memory writes flushed together; the caller commits once. No SQL
+     in `templates_service.py` (pin-test exception list).
    - **What it writes**: WA row status / submission_status / rejection_reason / category /
-     quality; central `external_status`; central `category` derived from Meta's
-     (`_META_CATEGORY_TO_LIBRARY`) so the send guard follows a Meta re-categorisation.
-   - **Guards**: compare-and-set on `last_synced_at <= observed_at` (a slower writer can't undo a
-     newer one); archived central rows get WA-row data only (no status change, no alert); a linked
-     central row at `n_a` (reset for resubmit) keeps `n_a`.
+     quality; central `external_status`; central `category` from Meta's
+     (`META_CATEGORY_TO_LIBRARY`, now in `whatsapp/constants.py`) **only when Meta
+     re-categorises** — the operator's own choice (e.g. `service`) stands otherwise.
+   - **Guards**: the row locks make concurrent writers take turns, then an observation older than
+     the row's `last_synced_at` changes no status (a slower writer can't undo a newer one);
+     archived central rows get WA-row data only (no status change, no alert); a linked central
+     row at `n_a` (reset for resubmit) keeps `n_a`.
    - **No review rows** from syncing (they hid "Approved by"); attribution goes to one audit event
      per run with `actor_id` and the counts.
    - **After commit**: one rejected/paused alert per template, or **one digest** when a run moves

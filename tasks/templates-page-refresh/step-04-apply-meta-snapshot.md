@@ -10,11 +10,14 @@ quality), and the status webhook already goes through it.
 1. `whatsapp/constants.py` — one Meta-status map → `(submission_status, external_status)`
    replacing `_META_EVENT_TO_STATUS` and `_WA_STATUS_TO_CENTRAL_EXTERNAL`
    (`sync.py`'s `META_STATUS_TO_EXTERNAL` moves in Step 5).
-2. `whatsapp/data_access.py` — `list_templates_for_match(session, org_id, integration_id, ids,
-   keys)` (one read: by `meta_template_id` set, or `(name, language)` set); `update_template_if_not_newer(...)`
-   (UPDATE … WHERE `last_synced_at <= :observed_at`, returns whether it landed).
-   `templates/data_access.py` — `list_linked_central(session, org_id, message_template_ids)`;
-   `update_external_and_category(...)`. Explicit `org_id` in all four.
+2. `whatsapp/data_access.py` — `list_templates_for_update(session, org_id, meta_template_ids,
+   name_language_keys, integration_id=None)`; `templates/data_access.py` —
+   `list_linked_for_update(session, org_id, template_ids, external_provider_ids)`. One read
+   each per batch, explicit `org_id`, `FOR UPDATE` in id order: concurrent writers take turns
+   on a row, so the in-memory freshness check (`last_synced_at` / `quality_updated_at`) sees
+   the other writer's committed values — the compare-and-set — and the ORM flush keeps the
+   writes batched. *(Implemented this way instead of per-row `UPDATE … WHERE` helpers, which
+   would cost one query per template.)*
 3. `whatsapp/template_sync_service.py` — `apply_meta_snapshot(session, *, org_id, integration,
    items, mode, actor_id, observed_at) -> SnapshotResult`: batched reads → pure diff → DAL
    writes; quality from `quality_score.score` / `.date` (or webhook value + `entry.time`), stored

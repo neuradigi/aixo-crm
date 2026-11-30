@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy import text as sql_text
@@ -333,7 +334,7 @@ async def notify_external_status_change(
 
     from src.app.core.notifications.service import notify
 
-    recipients = await _resolve_notification_recipients(org_id, template)
+    recipients = await _resolve_notification_recipients(org_id, [template.created_by_user_id])
     if not recipients:
         return
 
@@ -359,9 +360,6 @@ async def notify_external_status_change(
             payload=payload,
         )
 
-    # Audit event so a future digest builder (Step 14 risks: "if 50
-    # templates rejected at once, batch into a digest") can roll up
-    # repeated emits without touching the notify path.
     logger.info(
         "templates.notify_external_status org=%s template=%s status=%s recipients=%d",
         org_id,
@@ -371,19 +369,89 @@ async def notify_external_status_change(
     )
 
 
+# Template names listed in a digest body before "and N more".
+_DIGEST_NAMES_SHOWN = 5
+
+
+async def notify_external_status_digest(
+    *,
+    org_id: uuid.UUID,
+    changes: Sequence[tuple[MessageTemplate, TemplateExternalStatus]],
+) -> None:
+    """One notification per recipient when a single Meta sync moved
+    several templates into rejected / paused — instead of one per
+    template (50 rejections at once would otherwise be 50 × N alerts).
+
+    Recipients are the union for every template in the batch: each
+    template's creator plus every ``templates.submit_external`` holder.
+    Same event type as the single-template alert, so the user's
+    notification preferences apply unchanged."""
+    changes = [
+        (template, status)
+        for template, status in changes
+        if status in (TemplateExternalStatus.rejected, TemplateExternalStatus.paused)
+    ]
+    if not changes:
+        return
+
+    from src.app.core.notifications.service import notify
+
+    recipients = await _resolve_notification_recipients(
+        org_id, [template.created_by_user_id for template, _ in changes]
+    )
+    if not recipients:
+        return
+
+    rejected = sum(1 for _, s in changes if s == TemplateExternalStatus.rejected)
+    paused = len(changes) - rejected
+    counts = ", ".join(
+        part
+        for part in (
+            f"{rejected} rejected" if rejected else "",
+            f"{paused} paused" if paused else "",
+        )
+        if part
+    )
+    names = [template.name for template, _ in changes]
+    shown = ", ".join(names[:_DIGEST_NAMES_SHOWN])
+    if len(names) > _DIGEST_NAMES_SHOWN:
+        shown += f" and {len(names) - _DIGEST_NAMES_SHOWN} more"
+    title = f"{len(changes)} templates changed status at Meta ({counts})"
+    body = f"{shown}. Open Templates to review and resubmit."
+    payload = {
+        "template_ids": [str(template.id) for template, _ in changes],
+        "external_statuses": {str(template.id): status.value for template, status in changes},
+    }
+
+    for recipient_id in recipients:
+        await notify(
+            org_id=org_id,
+            user_id=recipient_id,
+            type="templates.external_status_changed",
+            title=title,
+            body=body,
+            payload=payload,
+        )
+    logger.info(
+        "templates.notify_external_status_digest org=%s templates=%d recipients=%d",
+        org_id,
+        len(changes),
+        len(recipients),
+    )
+
+
 async def _resolve_notification_recipients(
-    org_id: uuid.UUID, template: MessageTemplate
+    org_id: uuid.UUID, creator_ids: Iterable[uuid.UUID | None]
 ) -> list[uuid.UUID]:
     """Return the deduped list of legacy-UUID user ids who should
-    receive the notification. Uses its own session so the call can
-    happen post-commit without contending with the caller's
+    receive the notification: the given template creators plus every
+    ``templates.submit_external`` holder. Uses its own session so the
+    call can happen post-commit without contending with the caller's
     transaction (mirroring ``audit.log`` / ``notifications.notify``
     patterns)."""
     from src.app.shared.db import async_session
 
-    recipient_set: set[uuid.UUID] = set()
-    if template.created_by_user_id:
-        recipient_set.add(template.created_by_user_id)
+    recipient_set: set[uuid.UUID] = {c for c in creator_ids if c is not None}
 
     async with async_session() as session:
         rows = (
@@ -476,6 +544,7 @@ __all__ = [
     "MissingExtensionRow",
     "SyncNotSupported",
     "notify_external_status_change",
+    "notify_external_status_digest",
     "prepare_resubmit",
     "sync_all_pending",
     "sync_external_status",
