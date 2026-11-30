@@ -13,7 +13,7 @@ Pure-Python boundary tests; no DB, no FastAPI. Covers:
      CTA buttons.
   6. ``META_TEMPLATE_STATUS`` covers every Meta-shipped event with a
      defined mapping to both our WA and central statuses.
-  7. ``_extract_template_status_event`` correctly parses Meta's
+  7. ``parse_template_change`` correctly parses Meta's
      webhook envelope shape AND returns None on non-template payloads.
   8. ``apply_template_status_update`` updates a matching row and
      populates ``rejection_reason`` on REJECTED events.
@@ -27,9 +27,6 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from src.app.core.conversations.router import (
-    _extract_template_status_event,
-)
 from src.app.core.integrations.whatsapp.constants import META_TEMPLATE_STATUS
 from src.app.core.integrations.whatsapp.models import (
     WhatsAppTemplate,
@@ -41,6 +38,11 @@ from src.app.core.integrations.whatsapp.schemas import (
 from src.app.core.integrations.whatsapp.templates_service import (
     _payload_to_components,
     apply_template_status_update,
+)
+from src.app.core.integrations.whatsapp.webhook_service import (
+    TEMPLATE_STATUS_FIELD,
+    is_account_webhook,
+    parse_template_change,
 )
 from src.app.core.templates.models import TemplateExternalStatus
 
@@ -220,17 +222,19 @@ class TestWebhookExtraction:
                 }
             ]
         }
-        event = _extract_template_status_event(payload)
-        assert event is not None
-        assert event["waba_id"] == "987654321098765"
-        assert event["event"] == "REJECTED"
-        assert event["message_template_id"] == "123"
-        assert event["reason"] == "TAG_CONTENT_MISMATCH"
+        assert is_account_webhook(payload)
+        change = payload["entry"][0]["changes"][0]
+        item = parse_template_change(change["field"], change["value"], None)
+        assert item is not None
+        assert item.status == "REJECTED"
+        assert item.meta_template_id == "123"
+        assert item.name == "diwali_sale_2026"
+        assert item.rejected_reason == "TAG_CONTENT_MISMATCH"
 
     def test_non_template_payload_returns_none(self):
         # A regular message webhook — `field` is `messages`, NOT
-        # `message_template_status_update`. The extractor must short-
-        # circuit so the messages branch handles it.
+        # `message_template_status_update`. The account dispatcher must
+        # leave it to the messages branch.
         payload = {
             "entry": [
                 {
@@ -247,7 +251,7 @@ class TestWebhookExtraction:
                 }
             ]
         }
-        assert _extract_template_status_event(payload) is None
+        assert not is_account_webhook(payload)
 
     def test_missing_event_returns_none(self):
         payload = {
@@ -263,7 +267,8 @@ class TestWebhookExtraction:
                 }
             ]
         }
-        assert _extract_template_status_event(payload) is None
+        change = payload["entry"][0]["changes"][0]
+        assert parse_template_change(TEMPLATE_STATUS_FIELD, change["value"], None) is None
 
 
 # --- apply_template_status_update ----------------------------------------

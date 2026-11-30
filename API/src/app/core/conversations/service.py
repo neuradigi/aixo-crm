@@ -136,6 +136,16 @@ async def list_conversations(
     )
 
 
+async def get_org_message(
+    session: AsyncSession, *, org_id: uuid.UUID, message_id: uuid.UUID
+) -> Message | None:
+    """One message in ``org_id`` — None when it doesn't exist or belongs
+    to another org (callers answer 404 either way, so existence never
+    leaks across orgs)."""
+    message = await _da.get_message_by_id(session, message_id)
+    return message if message is not None and message.org_id == org_id else None
+
+
 async def open_message_attachment(
     message: Message, safe_key: str
 ) -> tuple[AsyncIterator[bytes], int]:

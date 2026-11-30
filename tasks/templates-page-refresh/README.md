@@ -150,9 +150,12 @@ Owner decisions (2026-11-30):
      per run with `actor_id` and the counts.
    - **After commit**: one rejected/paused alert per template, or **one digest** when a run moves
      more than one template; nothing when the commit fails.
-   - `mode="full"` (Settings + button) also imports / links / clears via the existing
-     `reconcile_whatsapp_library`, and **never deletes WA rows without a `meta_template_id`**
-     (local drafts). `mode="status"` (webhooks, polling) touches matched rows only.
+   - **Full sync** (`whatsapp/templates.sync_templates` — Settings + button) also refreshes WA
+     row content, adds Meta-only templates, imports / links / clears via the existing
+     `reconcile_whatsapp_library`, and **never deletes WA rows without a
+     `meta_template_id`** (local drafts); it calls `apply_meta_snapshot` for status /
+     category / quality. Webhooks and polling call `apply_meta_snapshot` alone, touching
+     matched rows only. *(Implemented as two callers instead of a `mode` flag.)*
 
 10. **Meta fetcher.** `fetch_waba_templates` replaces `_fetch_all_templates`: fields
     `name,language,category,status,components,id,rejected_reason,quality_score`; follows
@@ -164,14 +167,14 @@ Owner decisions (2026-11-30):
 11. **Sync Status button → `POST /templates/sync-external`** (collection route).
     `templates.submit_external`, server-side. Per-org lock (Redis key, TTL 120 s, released in
     `finally`) + 30 s cooldown set **only after success**; 429 body carries `retry_after_seconds`
-    (CORS hides `Retry-After`). Runs fetcher → `apply_meta_snapshot(mode="full")`. Returns
+    (CORS hides `Retry-After`). Runs the full sync (`sync_templates`). Returns
     `{checked, status_changed, quality_changed, imported, cleared}`. Shown to holders when the org
     has ≥ 1 WhatsApp template (unfiltered count) — 409 tells them to connect WhatsApp.
     Per-row `POST /{id}/sync-external` gets a 10 s per-template cooldown and the same 502 mapping.
 
 12. **Background.** The 2-min sweep keeps polling only pending/paused templates (per-template GET
     incl. `quality_score`) and applies through `apply_meta_snapshot`. A new **hourly** beat
-    `templates-meta-refresh` runs fetcher + `mode="status"` for every org with a connected WhatsApp
+    `templates-meta-refresh` runs fetcher + `apply_meta_snapshot` for every org with a connected WhatsApp
     integration, so Health and status stay current on approved templates even without webhooks.
 
 13. **Webhook dispatcher.** `integrations/whatsapp/webhook_service.py` handles
@@ -181,7 +184,7 @@ Owner decisions (2026-11-30):
     (platform secret); with per-org secrets, each entry is verified against its own org and
     skipped otherwise. Every entry is routed to its own org; every change is dispatched by its
     `field`; at most 1000 changes per payload. Unknown WABA / template → 200 no-op logged by id.
-    Status and quality events go through `apply_meta_snapshot(mode="status")`. Ops: subscribe the
+    Status and quality events go through `apply_meta_snapshot`. Ops: subscribe the
     Meta app to `message_template_quality_update` (Step 6 report gives the check).
 
 14. **Benchmarks.** Reference is AiSensy's page (owner screenshot). Meta facts sourced above.

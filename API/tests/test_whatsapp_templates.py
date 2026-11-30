@@ -36,7 +36,9 @@ from src.app.core.integrations.models import (
     IntegrationProvider,
     IntegrationStatus,
 )
+from src.app.core.integrations.whatsapp import template_sync_service
 from src.app.core.integrations.whatsapp import templates as wa_templates
+from src.app.core.integrations.whatsapp.exceptions import MetaUnavailable
 from src.app.core.integrations.whatsapp.models import (
     WhatsAppAccountConfig,
     WhatsAppTemplate,
@@ -226,6 +228,13 @@ def _silence_audit(monkeypatch):
         return None
 
     monkeypatch.setattr(wa_templates.audit, "log", _noop)
+    monkeypatch.setattr(template_sync_service, "notify_external_status_change", _noop)
+    monkeypatch.setattr(template_sync_service, "notify_external_status_digest", _noop)
+
+
+def _settings_counts(counts: dict[str, int]) -> dict[str, int]:
+    """The four counts the Settings toast shows (the sync returns more)."""
+    return {key: counts[key] for key in ("added", "updated", "removed", "total")}
 
 
 # --- tests ---------------------------------------------------------------
@@ -243,7 +252,7 @@ class TestSync:
             session, http_client_factory=_meta_factory_with(_META_INITIAL)
         )
 
-        assert counts == {"added": 3, "updated": 0, "removed": 0, "total": 3}
+        assert _settings_counts(counts) == {"added": 3, "updated": 0, "removed": 0, "total": 3}
 
         templates = [r for r in session.added if isinstance(r, WhatsAppTemplate)]
         assert len(templates) == 3
@@ -301,7 +310,7 @@ class TestSync:
             http_client_factory=_meta_factory_with(meta_payload),
         )
 
-        assert counts == {"added": 0, "updated": 1, "removed": 0, "total": 1}
+        assert _settings_counts(counts) == {"added": 0, "updated": 1, "removed": 0, "total": 1}
         assert "Hi {{1}}" in existing.body, "body should be updated to Meta's version"
         assert existing.variable_count == 2
         assert existing.meta_components == _META_INITIAL["data"][0]["components"]
@@ -353,6 +362,55 @@ class TestSync:
         assert counts["removed"] == 1
         assert deleted in session.deleted
         assert survives not in session.deleted
+
+    @pytest.mark.asyncio
+    async def test_keeps_a_local_draft_never_sent_to_meta(self):
+        """templates-page-refresh Step 7 — a row with no Meta id is a local
+        draft (header / footer / buttons authored here); Meta not listing
+        it is expected, so the sync must not delete it."""
+        session = _CapturingSession()
+        integration, config = _connected_pair()
+        session.rows[Integration] = [integration]
+        session.rows[WhatsAppAccountConfig] = [config]
+        draft = WhatsAppTemplate(
+            id=uuid.uuid4(),
+            org_id=_ORG_ID,
+            integration_id=integration.id,
+            name="spring_launch_draft",
+            language="en_US",
+            category="MARKETING",
+            status="DRAFT",
+            body="Coming soon",
+            variable_count=0,
+            meta_template_id=None,
+            last_synced_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        session.rows[WhatsAppTemplate] = [draft]
+
+        counts = await wa_templates.sync_templates(
+            session,
+            http_client_factory=_meta_factory_with({"data": [], "paging": {}}),
+        )
+
+        assert counts["removed"] == 0
+        assert draft not in session.deleted
+
+    @pytest.mark.asyncio
+    async def test_meta_failure_writes_nothing(self):
+        session = _CapturingSession()
+        integration, config = _connected_pair()
+        session.rows[Integration] = [integration]
+        session.rows[WhatsAppAccountConfig] = [config]
+
+        with pytest.raises(MetaUnavailable):
+            await wa_templates.sync_templates(
+                session,
+                http_client_factory=_meta_factory_with(
+                    {"error": {"message": "boom"}}, status_code=500
+                ),
+            )
+        assert session.commits == 0
+        assert session.added == []
 
     @pytest.mark.asyncio
     async def test_raises_when_disconnected(self):
@@ -410,7 +468,7 @@ class TestLibraryReconcile:
             session, http_client_factory=_meta_factory_with(_META_INITIAL)
         )
 
-        assert counts == {"added": 3, "updated": 0, "removed": 0, "total": 3}
+        assert _settings_counts(counts) == {"added": 3, "updated": 0, "removed": 0, "total": 3}
         library = {t.name: t for t in _added(session, MessageTemplate)}
         assert set(library) == {"diwali_sale_2026", "order_confirmed", "monsoon_offer"}
         assert library["diwali_sale_2026"].external_status == TemplateExternalStatus.approved

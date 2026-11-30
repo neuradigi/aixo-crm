@@ -14,7 +14,7 @@ the payload.
    - for each `entry` (WABA id `entry.id`, time `entry.time`) → `find_org_by_waba_id`, set that
      org's context; for each change (max 1000 per payload) dispatch by `field`:
      `message_template_status_update` and `message_template_quality_update` →
-     `apply_meta_snapshot(mode="status")` (numeric `message_template_id` stringified),
+     `apply_meta_snapshot` (numeric `message_template_id` stringified),
      `phone_number_quality_update` → existing `health_service.apply_webhook_quality_event`;
    - commit per entry, then `finish_snapshot`; unknown WABA / template / field → skipped,
      logged by id only.

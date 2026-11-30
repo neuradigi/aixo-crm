@@ -146,11 +146,43 @@ async def list_templates_for_update(
     return list(result.scalars().all())
 
 
+async def list_templates_for_integration(
+    session: AsyncSession, *, org_id: uuid.UUID, integration_id: uuid.UUID
+) -> list[WhatsAppTemplate]:
+    """Every WA row of one WhatsApp account — the full sync's working set —
+    locked ``FOR UPDATE`` in id order (same reasoning as
+    :func:`list_templates_for_update`)."""
+    result = await session.execute(
+        select(WhatsAppTemplate)
+        .where(
+            WhatsAppTemplate.org_id == org_id,
+            WhatsAppTemplate.integration_id == integration_id,
+        )
+        .order_by(WhatsAppTemplate.id)
+        .with_for_update()
+    )
+    return list(result.scalars().all())
+
+
+def add_template(session: AsyncSession, row: WhatsAppTemplate) -> WhatsAppTemplate:
+    """Stage a new WA row in the unit of work."""
+    session.add(row)
+    return row
+
+
+async def delete_template(session: AsyncSession, row: WhatsAppTemplate) -> None:
+    """Stage a WA row's deletion in the unit of work."""
+    await session.delete(row)
+
+
 __all__ = [
+    "add_template",
+    "delete_template",
     "get_by_id",
     "get_by_integration_name_lang",
     "get_by_message_template_id",
     "get_by_meta_template_id",
     "list_live_claims_for_waba",
+    "list_templates_for_integration",
     "list_templates_for_update",
 ]

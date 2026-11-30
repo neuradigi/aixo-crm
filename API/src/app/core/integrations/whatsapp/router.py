@@ -73,6 +73,7 @@ from src.app.core.integrations.whatsapp.embedded_signup import (
     EmbeddedSignupNotConfigured,
     complete_embedded_signup,
 )
+from src.app.core.integrations.whatsapp.exceptions import MetaUnavailable
 from src.app.core.integrations.whatsapp.health_service import (
     get_phone_health,
 )
@@ -318,17 +319,26 @@ async def list_numbers_endpoint(
 )
 async def sync_templates_endpoint(
     db: AsyncSession = Depends(get_db),
-    _user: User = Depends(require_permissions("settings.integrations.manage")),
+    user: User = Depends(require_permissions("settings.integrations.manage")),
 ) -> WhatsAppTemplateSyncOut:
-    """Pull `/{waba_id}/message_templates` from Meta and reconcile the
-    local cache. Returns counts the Settings UI shows in a toast.
-    409 if the org is not connected — operator must connect first."""
+    """Run the full template sync with Meta (``templates.sync_templates``).
+    Returns counts the Settings UI shows in a toast. 409 if the org is not
+    connected — operator must connect first; 502 with a fixed message when
+    Meta fails (nothing is written then)."""
     try:
-        counts = await sync_templates(db)
+        counts = await sync_templates(db, actor_id=user.legacy_uuid)
     except WhatsAppNotConnected as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
+        ) from exc
+    except MetaUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={
+                "code": "meta_unavailable",
+                "message": "Meta didn't answer the template sync. Try again in a minute.",
+            },
         ) from exc
     return WhatsAppTemplateSyncOut.model_validate(counts)
 

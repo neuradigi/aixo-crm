@@ -90,6 +90,19 @@ MAX_MEDIA_DOWNLOAD_BYTES = 100 * 1024 * 1024
 _PHONE_RE = re.compile(r"\D+")
 
 
+def verify_meta_signature(body: bytes, header: str | None, app_secret: str) -> bool:
+    """``X-Hub-Signature-256`` check: HMAC-SHA256 of ``body`` with
+    ``app_secret`` matches the ``sha256=<hex>`` header. Constant-time
+    compared (no timing side channel). Shared by the message webhook
+    (through :meth:`WhatsAppAdapter.verify_signature`) and the
+    business-account webhook dispatcher."""
+    if not header or not header.startswith("sha256=") or not app_secret:
+        return False
+    provided = header.split("=", 1)[1]
+    digest = hmac.new(app_secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(provided, digest)
+
+
 def _normalize_phone(raw: str) -> str:
     """E.164-ish: strip non-digits, prefix `+`. Empty input → empty out."""
     if raw is None:
@@ -928,15 +941,7 @@ class WhatsAppAdapter:
         Constant-time compared (no timing side channel). The webhook
         receiver (Step 3.5.12) decrypts the org's app_secret per
         request and passes it through this adapter's constructor."""
-        if not header or not header.startswith("sha256="):
-            return False
-        provided = header.split("=", 1)[1]
-        digest = hmac.new(
-            self._app_secret.encode("utf-8"),
-            body,
-            hashlib.sha256,
-        ).hexdigest()
-        return hmac.compare_digest(provided, digest)
+        return verify_meta_signature(body, header, self._app_secret)
 
     def verify_subscription(self, mode: str | None, token: str | None) -> bool:
         """Meta's GET-time subscription handshake."""

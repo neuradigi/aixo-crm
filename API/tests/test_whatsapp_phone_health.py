@@ -16,22 +16,26 @@ Cases:
   6. `_recovery_keys` returns ['quality_degraded'] for YELLOW quality.
   7. `_recovery_keys` returns ['restricted'] when restrictions list
      is non-empty.
-  8. `_extract_phone_quality_event` parses Meta's payload shape.
-  9. `_extract_phone_quality_event` returns None on non-quality
+  8. `parse_phone_quality` parses Meta's payload shape.
+  9. `is_account_webhook` is False on non-quality
      payloads (e.g. a regular `messages` webhook).
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
-from src.app.core.conversations.router import _extract_phone_quality_event
 from src.app.core.integrations.whatsapp.health_service import (
     _diff_fields,
     _recovery_keys,
 )
 from src.app.core.integrations.whatsapp.models import (
     WhatsAppPhoneHealthEventType,
+)
+from src.app.core.integrations.whatsapp.webhook_service import (
+    is_account_webhook,
+    parse_phone_quality,
 )
 
 
@@ -196,15 +200,18 @@ class TestWebhookExtraction:
                 }
             ]
         }
-        event = _extract_phone_quality_event(payload)
+        assert is_account_webhook(payload)
+        change = payload["entry"][0]["changes"][0]
+        entry_time = datetime.fromtimestamp(1700000000, tz=UTC)
+        event = parse_phone_quality(change["value"], entry_time)
         assert event is not None
-        assert event["waba_id"] == "waba_id_123"
-        assert event["event"] == "YELLOW"
-        assert event["current_limit"] == "TIER_1K"
+        assert event.quality == "YELLOW"
+        assert event.current_limit == "TIER_1K"
+        assert event.occurred_at == entry_time
 
     def test_non_quality_payload_returns_none(self):
         # A regular inbound-message webhook — `field` is `messages`,
-        # NOT `phone_number_quality_update`. Extractor must short-circuit.
+        # NOT `phone_number_quality_update`. The dispatcher must leave it alone.
         payload = {
             "entry": [
                 {
@@ -221,4 +228,4 @@ class TestWebhookExtraction:
                 }
             ]
         }
-        assert _extract_phone_quality_event(payload) is None
+        assert not is_account_webhook(payload)
