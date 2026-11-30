@@ -1,29 +1,32 @@
-import { CommonModule, DatePipe } from '@angular/common';
+import { CommonModule, DatePipe, NgTemplateOutlet } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
   HostListener,
   computed,
   effect,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { LucideAngularModule } from 'lucide-angular';
-import { Subscription } from 'rxjs';
+import { Subscription, fromEvent, merge } from 'rxjs';
 
 import { extractApiError } from '@core/services/api-error.util';
 import { ToastService } from '@shared/components/toast/toast.service';
 import { FurnitureAuthService } from '../auth/auth.service';
-import { StaffApiService, StaffListItem } from '../staff/staff-api.service';
 
 import {
   UrlFilterStateConfig,
   UrlFilterStateDirective,
 } from '../shared/directives/url-filter-state.directive';
+import { ConfirmDialogService } from '../shared/confirm-dialog/confirm-dialog.service';
+import { EmptyStateComponent } from '../shared/empty-state/empty-state.component';
 import { PageHeaderComponent } from '../shared/page-header/page-header.component';
 
 import { ChannelChipComponent } from './channel-chip.component';
@@ -104,6 +107,75 @@ const CHANNEL_CHIPS: readonly ChannelChip[] = [
   { value: 'instagram', label: 'Instagram', onlyWhenUsed: true },
 ];
 
+/** Health pill per Meta quality score (High / Medium / Low). Same
+ *  colour treatment as the status badges so it reads on light surfaces. */
+const HEALTH: Record<string, { label: string; classes: string }> = {
+  GREEN: {
+    label: 'High',
+    classes: 'bg-emerald-500/10 text-emerald-700 ring-emerald-500/20 dark:text-emerald-300',
+  },
+  YELLOW: {
+    label: 'Medium',
+    classes: 'bg-amber-500/10 text-amber-700 ring-amber-500/20 dark:text-amber-300',
+  },
+  RED: {
+    label: 'Low',
+    classes: 'bg-red-500/10 text-red-700 ring-red-500/20 dark:text-red-300',
+  },
+};
+const HEALTH_PILL =
+  'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset';
+
+interface EmptyState {
+  icon: string;
+  title: string;
+  subtitle: string;
+}
+
+const EMPTY_BY_TAB: Record<TemplateTab, EmptyState> = {
+  all: {
+    icon: 'file-text',
+    title: 'No templates yet',
+    subtitle:
+      'Reusable message bodies for WhatsApp, Email, SMS and more — author once, reuse across campaigns and automations.',
+  },
+  draft: {
+    icon: 'pencil',
+    title: 'No drafts',
+    subtitle: 'Templates you are still writing show up here.',
+  },
+  in_review: {
+    icon: 'eye',
+    title: 'Nothing waiting for review',
+    subtitle: 'Templates sent to a teammate for approval show up here.',
+  },
+  pending: {
+    icon: 'clock',
+    title: 'Nothing pending at Meta',
+    subtitle: 'WhatsApp templates waiting for Meta’s decision show up here.',
+  },
+  approved: {
+    icon: 'check-circle-2',
+    title: 'No approved templates',
+    subtitle: 'Templates ready to send — Meta-approved WhatsApp and published email, SMS, push.',
+  },
+  rejected: {
+    icon: 'x-circle',
+    title: 'No rejected templates',
+    subtitle: 'Nothing for you to fix.',
+  },
+  paused: {
+    icon: 'pause-circle',
+    title: 'No paused templates',
+    subtitle: 'Meta pauses templates that get poor feedback — none right now.',
+  },
+  archived: {
+    icon: 'archive',
+    title: 'No archived templates',
+    subtitle: 'Archived templates stay here for reference, out of every send picker.',
+  },
+};
+
 const DEFAULT_SORT: TemplateSort = 'created';
 const SORTS: readonly TemplateSort[] = ['created', 'name', 'updated'];
 
@@ -115,8 +187,10 @@ const SORTS: readonly TemplateSort[] = ['created', 'name', 'updated'];
     CommonModule,
     RouterLink,
     DatePipe,
+    NgTemplateOutlet,
     LucideAngularModule,
     ChannelChipComponent,
+    EmptyStateComponent,
     PageHeaderComponent,
     TemplateStatusBadgeComponent,
     UrlFilterStateDirective,
@@ -126,22 +200,13 @@ const SORTS: readonly TemplateSort[] = ['created', 'name', 'updated'];
 export class TemplatesPageComponent {
   private readonly api = inject(TemplatesApiService);
   private readonly auth = inject(FurnitureAuthService);
-  private readonly staffApi = inject(StaffApiService);
   private readonly toast = inject(ToastService);
+  private readonly confirmDialog = inject(ConfirmDialogService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
 
   protected readonly STATUS_TABS = STATUS_TABS;
   protected readonly PAGE_SIZE = PAGE_SIZE;
-
-  /** Attribution track — staff hydration for the "Created by" / "Approved
-   *  by" columns. Loaded once at page mount; missing ids show `—`. */
-  protected readonly staffById = signal<Map<string, StaffListItem>>(new Map());
-
-  protected staffName(userId: string | null): string {
-    if (!userId) return '—';
-    return this.staffById().get(userId)?.full_name ?? '—';
-  }
 
   // List + paging state.
   protected readonly items = signal<TemplateRead[]>([]);
@@ -213,14 +278,23 @@ export class TemplatesPageComponent {
   };
 
   // --- row actions ------------------------------------------------------
-  protected readonly menuOpenFor = signal<string | null>(null);
-  protected readonly confirmArchiveFor = signal<TemplateRead | null>(null);
+  /** One page-level row menu, fixed-positioned against the clicked kebab
+   *  so the table / card can't clip it (pattern: workflows page). */
+  protected readonly openMenuId = signal<string | null>(null);
+  protected readonly menuPos = signal<{ top: number | null; bottom: number | null; right: number }>(
+    { top: null, bottom: null, right: 0 },
+  );
+  protected readonly openMenuRow = computed(() => {
+    const id = this.openMenuId();
+    return id ? (this.items().find((r) => r.id === id) ?? null) : null;
+  });
+  private readonly rowMenu = viewChild<ElementRef<HTMLElement>>('rowMenu');
+  /** Kebab that opened the menu — focus returns here on Esc. */
+  private menuTrigger: HTMLElement | null = null;
   protected readonly rowBusy = signal<string | null>(null);
   protected readonly actionError = signal<string | null>(null);
 
   protected readonly canWrite = computed(() => this.auth.hasPermission('templates.write'));
-  /** Reviewers see a "Needs approval" chip on rows in `in_review`. */
-  protected readonly canReview = computed(() => this.auth.hasPermission('templates.review'));
   protected readonly canSync = computed(
     () => this.auth.hasPermission('templates.submit_external') && (this.whatsappTotal() ?? 0) > 0,
   );
@@ -234,6 +308,27 @@ export class TemplatesPageComponent {
   protected readonly isFiltered = computed(
     () => this.tab() !== 'all' || this.channel() !== '' || this.debouncedSearch().length > 0,
   );
+  protected readonly emptyState = computed<EmptyState>(() => {
+    if (this.channel() !== '' || this.debouncedSearch().length > 0) {
+      return {
+        icon: 'filter-x',
+        title: 'No templates match',
+        subtitle: 'Try another channel or search.',
+      };
+    }
+    return EMPTY_BY_TAB[this.tab()];
+  });
+  protected readonly rangeStart = computed(() =>
+    this.total() === 0 ? 0 : this.pageIndex() * PAGE_SIZE + 1,
+  );
+  protected readonly rangeEnd = computed(() =>
+    Math.min(this.total(), (this.pageIndex() + 1) * PAGE_SIZE),
+  );
+
+  /** Shared classes for a desktop row's cells — each row reads as one
+   *  rounded card (border on the cells; the first / last add the sides). */
+  protected readonly cellClass =
+    'border-y border-subtle bg-surface px-4 py-3 align-middle group-hover:bg-surface-2';
 
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -269,19 +364,6 @@ export class TemplatesPageComponent {
     });
     this.loadWhatsappTotal();
 
-    this.staffApi
-      .list()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (rows) => {
-          const map = new Map<string, StaffListItem>();
-          for (const r of rows) map.set(r.id, r);
-          this.staffById.set(map);
-        },
-        // Silent — the attribution cells show `—`.
-        error: () => undefined,
-      });
-
     effect(() => {
       if (this.hasInFlightExternal()) {
         this.startExternalStatusPoll();
@@ -289,6 +371,12 @@ export class TemplatesPageComponent {
         this.stopExternalStatusPoll();
       }
     });
+
+    merge(fromEvent(document, 'scroll', { capture: true }), fromEvent(window, 'resize'))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        if (this.openMenuId() !== null) this.closeMenu();
+      });
 
     this.destroyRef.onDestroy(() => {
       this.stopExternalStatusPoll();
@@ -339,6 +427,60 @@ export class TemplatesPageComponent {
     }, 300);
   }
 
+  // --- sorting + columns ---------------------------------------------------
+
+  /** Name sorts A–Z, Created at newest first. */
+  protected sortBy(sort: 'name' | 'created'): void {
+    if (this.sort() === sort) return;
+    this.sort.set(sort);
+    this.pageIndex.set(0);
+  }
+
+  protected sortAria(sort: 'name' | 'created'): string | null {
+    if (this.sort() !== sort) return null;
+    return sort === 'name' ? 'ascending' : 'descending';
+  }
+
+  /** WhatsApp: Meta's category; other channels (or a WhatsApp template
+   *  without its extension row): the library's send category. */
+  protected categoryLabel(row: TemplateRead): string {
+    return (row.whatsapp?.category || row.category).toUpperCase();
+  }
+
+  /** WhatsApp: header format (TEXT when none); email: HTML when it has an
+   *  HTML body; everything else TEXT. */
+  protected typeLabel(row: TemplateRead): string {
+    if (row.channel === 'whatsapp') return (row.whatsapp?.header_type || 'text').toUpperCase();
+    if (row.channel === 'email' && row.body_html) return 'HTML';
+    return 'TEXT';
+  }
+
+  /** Meta's quality rating — only for WhatsApp templates that are live or
+   *  paused, so a score from an earlier submission never shows. */
+  protected health(row: TemplateRead): { label: string; classes: string; title: string } | null {
+    if (row.channel !== 'whatsapp') return null;
+    if (row.display_status !== 'approved' && row.display_status !== 'paused') return null;
+    const score = row.whatsapp?.quality_score;
+    const pill = score ? HEALTH[score] : undefined;
+    if (!pill) return null;
+    const asOf = row.whatsapp?.quality_updated_at;
+    return {
+      label: pill.label,
+      classes: `${HEALTH_PILL} ${pill.classes}`,
+      title: asOf
+        ? `Meta quality rating as of ${new Date(asOf).toLocaleString()}`
+        : 'Meta quality rating',
+    };
+  }
+
+  protected healthMissingTitle(row: TemplateRead): string {
+    if (row.channel !== 'whatsapp') return 'Health applies to WhatsApp templates only';
+    if (row.display_status !== 'approved' && row.display_status !== 'paused') {
+      return 'Meta rates a template once it is approved';
+    }
+    return "Meta hasn't rated this template yet";
+  }
+
   // --- Sync Status ---------------------------------------------------------
 
   protected runSync(): void {
@@ -369,24 +511,66 @@ export class TemplatesPageComponent {
     void this.router.navigate(['/user/templates', row.id]);
   }
 
-  protected toggleMenu(id: string, event: Event): void {
+  protected toggleMenu(id: string, event: MouseEvent): void {
     event.stopPropagation();
-    this.menuOpenFor.update((cur) => (cur === id ? null : id));
+    if (this.openMenuId() === id) {
+      this.closeMenu();
+      return;
+    }
+    // Anchor the fixed menu to the kebab; open upward near the bottom.
+    this.menuTrigger = event.currentTarget as HTMLElement;
+    const rect = this.menuTrigger.getBoundingClientRect();
+    const openUp = window.innerHeight - rect.bottom < 120;
+    this.menuPos.set({
+      top: openUp ? null : rect.bottom + 4,
+      bottom: openUp ? window.innerHeight - rect.top + 4 : null,
+      right: window.innerWidth - rect.right,
+    });
+    this.openMenuId.set(id);
+    setTimeout(() => this.menuItems()[0]?.focus());
+  }
+
+  protected closeMenu(): void {
+    this.openMenuId.set(null);
   }
 
   @HostListener('document:click')
-  protected closeMenu(): void {
-    this.menuOpenFor.set(null);
+  protected onDocumentClick(): void {
+    if (this.openMenuId() !== null) this.closeMenu();
   }
 
   @HostListener('document:keydown.escape')
   protected onEscape(): void {
-    this.menuOpenFor.set(null);
-    this.confirmArchiveFor.set(null);
+    if (this.openMenuId() === null) return;
+    this.closeMenu();
+    this.menuTrigger?.focus();
+  }
+
+  /** Arrow / Home / End move between menu items; Tab leaves the menu. */
+  protected onMenuKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Tab') {
+      this.closeMenu();
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const items = this.menuItems();
+    if (items.length === 0) return;
+    event.preventDefault();
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    let next = 0;
+    if (event.key === 'End') next = items.length - 1;
+    else if (event.key === 'ArrowDown') next = (current + 1) % items.length;
+    else if (event.key === 'ArrowUp') next = (current - 1 + items.length) % items.length;
+    items[next].focus();
+  }
+
+  private menuItems(): HTMLElement[] {
+    const host = this.rowMenu()?.nativeElement;
+    return host ? Array.from(host.querySelectorAll<HTMLElement>('[role="menuitem"]')) : [];
   }
 
   protected duplicate(row: TemplateRead): void {
-    this.menuOpenFor.set(null);
+    this.closeMenu();
     if (this.rowBusy()) return;
     this.rowBusy.set(row.id);
     this.actionError.set(null);
@@ -405,14 +589,17 @@ export class TemplatesPageComponent {
       });
   }
 
-  protected askArchive(row: TemplateRead): void {
-    this.menuOpenFor.set(null);
-    this.confirmArchiveFor.set(row);
-  }
-
-  protected confirmArchive(): void {
-    const row = this.confirmArchiveFor();
-    if (!row || this.rowBusy()) return;
+  protected async askArchive(row: TemplateRead): Promise<void> {
+    this.closeMenu();
+    const confirmed = await this.confirmDialog.ask({
+      title: `Archive “${row.name}”?`,
+      body:
+        'It disappears from every send picker. Campaigns and workflows already using it keep ' +
+        'their history. Find it again under the Archived tab.',
+      confirmLabel: 'Archive',
+      danger: true,
+    });
+    if (!confirmed || this.rowBusy()) return;
     this.rowBusy.set(row.id);
     this.actionError.set(null);
     this.api
@@ -421,12 +608,10 @@ export class TemplatesPageComponent {
       .subscribe({
         next: () => {
           this.rowBusy.set(null);
-          this.confirmArchiveFor.set(null);
           this.refreshAll();
         },
         error: (err: HttpErrorResponse) => {
           this.rowBusy.set(null);
-          this.confirmArchiveFor.set(null);
           this.actionError.set(extractApiError(err) ?? 'Could not archive the template.');
         },
       });

@@ -11,10 +11,7 @@
       class="group relative inline-flex"
       [title]="'Meta rejection reason: ' + rejectionReason()"
     >
-      <span
-        class="inline-flex max-w-full cursor-help items-center rounded-md px-1 py-0.5 text-[11px] leading-tight font-medium whitespace-nowrap ring-1 ring-inset md:px-1.5 md:text-xs"
-        [class]="d.classes"
-      >
+      <span class="cursor-help" [class]="badgeClass()">
         {{ d.label }}
       </span>
       <span
@@ -36,10 +33,7 @@
       </span>
     </span>
   } @else {
-    <span
-      class="inline-flex max-w-full items-center rounded-md px-1 py-0.5 text-[11px] leading-tight font-medium whitespace-nowrap ring-1 ring-inset md:px-1.5 md:text-xs"
-      [class]="d.classes"
-    >
+    <span [class]="badgeClass()">
       {{ d.label }}
     </span>
   }

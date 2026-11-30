@@ -1,22 +1,33 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 
-import type { TemplateExternalStatus, TemplateInternalStatus } from './templates-api.service';
+import type {
+  TemplateChannel,
+  TemplateDisplayStatus,
+  TemplateExternalStatus,
+  TemplateInternalStatus,
+} from './templates-api.service';
 
 /**
- * Status badge — renders either an internal workflow status
- * (`draft / in_review / approved / published / archived`) or an
- * external-provider status (`n_a / pending / approved / rejected /
- * paused`). The external badge is hidden when ``n_a`` so non-WA / non-
- * SMS-DLT rows don't carry visual noise.
+ * Status badge, three mutually exclusive modes — callers pass one of:
  *
- * One component, two inputs, mutually exclusive: callers pass either
- * `internal` or `external`, not both. Tailwind-only — no theme system
- * coupling.
+ * - `internal` — the review workflow status, as a pill (editor);
+ * - `external` — the provider's status, as a pill; hidden when ``n_a``
+ *   so non-WA / non-SMS-DLT rows don't carry visual noise (editor);
+ * - `displayStatus` (+ `channel`) — the one merged status the library
+ *   list shows, as coloured uppercase text (templates-page-refresh).
+ *
+ * A rejected badge (external or display) with a `rejectionReason` shows
+ * Meta's reason on hover / focus. Tailwind-only.
  */
 interface BadgeDescriptor {
   label: string;
   classes: string;
 }
+
+const PILL =
+  'inline-flex max-w-full items-center rounded-md px-1 py-0.5 text-[11px] leading-tight font-medium whitespace-nowrap ring-1 ring-inset md:px-1.5 md:text-xs';
+const TEXT =
+  'inline-flex items-center text-[11px] leading-tight font-semibold tracking-wide whitespace-nowrap uppercase';
 
 // The internal ``approved`` state deliberately uses "Ready to publish"
 // instead of the on-wire "Approved" so it never collides with the
@@ -68,6 +79,20 @@ const EXTERNAL: Record<TemplateExternalStatus, BadgeDescriptor | null> = {
   },
 };
 
+// The library list's merged status. `approved` reads PUBLISHED off
+// WhatsApp (see `descriptor`) so "approved by Meta" and "published by
+// your team" never share a label.
+const DISPLAY: Record<TemplateDisplayStatus, BadgeDescriptor> = {
+  draft: { label: 'Draft', classes: 'text-muted' },
+  not_submitted: { label: 'Not submitted', classes: 'text-muted' },
+  in_review: { label: 'In review', classes: 'text-amber-700 dark:text-amber-300' },
+  pending: { label: 'Pending', classes: 'text-amber-700 dark:text-amber-300' },
+  approved: { label: 'Approved', classes: 'text-emerald-700 dark:text-emerald-300' },
+  rejected: { label: 'Rejected', classes: 'text-red-700 dark:text-red-300' },
+  paused: { label: 'Paused', classes: 'text-orange-700 dark:text-orange-300' },
+  archived: { label: 'Archived', classes: 'text-faint' },
+};
+
 @Component({
   selector: 'app-template-status-badge',
   standalone: true,
@@ -77,6 +102,9 @@ const EXTERNAL: Record<TemplateExternalStatus, BadgeDescriptor | null> = {
 export class TemplateStatusBadgeComponent {
   readonly internal = input<TemplateInternalStatus | null>(null);
   readonly external = input<TemplateExternalStatus | null>(null);
+  readonly displayStatus = input<TemplateDisplayStatus | null>(null);
+  /** With `displayStatus`: the template's channel (PUBLISHED vs APPROVED). */
+  readonly channel = input<TemplateChannel | null>(null);
 
   /** Campaigns v1 Step 02 — Meta's rejection text, shown as a tooltip
    *  on hover / keyboard focus of a rejected badge. When null (or the
@@ -89,14 +117,30 @@ export class TemplateStatusBadgeComponent {
     if (internal) return INTERNAL[internal] ?? null;
     const external = this.external();
     if (external) return EXTERNAL[external];
-    return null;
+    const display = this.displayStatus();
+    if (!display) return null;
+    if (display === 'approved' && this.channel() !== 'whatsapp') {
+      return { ...DISPLAY.approved, label: 'Published' };
+    }
+    return DISPLAY[display];
   });
 
-  /** True when the badge should offer a hover-tooltip. Only fires for
-   *  externally-rejected rows that carry a non-empty reason string —
-   *  everything else keeps the plain badge markup. */
+  /** Full class string — pill for the internal / external modes, uppercase
+   *  text for the library's display mode. */
+  protected readonly badgeClass = computed(() => {
+    const d = this.descriptor();
+    if (!d) return '';
+    const base = this.displayStatus() && !this.internal() && !this.external() ? TEXT : PILL;
+    return `${base} ${d.classes}`;
+  });
+
+  /** True when the badge should offer a hover-tooltip: a rejected
+   *  external or display status carrying a non-empty reason. */
   protected readonly showRejectionTooltip = computed<boolean>(() => {
-    if (this.external() !== 'rejected') return false;
+    const rejected =
+      this.external() === 'rejected' ||
+      (!this.external() && !this.internal() && this.displayStatus() === 'rejected');
+    if (!rejected) return false;
     const reason = this.rejectionReason();
     return !!reason && reason.trim().length > 0;
   });

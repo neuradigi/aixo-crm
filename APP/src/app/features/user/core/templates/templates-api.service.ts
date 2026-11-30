@@ -69,6 +69,10 @@ export interface WhatsAppExtensionRead {
   header_text: string | null;
   footer_text: string | null;
   buttons: WhatsAppTemplateButton[] | null;
+  /** templates-page-refresh — Meta's quality rating (`GREEN` / `YELLOW` /
+   *  `RED` / `UNKNOWN`) and when Meta measured it; null until rated. */
+  quality_score?: string | null;
+  quality_updated_at?: string | null;
 }
 
 export interface TemplateRead {
@@ -91,6 +95,8 @@ export interface TemplateRead {
   variables: string[];
   internal_status: TemplateInternalStatus;
   external_status: TemplateExternalStatus;
+  /** templates-page-refresh — the merged status the library shows. */
+  display_status: TemplateDisplayStatus;
   /** Campaigns v1 Step 02 — Meta rejection reason surfaced by the list
    *  endpoint (LEFT OUTER JOIN onto the WhatsApp extension). Populated
    *  for rejected WA rows; `null` for every other case. Drives the

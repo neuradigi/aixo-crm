@@ -138,225 +138,184 @@
     class="flex-1 px-4 py-4 md:px-6"
   >
     @if (loading()) {
-      <div
-        class="overflow-hidden rounded-xl border border-subtle bg-surface"
-        aria-busy="true"
-        aria-label="Loading templates"
-      >
+      <div class="space-y-2" aria-busy="true" aria-label="Loading templates">
         @for (row of [1, 2, 3, 4, 5, 6]; track row) {
-          <div class="flex items-center gap-4 border-b border-subtle px-4 py-3 last:border-b-0">
-            <div class="h-3.5 w-1/3 animate-pulse rounded bg-surface-2"></div>
-            <div class="h-3.5 w-16 animate-pulse rounded-full bg-surface-2"></div>
-            <div class="h-3.5 w-20 animate-pulse rounded-full bg-surface-2"></div>
-            <div class="ml-auto hidden h-3 w-24 animate-pulse rounded bg-surface-2 md:block"></div>
-          </div>
+          <div class="h-14 animate-pulse rounded-xl border border-subtle bg-surface"></div>
         }
       </div>
     } @else if (items().length === 0) {
-      <div
-        class="mx-auto mt-12 max-w-md rounded-lg border border-dashed border-subtle bg-surface p-5 md:p-8 text-center"
+      <app-empty-state
+        [icon]="emptyState().icon"
+        [title]="emptyState().title"
+        [subtitle]="emptyState().subtitle"
       >
-        <lucide-icon name="file-text" size="32" class="mx-auto text-faint" />
-        <h2 class="mt-4 text-sm font-semibold text-default">
-          @if (isFiltered()) {
-            No templates here
-          } @else {
-            No templates yet
-          }
-        </h2>
-        <p class="mt-1 text-[14px] text-muted">
-          @if (isFiltered()) {
-            Try another tab, channel or search.
-          } @else {
-            Reusable message bodies for WhatsApp, Email, SMS and more — author once, reuse across
-            campaigns and automations.
-          }
-        </p>
         @if (canWrite() && !isFiltered()) {
-          <a routerLink="/user/templates/new" class="mt-4 btn btn-primary">
+          <a routerLink="/user/templates/new" class="btn btn-primary btn-sm">
             <lucide-icon name="plus" size="14" />
             Create your first template
           </a>
         }
-      </div>
+      </app-empty-state>
     } @else {
-      <div class="overflow-hidden rounded-xl border border-subtle bg-surface md:overflow-x-auto">
-        <table class="w-full table-fixed text-sm md:table-auto">
-          <thead class="bg-surface-2 text-[11px] text-muted md:text-xs">
-            <tr>
-              <th
-                class="w-[26%] overflow-hidden px-1.5 py-2 text-left font-medium sm:w-[32%] md:w-auto md:px-4"
+      <!-- Desktop: each row is its own rounded card on the grey page. -->
+      <table class="hidden w-full border-separate border-spacing-y-2 text-sm md:table">
+        <thead class="text-[11px] font-semibold tracking-wide text-muted uppercase">
+          <tr>
+            <th class="px-4 py-1 text-left font-semibold" [attr.aria-sort]="sortAria('name')">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 uppercase hover:text-default"
+                (click)="sortBy('name')"
               >
                 Name
-              </th>
-              <th
-                class="w-[26%] overflow-hidden px-1 py-2 text-left font-medium sm:w-[16%] md:w-auto md:px-4"
+                @if (sort() === 'name') {
+                  <lucide-icon name="arrow-down" size="12" aria-hidden="true" />
+                }
+              </button>
+            </th>
+            <th class="px-4 py-1 text-left font-semibold">Channel</th>
+            <th class="px-4 py-1 text-left font-semibold">Category</th>
+            <th class="px-4 py-1 text-left font-semibold">Status</th>
+            <th class="px-4 py-1 text-left font-semibold">Type</th>
+            <th class="px-4 py-1 text-left font-semibold">Health</th>
+            <th class="px-4 py-1 text-left font-semibold" [attr.aria-sort]="sortAria('created')">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 uppercase hover:text-default"
+                (click)="sortBy('created')"
               >
-                Channel
-              </th>
-              <th
-                class="w-[24%] overflow-hidden px-1 py-2 text-left font-medium sm:w-[18%] md:w-auto md:px-4"
-              >
-                Status
-              </th>
-              <th
-                class="w-[24%] overflow-hidden px-1 py-2 text-left font-medium sm:w-[18%] md:w-auto md:px-4"
-              >
-                External
-              </th>
-              <th class="hidden px-4 py-2 text-left font-medium md:table-cell">Created by</th>
-              <th class="hidden px-4 py-2 text-left font-medium md:table-cell">Approved by</th>
-              <th class="hidden px-4 py-2 text-left font-medium md:table-cell">Updated</th>
-              <th class="hidden px-4 py-2 text-left font-medium md:table-cell">v</th>
-              <th class="w-10 px-1 py-2"><span class="sr-only">Actions</span></th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-subtle">
-            @for (row of items(); track trackById($index, row)) {
-              <tr class="cursor-pointer hover:bg-surface-2" (click)="openRow(row, $event)">
-                <td class="overflow-hidden px-1.5 py-2 align-top md:px-4 md:py-3">
-                  <a
-                    [routerLink]="['/user/templates', row.id]"
-                    class="block text-xs font-medium leading-tight text-default [overflow-wrap:anywhere] hover:text-default md:truncate md:text-sm md:leading-normal"
+                Created at
+                @if (sort() === 'created') {
+                  <lucide-icon name="arrow-down" size="12" aria-hidden="true" />
+                }
+              </button>
+            </th>
+            <th class="w-12 px-2 py-1"><span class="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (row of items(); track trackById($index, row)) {
+            <tr class="group cursor-pointer" (click)="openRow(row, $event)">
+              <td [class]="cellClass + ' rounded-l-xl border-l'">
+                <a
+                  [routerLink]="['/user/templates', row.id]"
+                  class="block max-w-[18rem] truncate font-medium text-default"
+                  [title]="row.name"
+                >
+                  {{ row.name }}
+                </a>
+                @if (row.subject) {
+                  <div
+                    class="mt-0.5 max-w-[18rem] truncate text-xs text-muted"
+                    [title]="row.subject"
                   >
-                    {{ row.name }}
-                  </a>
-                  @if (row.subject) {
-                    <div
-                      class="mt-0.5 truncate text-[11px] text-muted md:text-xs"
-                      [title]="row.subject"
-                    >
-                      {{ row.subject }}
-                    </div>
-                  }
-                </td>
-                <td class="overflow-hidden px-1 py-2 align-top md:px-4 md:py-3">
-                  <app-channel-chip [channel]="row.channel" />
-                </td>
-                <td class="overflow-hidden px-1 py-2 align-top md:px-4 md:py-3">
-                  <div class="flex flex-wrap items-center gap-1">
-                    <app-template-status-badge [internal]="row.internal_status" />
-                    @if (row.internal_status === 'in_review' && canReview()) {
-                      <span
-                        class="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-500"
-                        title="Waiting for a reviewer with templates.review — click the row to open and approve or reject."
-                      >
-                        <lucide-icon name="alert-circle" size="10" />
-                        Needs approval
-                      </span>
-                    }
-                    @if (!row.is_active) {
-                      <span
-                        class="inline-flex items-center gap-1 rounded-full border border-zinc-500/30 bg-zinc-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-muted"
-                        title="Inactive — hidden from every send picker. Only an Owner/Admin (or holder of templates.activate) can flip it back on."
-                      >
-                        <lucide-icon name="pause-circle" size="10" />
-                        Inactive
-                      </span>
-                    }
+                    {{ row.subject }}
                   </div>
-                </td>
-                <td class="overflow-hidden px-1 py-2 align-top md:px-4 md:py-3">
-                  <app-template-status-badge
-                    [external]="row.external_status"
-                    [rejectionReason]="row.external_rejection_reason"
+                }
+              </td>
+              <td [class]="cellClass"><app-channel-chip [channel]="row.channel" /></td>
+              <td [class]="cellClass + ' text-xs font-medium tracking-wide text-default'">
+                {{ categoryLabel(row) }}
+              </td>
+              <td [class]="cellClass">
+                <app-template-status-badge
+                  [displayStatus]="row.display_status"
+                  [channel]="row.channel"
+                  [rejectionReason]="row.external_rejection_reason"
+                />
+                @if (!row.is_active) {
+                  <div
+                    class="mt-0.5 text-[11px] text-faint"
+                    title="Inactive — hidden from every send picker until re-activated."
+                  >
+                    Inactive
+                  </div>
+                }
+              </td>
+              <td [class]="cellClass + ' text-xs font-medium tracking-wide text-default'">
+                {{ typeLabel(row) }}
+              </td>
+              <td [class]="cellClass">
+                @if (health(row); as h) {
+                  <span [class]="h.classes" [title]="h.title">{{ h.label }}</span>
+                } @else {
+                  <span class="text-faint" [title]="healthMissingTitle(row)">—</span>
+                }
+              </td>
+              <td [class]="cellClass + ' whitespace-nowrap text-xs text-muted'">
+                <time [attr.datetime]="row.created_at" [title]="row.created_at | date: 'medium'">
+                  {{ row.created_at | date: 'mediumDate' }}
+                </time>
+              </td>
+              <td [class]="cellClass + ' rounded-r-xl border-r px-2 text-right'">
+                @if (canWrite()) {
+                  <ng-container
+                    [ngTemplateOutlet]="kebab"
+                    [ngTemplateOutletContext]="{ $implicit: row }"
                   />
-                  @if (row.external_status === 'rejected' && row.external_rejection_reason) {
-                    <p
-                      class="mt-1 line-clamp-2 text-[10px] leading-snug text-red-500 md:text-[11px]"
-                      [title]="row.external_rejection_reason"
-                    >
-                      {{ row.external_rejection_reason }}
-                    </p>
-                  }
-                </td>
-                <td
-                  class="hidden px-4 py-3 text-xs whitespace-nowrap text-muted md:table-cell"
-                  [title]="row.created_by_user_id ?? ''"
-                >
-                  {{ staffName(row.created_by_user_id) }}
-                </td>
-                <td
-                  class="hidden px-4 py-3 text-xs whitespace-nowrap text-muted md:table-cell"
-                  [title]="row.last_reviewed_by_user_id ?? ''"
-                >
-                  @if (
-                    row.last_reviewed_by_user_id &&
-                    row.last_reviewed_action !== 'submit' &&
-                    row.last_reviewed_action !== 'reject'
-                  ) {
-                    {{ staffName(row.last_reviewed_by_user_id) }}
-                  } @else {
-                    <span class="text-faint">—</span>
-                  }
-                </td>
-                <td class="hidden px-4 py-3 text-xs whitespace-nowrap text-muted md:table-cell">
-                  {{ row.updated_at | date: 'mediumDate' }}
-                </td>
-                <td class="hidden px-4 py-3 text-xs text-muted md:table-cell">
-                  v{{ row.current_version }}
-                </td>
-                <td class="relative px-1 py-2 text-right align-top md:py-3">
-                  @if (canWrite()) {
-                    <button
-                      type="button"
-                      (click)="toggleMenu(row.id, $event)"
-                      [disabled]="rowBusy() === row.id"
-                      [attr.aria-expanded]="menuOpenFor() === row.id"
-                      aria-haspopup="menu"
-                      [attr.aria-label]="'Actions for ' + row.name"
-                      class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-default disabled:opacity-50"
-                    >
-                      @if (rowBusy() === row.id) {
-                        <lucide-icon name="loader-2" size="14" class="animate-spin" />
-                      } @else {
-                        <lucide-icon name="more-vertical" size="14" />
-                      }
-                    </button>
-                    @if (menuOpenFor() === row.id) {
-                      <div
-                        role="menu"
-                        class="absolute right-1 top-9 z-20 w-40 rounded-lg border border-subtle bg-surface p-1 text-left shadow-lg"
-                        (click)="$event.stopPropagation()"
-                      >
-                        <button
-                          type="button"
-                          role="menuitem"
-                          (click)="duplicate(row)"
-                          class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-default hover:bg-surface-2"
-                        >
-                          <lucide-icon name="copy" size="12" />
-                          Duplicate
-                        </button>
-                        @if (row.internal_status !== 'archived') {
-                          <button
-                            type="button"
-                            role="menuitem"
-                            (click)="askArchive(row)"
-                            class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-xs text-red-500 hover:bg-red-500/10"
-                          >
-                            <lucide-icon name="archive" size="12" />
-                            Archive
-                          </button>
-                        }
-                      </div>
-                    }
-                  }
-                </td>
-              </tr>
-            }
-          </tbody>
-        </table>
-      </div>
+                }
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
 
-      <div class="mt-4 flex items-center justify-between text-xs text-muted">
-        <span> Page {{ pageIndex() + 1 }} of {{ totalPages() }} </span>
+      <!-- Phone: one stacked card per template. -->
+      <ul class="flex flex-col gap-2 md:hidden">
+        @for (row of items(); track trackById($index, row)) {
+          <li
+            class="cursor-pointer rounded-xl border border-subtle bg-surface p-3 hover:bg-surface-2"
+            (click)="openRow(row, $event)"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <a
+                [routerLink]="['/user/templates', row.id]"
+                class="min-w-0 text-sm font-medium [overflow-wrap:anywhere] text-default"
+              >
+                {{ row.name }}
+              </a>
+              <div class="flex shrink-0 items-center gap-1">
+                <app-template-status-badge
+                  [displayStatus]="row.display_status"
+                  [channel]="row.channel"
+                  [rejectionReason]="row.external_rejection_reason"
+                />
+                @if (canWrite()) {
+                  <ng-container
+                    [ngTemplateOutlet]="kebab"
+                    [ngTemplateOutletContext]="{ $implicit: row }"
+                  />
+                }
+              </div>
+            </div>
+            <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+              <app-channel-chip [channel]="row.channel" />
+              <span>{{ categoryLabel(row) }}</span>
+              <span aria-hidden="true">·</span>
+              <span>{{ typeLabel(row) }}</span>
+              <span aria-hidden="true">·</span>
+              <time [attr.datetime]="row.created_at">{{
+                row.created_at | date: 'mediumDate'
+              }}</time>
+              @if (health(row); as h) {
+                <span [class]="h.classes + ' ml-auto'" [title]="h.title">{{ h.label }}</span>
+              }
+              @if (!row.is_active) {
+                <span class="text-faint">Inactive</span>
+              }
+            </div>
+          </li>
+        }
+      </ul>
+
+      <div class="mt-3 flex items-center justify-between text-xs text-muted">
+        <span>Showing {{ rangeStart() }}–{{ rangeEnd() }} of {{ total() }}</span>
         <div class="flex items-center gap-2">
           <button
             type="button"
             (click)="prevPage()"
             [disabled]="!hasPrev()"
-            class="inline-flex items-center gap-1 rounded-lg border border-subtle bg-surface px-2 py-1 text-default hover:bg-surface-2 disabled:opacity-40"
+            class="btn btn-secondary btn-sm disabled:opacity-40"
           >
             <lucide-icon name="chevron-left" size="12" />
             Previous
@@ -365,7 +324,7 @@
             type="button"
             (click)="nextPage()"
             [disabled]="!hasNext()"
-            class="inline-flex items-center gap-1 rounded-lg border border-subtle bg-surface px-2 py-1 text-default hover:bg-surface-2 disabled:opacity-40"
+            class="btn btn-secondary btn-sm disabled:opacity-40"
           >
             Next
             <lucide-icon name="chevron-right" size="12" />
@@ -376,40 +335,60 @@
   </section>
 </div>
 
-@if (confirmArchiveFor(); as row) {
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    (click)="confirmArchiveFor.set(null)"
+<ng-template #kebab let-row>
+  <button
+    type="button"
+    (click)="toggleMenu(row.id, $event)"
+    [disabled]="rowBusy() === row.id"
+    [attr.aria-expanded]="openMenuId() === row.id"
+    aria-haspopup="menu"
+    [attr.aria-label]="'Actions for ' + row.name"
+    class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-default disabled:opacity-50"
+    [class.bg-surface-2]="openMenuId() === row.id"
   >
-    <div
-      class="w-full max-w-sm rounded-xl border border-subtle bg-surface p-5 shadow-xl"
-      role="alertdialog"
-      aria-modal="true"
-      aria-label="Archive template"
-      (click)="$event.stopPropagation()"
+    @if (rowBusy() === row.id) {
+      <lucide-icon name="loader-2" size="14" class="animate-spin" />
+    } @else {
+      <lucide-icon name="more-vertical" size="14" />
+    }
+  </button>
+</ng-template>
+
+<!-- One page-level row menu, fixed-positioned against the clicked
+     kebab so neither the table nor a card can clip it. -->
+@if (openMenuRow(); as row) {
+  <div
+    #rowMenu
+    role="menu"
+    tabindex="-1"
+    [attr.aria-label]="'Actions for ' + row.name"
+    class="fixed z-50 w-44 rounded-lg border border-subtle bg-surface py-1 text-sm shadow-lg"
+    [style.top.px]="menuPos().top"
+    [style.bottom.px]="menuPos().bottom"
+    [style.right.px]="menuPos().right"
+    (click)="$event.stopPropagation()"
+    (keydown)="onMenuKeydown($event)"
+  >
+    <button
+      type="button"
+      role="menuitem"
+      (click)="duplicate(row)"
+      class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-default outline-none hover:bg-surface-2 focus-visible:bg-surface-2"
     >
-      <h2 class="text-sm font-semibold text-default">Archive “{{ row.name }}”?</h2>
-      <p class="mt-1 text-xs text-muted">
-        It disappears from every send picker. Campaigns and workflows already using it keep their
-        history. Find it again under the Archived tab.
-      </p>
-      <div class="mt-4 flex justify-end gap-2">
-        <button
-          type="button"
-          (click)="confirmArchiveFor.set(null)"
-          class="rounded-md border border-subtle bg-surface px-3 py-1.5 text-xs text-default hover:bg-surface-2"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          (click)="confirmArchive()"
-          [disabled]="rowBusy() !== null"
-          class="rounded-md bg-red-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-600 disabled:opacity-60"
-        >
-          Archive
-        </button>
-      </div>
-    </div>
+      <lucide-icon name="copy" size="13" />
+      Duplicate
+    </button>
+    @if (row.display_status !== 'archived') {
+      <div class="my-1 border-t border-subtle" role="separator"></div>
+      <button
+        type="button"
+        role="menuitem"
+        (click)="askArchive(row)"
+        class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-500 outline-none hover:bg-red-500/10 focus-visible:bg-red-500/10"
+      >
+        <lucide-icon name="archive" size="13" />
+        Archive
+      </button>
+    }
   </div>
 }

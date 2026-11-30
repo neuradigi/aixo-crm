@@ -94,4 +94,37 @@ describe('TemplateStatusBadgeComponent — rejection reason tooltip', () => {
     expect(badgeLabel(fixture)).toContain('Draft');
     expect(tooltipEl(fixture)).toBeNull();
   });
+  describe('display mode (library list)', () => {
+    function renderDisplay(
+      status: string,
+      channel: string,
+      reason: string | null = null,
+    ): HTMLElement {
+      const fixture = TestBed.createComponent(TemplateStatusBadgeComponent);
+      fixture.componentRef.setInput('displayStatus', status);
+      fixture.componentRef.setInput('channel', channel);
+      fixture.componentRef.setInput('rejectionReason', reason);
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    }
+
+    it('reads PUBLISHED for a live non-WhatsApp template', () => {
+      expect(renderDisplay('approved', 'email').textContent?.trim()).toBe('Published');
+    });
+
+    it('reads APPROVED for a Meta-approved WhatsApp template', () => {
+      expect(renderDisplay('approved', 'whatsapp').textContent?.trim()).toBe('Approved');
+    });
+
+    it('renders uppercase text, not a pill', () => {
+      const span = renderDisplay('pending', 'whatsapp').querySelector('span') as HTMLElement;
+      expect(span.className).toContain('uppercase');
+      expect(span.className).not.toContain('ring-1');
+    });
+
+    it('keeps the Meta reason tooltip on a rejected template', () => {
+      const el = renderDisplay('rejected', 'whatsapp', 'Too promotional');
+      expect(el.querySelector('[role="tooltip"]')?.textContent).toContain('Too promotional');
+    });
+  });
 });

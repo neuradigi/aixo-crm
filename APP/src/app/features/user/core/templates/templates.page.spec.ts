@@ -5,8 +5,8 @@ import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/route
 import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { ToastService } from '@shared/components/toast/toast.service';
+import { ConfirmDialogService } from '../shared/confirm-dialog/confirm-dialog.service';
 import { FurnitureAuthService } from '../auth/auth.service';
-import { StaffApiService } from '../staff/staff-api.service';
 import { TemplatesPageComponent } from './templates.page';
 import {
   TemplateCountsQuery,
@@ -20,6 +20,7 @@ import {
 describe('TemplatesPageComponent', () => {
   let apiSpy: jasmine.SpyObj<TemplatesApiService>;
   let toastSpy: jasmine.SpyObj<ToastService>;
+  let confirmAsk: jasmine.Spy;
   let permissions: Set<string>;
   let whatsappTotal: number;
   let tabCounts: (query: TemplateCountsQuery) => Observable<Record<string, number>>;
@@ -41,8 +42,7 @@ describe('TemplatesPageComponent', () => {
       query?.display_status ? tabCounts(query) : of({ whatsapp: whatsappTotal }),
     );
     toastSpy = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info']);
-    const staffSpy = jasmine.createSpyObj<StaffApiService>('StaffApiService', ['list']);
-    staffSpy.list.and.returnValue(of([]));
+    confirmAsk = jasmine.createSpy('ask').and.resolveTo(true);
     const params = convertToParamMap(queryParams);
 
     TestBed.configureTestingModule({
@@ -57,7 +57,7 @@ describe('TemplatesPageComponent', () => {
         },
         { provide: TemplatesApiService, useValue: apiSpy },
         { provide: ToastService, useValue: toastSpy },
-        { provide: StaffApiService, useValue: staffSpy },
+        { provide: ConfirmDialogService, useValue: { ask: confirmAsk } },
         {
           provide: FurnitureAuthService,
           useValue: { hasPermission: (k: string) => permissions.has(k) },
@@ -220,5 +220,125 @@ describe('TemplatesPageComponent', () => {
     button(fixture, 'Next').click();
     fixture.detectChanges();
     expect(lastListQuery().offset).toBe(25);
+  });
+  // --- rows (Step 10) ---------------------------------------------------
+
+  function row(overrides: Partial<TemplateRead>): TemplateRead {
+    return {
+      id: overrides.name ?? 'id',
+      name: 'promo',
+      channel: 'email',
+      category: 'marketing',
+      display_status: 'draft',
+      internal_status: 'draft',
+      external_status: 'n_a',
+      external_rejection_reason: null,
+      is_active: true,
+      body_html: null,
+      subject: null,
+      whatsapp: null,
+      created_at: '2026-11-28T10:00:00Z',
+      ...overrides,
+    } as TemplateRead;
+  }
+
+  function withRows(rows: TemplateRead[]): ComponentFixture<TemplatesPageComponent> {
+    const fixture = makeFixture();
+    apiSpy.list.and.returnValue(of({ items: rows, total: rows.length, limit: 25, offset: 0 }));
+    button(fixture, 'Approved').click();
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  function desktopRow(
+    fixture: ComponentFixture<TemplatesPageComponent>,
+    name: string,
+  ): HTMLElement {
+    const rows = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('tbody tr'),
+    );
+    const found = rows.find((r) => r.textContent?.includes(name));
+    if (!found) throw new Error(`no row ${name}`);
+    return found;
+  }
+
+  it('labels a live email template PUBLISHED and a Meta-approved one APPROVED', () => {
+    const fixture = withRows([
+      row({ name: 'mail', channel: 'email', display_status: 'approved' }),
+      row({ name: 'wa', channel: 'whatsapp', display_status: 'approved' }),
+    ]);
+    expect(desktopRow(fixture, 'mail').textContent).toContain('Published');
+    expect(desktopRow(fixture, 'wa').textContent).toContain('Approved');
+  });
+
+  it('shows Health only for live or paused WhatsApp templates', () => {
+    const quality = { quality_score: 'GREEN', quality_updated_at: '2026-11-29T08:00:00Z' };
+    const fixture = withRows([
+      row({
+        name: 'live',
+        channel: 'whatsapp',
+        display_status: 'approved',
+        whatsapp: { ...quality } as TemplateRead['whatsapp'],
+      }),
+      row({
+        name: 'resubmitted',
+        channel: 'whatsapp',
+        display_status: 'pending',
+        whatsapp: { ...quality } as TemplateRead['whatsapp'],
+      }),
+      row({ name: 'mail', channel: 'email', display_status: 'approved' }),
+    ]);
+    expect(desktopRow(fixture, 'live').textContent).toContain('High');
+    expect(desktopRow(fixture, 'resubmitted').textContent).not.toContain('High');
+    expect(desktopRow(fixture, 'mail').textContent).not.toContain('High');
+  });
+
+  it('falls back for Category and Type when a WhatsApp row has no extension', () => {
+    const fixture = withRows([
+      row({
+        name: 'bare',
+        channel: 'whatsapp',
+        category: 'transactional',
+        display_status: 'approved',
+      }),
+      row({ name: 'html', channel: 'email', body_html: '<p>Hi</p>', display_status: 'approved' }),
+    ]);
+    const bare = desktopRow(fixture, 'bare').textContent ?? '';
+    expect(bare).toContain('TRANSACTIONAL');
+    expect(bare).toContain('TEXT');
+    expect(desktopRow(fixture, 'html').textContent).toContain('HTML');
+  });
+
+  it('clicking the Name header sorts A–Z', () => {
+    const fixture = withRows([row({ name: 'a', display_status: 'approved' })]);
+    button(fixture, 'Name').click();
+    fixture.detectChanges();
+    expect(lastListQuery().sort).toBe('name');
+  });
+
+  it('archive asks through the confirm dialog, then reloads', async () => {
+    const fixture = withRows([row({ name: 'old', display_status: 'approved' })]);
+    apiSpy.archiveViaWorkflow.and.returnValue(of({} as TemplateRead));
+    const listCalls = apiSpy.list.calls.count();
+
+    const kebab = desktopRow(fixture, 'old').querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="menu"]',
+    );
+    kebab!.click();
+    fixture.detectChanges();
+    button(fixture, 'Archive').click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(confirmAsk).toHaveBeenCalledWith(jasmine.objectContaining({ danger: true }));
+    expect(apiSpy.archiveViaWorkflow).toHaveBeenCalled();
+    expect(apiSpy.list.calls.count()).toBeGreaterThan(listCalls);
+  });
+
+  it('shows an empty state that fits the tab', () => {
+    const fixture = makeFixture();
+    button(fixture, 'Rejected').click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('No rejected templates');
   });
 });
