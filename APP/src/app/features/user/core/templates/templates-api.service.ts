@@ -23,6 +23,20 @@ export type TemplateInternalStatus = 'draft' | 'in_review' | 'approved' | 'publi
 
 export type TemplateExternalStatus = 'n_a' | 'pending' | 'approved' | 'rejected' | 'paused';
 
+/** templates-page-refresh — the one merged status the library's tabs and
+ *  badges use, derived on the server from internal + external status +
+ *  channel. `approved` = can be sent on this channel; `not_submitted` = a
+ *  published WhatsApp template never sent to Meta. */
+export type TemplateDisplayStatus =
+  | 'draft'
+  | 'in_review'
+  | 'not_submitted'
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'paused'
+  | 'archived';
+
 export type TemplateCategory = 'marketing' | 'transactional' | 'service';
 
 export type WaButtonType = 'url' | 'phone_number' | 'quick_reply';
@@ -205,6 +219,8 @@ export interface TemplateListQuery {
    *  show everything for admin review. */
   is_active?: boolean;
   q?: string;
+  /** Merged statuses to include (OR) — what the library's status tabs send. */
+  display_status?: TemplateDisplayStatus[];
   limit?: number;
   offset?: number;
   /** `updated` (default) · `created` · `name`. */
@@ -212,6 +228,25 @@ export interface TemplateListQuery {
 }
 
 export type TemplateSort = 'updated' | 'created' | 'name';
+
+/** `GET /templates/counts` — per-channel counts for the library's channel
+ *  chips. With `display_status` / `q` each count equals the list total for
+ *  that channel under the same filters; without them archived templates
+ *  count only when `include_archived`. */
+export interface TemplateCountsQuery {
+  display_status?: TemplateDisplayStatus[];
+  q?: string;
+  include_archived?: boolean;
+}
+
+/** `POST /templates/sync-external` — what one Sync Status run did. */
+export interface TemplateSyncResult {
+  checked: number;
+  status_changed: number;
+  quality_changed: number;
+  imported: number;
+  cleared: number;
+}
 
 /** Copy name for "Duplicate": WhatsApp names must stay snake_case. */
 function copyName(row: TemplateRead, attempt: number): string {
@@ -317,6 +352,7 @@ export class TemplatesApiService {
       external_status: query.external_status,
       is_active: query.is_active,
       q: query.q,
+      display_status: query.display_status,
       limit: query.limit,
       offset: query.offset,
       sort: query.sort,
@@ -324,10 +360,20 @@ export class TemplatesApiService {
     return this.http.get<TemplateListResponse>(this.base, { params });
   }
 
-  /** `{channel: count}` for the library's channel tabs. */
-  counts(includeArchived = false): Observable<Record<string, number>> {
-    const params = buildHttpParams({ include_archived: includeArchived || undefined });
+  /** `{channel: count}` for the library's channel chips. */
+  counts(query: TemplateCountsQuery = {}): Observable<Record<string, number>> {
+    const params = buildHttpParams({
+      display_status: query.display_status,
+      q: query.q,
+      include_archived: query.include_archived || undefined,
+    });
     return this.http.get<Record<string, number>>(`${this.base}/counts`, { params });
+  }
+
+  /** The library's Sync Status button: full WhatsApp template sync with
+   *  Meta for the org. 429 carries `retry_after_seconds`. */
+  syncAll(): Observable<TemplateSyncResult> {
+    return this.http.post<TemplateSyncResult>(`${this.base}/sync-external`, {});
   }
 
   /** Create an editable draft copy of a template (body, subject, email
