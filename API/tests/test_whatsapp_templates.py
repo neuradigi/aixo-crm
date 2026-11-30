@@ -15,6 +15,9 @@ What we prove:
   4. Disconnected — `WhatsAppNotConnected` raised before any Meta call.
   5. Variable counting — body with `{{1}}`/`{{2}}` regex extraction.
   6. List filter — `status='APPROVED'` only returns approved rows.
+  7. Library reconcile — Meta templates are imported into / linked to
+     the central library; library templates Meta no longer has are
+     cleared back to `n_a`.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ import httpx
 import pytest
 
 from src.app.core.conversations.adapters.whatsapp import WhatsAppNotConnected
+from src.app.core.conversations.models import ConversationChannel
 from src.app.core.integrations import crypto
 from src.app.core.integrations.models import (
     Integration,
@@ -36,6 +40,15 @@ from src.app.core.integrations.whatsapp import templates as wa_templates
 from src.app.core.integrations.whatsapp.models import (
     WhatsAppAccountConfig,
     WhatsAppTemplate,
+)
+from src.app.core.templates.models import (
+    MessageTemplate,
+    MessageTemplateReview,
+    MessageTemplateVersion,
+    TemplateCategory,
+    TemplateExternalStatus,
+    TemplateInternalStatus,
+    TemplateReviewAction,
 )
 
 _ORG_ID = uuid.uuid4()
@@ -69,6 +82,7 @@ class _CapturingSession:
             Integration: [],
             WhatsAppAccountConfig: [],
             WhatsAppTemplate: [],
+            MessageTemplate: [],
         }
         self.added: list = []
         self.deleted: list = []
@@ -243,6 +257,7 @@ class TestSync:
         assert diwali.footer_text == "Sharma Furniture"
         assert diwali.variable_count == 2
         assert diwali.meta_template_id == "111"
+        assert diwali.meta_components == _META_INITIAL["data"][0]["components"]
         assert diwali.integration_id == integration.id
         assert diwali.org_id == _ORG_ID
 
@@ -289,6 +304,7 @@ class TestSync:
         assert counts == {"added": 0, "updated": 1, "removed": 0, "total": 1}
         assert "Hi {{1}}" in existing.body, "body should be updated to Meta's version"
         assert existing.variable_count == 2
+        assert existing.meta_components == _META_INITIAL["data"][0]["components"]
         # No new rows added — existing row mutated in place.
         new_templates = [r for r in session.added if isinstance(r, WhatsAppTemplate)]
         assert new_templates == []
@@ -349,6 +365,153 @@ class TestSync:
             )
         assert session.commits == 0
         assert session.added == []
+
+
+def _library_template(
+    name: str,
+    *,
+    language: str = "en_US",
+    internal_status: TemplateInternalStatus = TemplateInternalStatus.published,
+    external_status: TemplateExternalStatus = TemplateExternalStatus.approved,
+) -> MessageTemplate:
+    return MessageTemplate(
+        id=uuid.uuid4(),
+        org_id=_ORG_ID,
+        channel=ConversationChannel.whatsapp,
+        name=name,
+        category=TemplateCategory.marketing,
+        language=language,
+        body_text="Hello",
+        variables=[],
+        internal_status=internal_status,
+        external_status=external_status,
+        current_version=1,
+    )
+
+
+def _connected_session() -> tuple[_CapturingSession, Integration]:
+    session = _CapturingSession()
+    integration, config = _connected_pair()
+    session.rows[Integration] = [integration]
+    session.rows[WhatsAppAccountConfig] = [config]
+    return session, integration
+
+
+def _added(session: _CapturingSession, cls: type) -> list:
+    return [row for row in session.added if isinstance(row, cls)]
+
+
+class TestLibraryReconcile:
+    @pytest.mark.asyncio
+    async def test_imports_meta_templates_into_library(self):
+        session, _integration = _connected_session()
+
+        counts = await wa_templates.sync_templates(
+            session, http_client_factory=_meta_factory_with(_META_INITIAL)
+        )
+
+        assert counts == {"added": 3, "updated": 0, "removed": 0, "total": 3}
+        library = {t.name: t for t in _added(session, MessageTemplate)}
+        assert set(library) == {"diwali_sale_2026", "order_confirmed", "monsoon_offer"}
+        assert library["diwali_sale_2026"].external_status == TemplateExternalStatus.approved
+        assert library["diwali_sale_2026"].category == TemplateCategory.marketing
+        assert library["order_confirmed"].category == TemplateCategory.transactional
+        assert library["monsoon_offer"].external_status == TemplateExternalStatus.pending
+        assert library["monsoon_offer"].language == "hi"
+        assert all(t.internal_status == TemplateInternalStatus.published for t in library.values())
+        assert "{{1}}" in library["diwali_sale_2026"].body_text
+
+        for wa_row in _added(session, WhatsAppTemplate):
+            assert wa_row.message_template_id == library[wa_row.name].id
+        versions = _added(session, MessageTemplateVersion)
+        assert {v.template_id for v in versions} == {t.id for t in library.values()}
+        assert all(v.version == 1 for v in versions)
+
+    @pytest.mark.asyncio
+    async def test_links_library_template_with_same_name_and_language(self):
+        session, _integration = _connected_session()
+        authored = _library_template("order_confirmed", external_status=TemplateExternalStatus.n_a)
+        session.rows[MessageTemplate] = [authored]
+
+        await wa_templates.sync_templates(
+            session,
+            http_client_factory=_meta_factory_with(
+                {"data": [_META_INITIAL["data"][1]], "paging": {}}
+            ),
+        )
+
+        assert _added(session, MessageTemplate) == []
+        (wa_row,) = _added(session, WhatsAppTemplate)
+        assert wa_row.message_template_id == authored.id
+        assert authored.external_status == TemplateExternalStatus.approved
+
+    @pytest.mark.asyncio
+    async def test_clears_library_template_missing_from_meta(self):
+        session, _integration = _connected_session()
+        gone = _library_template("helllowhatsapp", language="en")
+        never_submitted = _library_template(
+            "draft_only", external_status=TemplateExternalStatus.n_a
+        )
+        archived = _library_template("old_promo", internal_status=TemplateInternalStatus.archived)
+        session.rows[MessageTemplate] = [gone, never_submitted, archived]
+
+        await wa_templates.sync_templates(
+            session,
+            http_client_factory=_meta_factory_with(
+                {"data": [_META_INITIAL["data"][0]], "paging": {}}
+            ),
+        )
+
+        assert gone.external_status == TemplateExternalStatus.n_a
+        assert gone.internal_status == TemplateInternalStatus.published
+        (review,) = _added(session, MessageTemplateReview)
+        assert review.template_id == gone.id
+        assert review.action == TemplateReviewAction.external_sync
+        assert never_submitted.external_status == TemplateExternalStatus.n_a
+        assert archived.external_status == TemplateExternalStatus.approved
+
+    @pytest.mark.asyncio
+    async def test_imports_one_language_of_a_multi_language_template(self):
+        session, _integration = _connected_session()
+        body = [{"type": "BODY", "text": "Still here"}]
+        meta_payload = {
+            "data": [
+                {
+                    "id": "1",
+                    "name": "keep_live",
+                    "language": "pt_PT",
+                    "category": "UTILITY",
+                    "status": "PENDING",
+                    "components": body,
+                },
+                {
+                    "id": "2",
+                    "name": "keep_live",
+                    "language": "es",
+                    "category": "UTILITY",
+                    "status": "APPROVED",
+                    "components": body,
+                },
+                {
+                    "id": "3",
+                    "name": "keep_live",
+                    "language": "en",
+                    "category": "UTILITY",
+                    "status": "APPROVED",
+                    "components": body,
+                },
+            ],
+            "paging": {},
+        }
+
+        await wa_templates.sync_templates(
+            session, http_client_factory=_meta_factory_with(meta_payload)
+        )
+
+        (imported,) = _added(session, MessageTemplate)
+        assert imported.language == "en"
+        linked = [r for r in _added(session, WhatsAppTemplate) if r.message_template_id]
+        assert [r.language for r in linked] == ["en"]
 
 
 class TestVariableCounting:

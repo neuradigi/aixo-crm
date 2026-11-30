@@ -56,6 +56,19 @@ def _template(channel=ConversationChannel.whatsapp, **overrides):
         ),
         is_active=True,
         subject="Hello",
+        body_text="Hello {{contact.full_name}}",
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _wa_row(**overrides):
+    values = dict(
+        meta_components=None,
+        body_components=None,
+        header_type=None,
+        header_text=None,
+        variable_count=0,
     )
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -70,13 +83,22 @@ def calls():
 def world(monkeypatch, calls):
     """Default doubles: a sendable contact + WhatsApp template, nothing
     blocked, WhatsApp connected, every send succeeds."""
-    state = {"contact": _contact(), "template": _template(), "blocked": False, "account": None}
+    state = {
+        "contact": _contact(),
+        "template": _template(),
+        "wa_row": None,
+        "blocked": False,
+        "account": None,
+    }
 
     async def get_contact(session, contact_id):
         return state["contact"]
 
     async def get_template(session, *, org_id, template_id):
         return state["template"]
+
+    async def get_wa_row(session, message_template_id, *, org_id=None):
+        return state["wa_row"]
 
     async def is_blocked(session, *, org_id, phone):
         return object() if state["blocked"] else None
@@ -94,6 +116,7 @@ def world(monkeypatch, calls):
 
     monkeypatch.setattr(svc.contacts_service, "get_contact", get_contact)
     monkeypatch.setattr(svc.templates_da, "get_template", get_template)
+    monkeypatch.setattr(svc.wa_da, "get_by_message_template_id", get_wa_row)
     monkeypatch.setattr(svc, "is_blocked", is_blocked)
     monkeypatch.setattr(svc, "resolve_whatsapp_adapter", resolve_adapter)
     monkeypatch.setattr(svc.conversations_service, "start_conversation", start_conversation)
@@ -147,6 +170,7 @@ def test_template_unavailable_reason(template, code):
         ({"contact": _contact(whatsapp_opt_in_status="opted_out")}, "opted_out"),
         ({"blocked": True}, "blocked"),
         ({"template": _template(is_active=False)}, "template_unavailable"),
+        ({"template": _template(body_text="Hi {{1}}")}, "template_needs_values"),
     ],
 )
 async def test_refusals_create_no_conversation(world, calls, change, code):
@@ -154,6 +178,37 @@ async def test_refusals_create_no_conversation(world, calls, change, code):
     outcome = await _send()
     assert (outcome.kind, outcome.code) == ("skipped", code)
     assert calls["start_conversation"] == 0
+
+
+# --- template_fill_reason ----------------------------------------------------
+
+
+async def _fill_reason(template):
+    return await svc.template_fill_reason(None, org_id=ORG, template=template)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("meta_slots", "code"), [(2, "template_needs_values"), (1, None)])
+async def test_fill_reason_reads_metas_copy_once_synced(world, meta_slots, code):
+    world["wa_row"] = _wa_row(
+        meta_components=[{"type": "BODY", "text": "Hi {{1}}"}], variable_count=meta_slots
+    )
+    assert await _fill_reason(_template()) == code
+
+
+@pytest.mark.asyncio
+async def test_fill_reason_falls_back_to_the_authored_copy_before_a_sync(world):
+    world["wa_row"] = _wa_row(
+        body_components=[{"type": "BUTTONS", "buttons": [{"type": "OTP"}]}], variable_count=5
+    )
+    assert await _fill_reason(_template()) == "template_needs_values"
+
+
+@pytest.mark.asyncio
+async def test_fill_reason_leaves_email_templates_alone(world):
+    world["wa_row"] = _wa_row(header_type="IMAGE")
+    template = _template(ConversationChannel.email, body_text="Hi {{1}}")
+    assert await _fill_reason(template) is None
 
 
 @pytest.mark.asyncio

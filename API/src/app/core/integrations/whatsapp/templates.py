@@ -9,6 +9,9 @@ Two responsibilities:
      - Delete rows whose (name, language) no longer appears in Meta
        (hard delete — Meta is source of truth; campaigns store template
        name as text, so deletion doesn't break campaign history).
+     - Reconcile the central template library against the result
+       (`templates.service.reconcile_whatsapp_library`): import / link
+       Meta templates, clear library templates Meta no longer has.
    Returns `{added, updated, removed, total}` counts.
 
 2. `list_templates(session, status, category)` — read for the campaign
@@ -37,6 +40,7 @@ from src.app.core.conversations.adapters.whatsapp import WhatsAppNotConnected
 from src.app.core.integrations.crypto import decrypt
 from src.app.core.integrations.whatsapp.connect import get_active_config
 from src.app.core.integrations.whatsapp.models import WhatsAppTemplate
+from src.app.core.templates import service as templates_service
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +183,7 @@ async def sync_templates(
     now = datetime.now(UTC)
     added = 0
     updated = 0
+    current_rows: list[WhatsAppTemplate] = []
 
     for meta_row in meta_templates:
         name = meta_row.get("name")
@@ -187,9 +192,8 @@ async def sync_templates(
             # Skip malformed rows from Meta — should never happen for
             # approved templates, but the contract is best-effort.
             continue
-        body, header_type, header_text, footer_text = _extract_components(
-            meta_row.get("components") or []
-        )
+        components = meta_row.get("components") or []
+        body, header_type, header_text, footer_text = _extract_components(components)
         category = meta_row.get("category") or "UTILITY"
         status_value = meta_row.get("status") or "PENDING"
         variable_count = _count_variables(body)
@@ -200,23 +204,24 @@ async def sync_templates(
 
         existing = by_key.get(key)
         if existing is None:
-            session.add(
-                WhatsAppTemplate(
-                    org_id=integration.org_id,
-                    integration_id=integration.id,
-                    name=name,
-                    language=language,
-                    category=category,
-                    status=status_value,
-                    body=body,
-                    header_type=header_type,
-                    header_text=header_text,
-                    footer_text=footer_text,
-                    variable_count=variable_count,
-                    meta_template_id=meta_template_id,
-                    last_synced_at=now,
-                )
+            row = WhatsAppTemplate(
+                org_id=integration.org_id,
+                integration_id=integration.id,
+                name=name,
+                language=language,
+                category=category,
+                status=status_value,
+                body=body,
+                header_type=header_type,
+                header_text=header_text,
+                footer_text=footer_text,
+                variable_count=variable_count,
+                meta_template_id=meta_template_id,
+                meta_components=components,
+                last_synced_at=now,
             )
+            session.add(row)
+            current_rows.append(row)
             added += 1
         else:
             existing.category = category
@@ -227,7 +232,9 @@ async def sync_templates(
             existing.footer_text = footer_text
             existing.variable_count = variable_count
             existing.meta_template_id = meta_template_id
+            existing.meta_components = components
             existing.last_synced_at = now
+            current_rows.append(existing)
             updated += 1
 
     removed = 0
@@ -236,6 +243,9 @@ async def sync_templates(
             await session.delete(row)
             removed += 1
 
+    library = await templates_service.reconcile_whatsapp_library(
+        session, org_id=integration.org_id, wa_rows=current_rows
+    )
     await session.commit()
 
     await audit.log(
@@ -247,6 +257,9 @@ async def sync_templates(
             "updated": updated,
             "removed": removed,
             "total": added + updated,
+            "library_imported": library["imported"],
+            "library_linked": library["linked"],
+            "library_cleared": library["cleared"],
         },
     )
 

@@ -777,6 +777,30 @@ async def send_outbound(
     return msg
 
 
+# The named variables `named_variable_data` provides — what a WhatsApp
+# template's body can be filled from with no one typing a value. Keep in
+# step with the dicts that function builds.
+WHATSAPP_FILLABLE_PATHS: frozenset[str] = frozenset(
+    {
+        "contact.id",
+        "contact.first_name",
+        "contact.last_name",
+        "contact.full_name",
+        "contact.email",
+        "contact.phone",
+        "contact.source",
+        "org.name",
+        "org.support_email",
+    }
+)
+
+
+def is_whatsapp_fillable(path: str) -> bool:
+    """Whether a WhatsApp send fills the named variable ``path`` itself
+    (contact custom fields by any key)."""
+    return path in WHATSAPP_FILLABLE_PATHS or path.startswith("contact.custom_data.")
+
+
 async def named_variable_data(
     session: AsyncSession, *, org_id: uuid.UUID, contact_id: uuid.UUID | None
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:

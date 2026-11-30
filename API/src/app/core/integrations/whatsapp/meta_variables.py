@@ -39,6 +39,7 @@ and always agree on positional indexes.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 # Same regex the preview pane + variable-picker use. Dot-scoped names
@@ -47,6 +48,16 @@ from typing import Any
 # match too but are excluded from conversion — see the digit-only
 # short-circuit inside ``convert_to_positional``.
 _VAR_RE = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_.]*)\s*\}\}")
+
+# A numbered slot (``{{1}}``) in a body. No nested quantifiers, so a
+# crafted body can't make it backtrack.
+_NUMBERED_SLOT_RE = re.compile(r"\{\{\s*\d+\s*\}\}")
+
+# Template parts a send can fill with no one typing a value: anything
+# else (carousel, limited-time offer…) carries its own parameters.
+_AUTO_FILL_COMPONENTS = frozenset({"HEADER", "BODY", "FOOTER", "BUTTONS"})
+# Buttons that take no send-time parameter (a URL only when static).
+_STATIC_BUTTON_TYPES = frozenset({"QUICK_REPLY", "PHONE_NUMBER", "URL"})
 
 # Small sample context — Meta shows these to human reviewers in the
 # template's preview during approval. Names / orgs picked to look
@@ -274,10 +285,69 @@ def resolve_named_body_to_positional_params(
     return resolved
 
 
+def whatsapp_fill_problem(
+    *,
+    named_body: str,
+    components: list[dict[str, Any]] | None,
+    header_type: str | None,
+    header_text: str | None,
+    meta_body_slots: int | None,
+    is_fillable: Callable[[str], bool],
+) -> str | None:
+    """Why a WhatsApp template can't be sent with every parameter filled
+    automatically, or None when it can.
+
+    A send with no typed-in values (follow-up auto-send) fills body
+    parameters from the named CRM variables in ``named_body`` (the
+    library's body) and nothing else. So a numbered slot, a named
+    variable ``is_fillable`` rejects, a media header, a header variable,
+    a button that takes a parameter, or any component beyond header /
+    body / footer / buttons each leave Meta short of a value.
+
+    ``components`` is Meta's stored copy when known, else the authored
+    one; ``meta_body_slots`` is the number of body slots Meta's copy has
+    (None when Meta's copy isn't known) and must match the named body.
+    """
+    if _NUMBERED_SLOT_RE.search(named_body):
+        return "numbered body slot"
+    _, names = convert_to_positional(named_body)
+    for name in names:
+        if not is_fillable(name):
+            return f"variable {name!r} is not filled automatically"
+    if meta_body_slots is not None and meta_body_slots != len(names):
+        return "Meta's copy expects a different number of body values"
+    if header_type and header_type.upper() != "TEXT":
+        return "media header"
+    if header_text and "{{" in header_text:
+        return "header variable"
+    for component in components or []:
+        if not isinstance(component, dict):
+            continue
+        ctype = str(component.get("type") or "").upper()
+        if ctype not in _AUTO_FILL_COMPONENTS:
+            return f"{ctype.lower() or 'unknown'} component"
+        if ctype == "HEADER":
+            if str(component.get("format") or "TEXT").upper() != "TEXT":
+                return "media header"
+            if "{{" in str(component.get("text") or ""):
+                return "header variable"
+        elif ctype == "BUTTONS":
+            for button in component.get("buttons") or []:
+                if not isinstance(button, dict):
+                    continue
+                btype = str(button.get("type") or "").upper()
+                if btype not in _STATIC_BUTTON_TYPES:
+                    return f"{btype.lower() or 'unknown'} button"
+                if btype == "URL" and "{{" in str(button.get("url") or ""):
+                    return "dynamic URL button"
+    return None
+
+
 __all__ = [
     "convert_all_components",
     "convert_to_positional",
     "extract_named_body",
     "resolve_named_body_to_positional_params",
     "sample_examples",
+    "whatsapp_fill_problem",
 ]

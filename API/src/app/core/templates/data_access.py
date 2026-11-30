@@ -117,6 +117,25 @@ async def list_pending_external(
     return list(result.scalars().all())
 
 
+async def list_for_channel(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    channel: ConversationChannel,
+) -> list[MessageTemplate]:
+    """Every template on ``channel`` in this org, archived included —
+    the WhatsApp template sync reconciles against the whole name space
+    because the ``(org_id, lower(name), channel)`` unique index spans
+    archived rows too."""
+    result = await session.execute(
+        select(MessageTemplate).where(
+            MessageTemplate.org_id == org_id,
+            MessageTemplate.channel == channel,
+        )
+    )
+    return list(result.scalars().all())
+
+
 async def list_templates(
     session: AsyncSession,
     *,
@@ -390,14 +409,24 @@ def add_template_version(
     return version
 
 
+def add_template_review(
+    session: AsyncSession, review: MessageTemplateReview
+) -> MessageTemplateReview:
+    """Stage a new `tbl_message_template_reviews` row in the unit-of-work."""
+    session.add(review)
+    return review
+
+
 __all__ = [
     "add_template",
+    "add_template_review",
     "add_template_version",
     "find_by_dlt_template_id",
     "get_by_external_provider_id",
     "get_dlt_metadata",
     "get_template",
     "get_version",
+    "list_for_channel",
     "list_pending_external",
     "list_templates",
     "list_versions",

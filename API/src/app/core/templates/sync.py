@@ -83,7 +83,7 @@ class MissingExtensionRow(TemplateError):
 # Meta returns ALL_CAPS strings on ``status``. Same set Step-9's
 # webhook handler decodes — we re-map directly to the central enum
 # (the WA-extension enum mapping happens inside the webhook handler).
-_META_STATUS_TO_EXTERNAL: dict[str, TemplateExternalStatus] = {
+META_STATUS_TO_EXTERNAL: dict[str, TemplateExternalStatus] = {
     "APPROVED": TemplateExternalStatus.approved,
     "REJECTED": TemplateExternalStatus.rejected,
     "FLAGGED": TemplateExternalStatus.rejected,
@@ -261,7 +261,7 @@ async def _fetch_wa_status(
     )
 
     raw_status = str(meta_body.get("status") or "").upper()
-    mapped = _META_STATUS_TO_EXTERNAL.get(raw_status)
+    mapped = META_STATUS_TO_EXTERNAL.get(raw_status)
     if mapped is None:
         logger.warning(
             "templates.sync unknown_meta_status org=%s template=%s status=%s",
@@ -464,6 +464,7 @@ async def prepare_resubmit(
 
 
 __all__ = [
+    "META_STATUS_TO_EXTERNAL",
     "MissingExtensionRow",
     "SyncNotSupported",
     "notify_external_status_change",

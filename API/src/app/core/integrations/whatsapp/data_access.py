@@ -32,15 +32,22 @@ async def get_by_id(session: AsyncSession, template_id: uuid.UUID) -> WhatsAppTe
 
 
 async def get_by_message_template_id(
-    session: AsyncSession, message_template_id: uuid.UUID
+    session: AsyncSession,
+    message_template_id: uuid.UUID,
+    *,
+    org_id: uuid.UUID | None = None,
 ) -> WhatsAppTemplate | None:
     """Reverse lookup — given the central row's UUID, return the
     WA extension row (if any). Used by the Step-9 external-submission
     dispatcher when the central row was created via the new editor and
-    needs its Meta-specific sidecar."""
-    result = await session.execute(
-        select(WhatsAppTemplate).where(WhatsAppTemplate.message_template_id == message_template_id)
+    needs its Meta-specific sidecar. ``org_id`` adds an explicit tenant
+    filter for callers outside a request (the auto-send sweep)."""
+    stmt = select(WhatsAppTemplate).where(
+        WhatsAppTemplate.message_template_id == message_template_id
     )
+    if org_id is not None:
+        stmt = stmt.where(WhatsAppTemplate.org_id == org_id)
+    result = await session.execute(stmt)
     return result.scalar_one_or_none()
 
 

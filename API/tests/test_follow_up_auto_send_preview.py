@@ -60,8 +60,12 @@ def contexts(monkeypatch):
     async def email_context(session, **kwargs):
         return CONTEXT
 
+    async def get_wa_row(session, message_template_id, *, org_id=None):
+        return None
+
     monkeypatch.setattr(tsvc.conversations_service, "named_variable_data", named)
     monkeypatch.setattr(tsvc, "_email_context", email_context)
+    monkeypatch.setattr(tsvc.wa_da, "get_by_message_template_id", get_wa_row)
 
 
 # --- filling -------------------------------------------------------------------
@@ -76,6 +80,14 @@ async def test_whatsapp_fills_from_contact_and_org_with_metas_blank_fallback(con
     preview = await _preview(template)
     assert preview.body_text == "Hello Ajay Gogane from Acme Homes Customer"
     assert preview.subject is None and preview.body_html is None
+    assert preview.problem is None
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_a_send_could_not_fill_says_so(contexts):
+    preview = await _preview(_template(ConversationChannel.whatsapp, body_text="Hello {{1}}"))
+    assert preview.body_text == "Hello {{1}}"
+    assert preview.problem is not None
 
 
 @pytest.mark.asyncio

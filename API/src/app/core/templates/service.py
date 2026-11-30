@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import func
@@ -47,6 +48,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.conversations.models import ConversationChannel
+from src.app.core.integrations.whatsapp.models import WhatsAppTemplate
 from src.app.core.templates import data_access
 from src.app.core.templates.exceptions import (
     DuplicateTemplateName,
@@ -55,12 +57,16 @@ from src.app.core.templates.exceptions import (
 )
 from src.app.core.templates.models import (
     MessageTemplate,
+    MessageTemplateReview,
     MessageTemplateVersion,
+    TemplateCategory,
     TemplateExternalStatus,
     TemplateInternalStatus,
+    TemplateReviewAction,
 )
 from src.app.core.templates.sanitizer import derive_plain_text, sanitize_email_html
 from src.app.core.templates.schemas import TemplateCreate, TemplateUpdate
+from src.app.core.templates.sync import META_STATUS_TO_EXTERNAL
 from src.app.core.templates.variables import (
     extract_variable_paths,
     reject_jinja_statements,
@@ -370,7 +376,13 @@ async def _load_wa_extension(session: AsyncSession, *, template: MessageTemplate
                     )
                 break
 
-    template.whatsapp = WhatsAppExtensionRead(category=row.category, header_type=row.header_type, header_text=row.header_text, footer_text=row.footer_text, buttons=buttons)
+    template.whatsapp = WhatsAppExtensionRead(
+        category=row.category,
+        header_type=row.header_type,
+        header_text=row.header_text,
+        footer_text=row.footer_text,
+        buttons=buttons,
+    )
 
 
 async def create_template(
@@ -799,6 +811,169 @@ async def ensure_wa_extension_row(
     return row
 
 
+# Meta's WhatsApp category → the library's send-guard category. Utility
+# and authentication messages are transactional; anything unrecognised
+# falls back to the strictest band (marketing).
+_META_CATEGORY_TO_LIBRARY: dict[str, TemplateCategory] = {
+    "MARKETING": TemplateCategory.marketing,
+    "UTILITY": TemplateCategory.transactional,
+    "AUTHENTICATION": TemplateCategory.transactional,
+}
+
+# ``MessageTemplate.name`` is ``String(120)``; Meta allows longer names.
+_LIBRARY_NAME_MAX = 120
+
+
+async def reconcile_whatsapp_library(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    wa_rows: Sequence[WhatsAppTemplate],
+) -> dict[str, int]:
+    """Bring the central library in line with a WhatsApp template sync.
+
+    Called by ``integrations.whatsapp.templates.sync_templates`` before
+    it commits. ``wa_rows`` is every extension row that exists on Meta
+    for the connected WhatsApp account after the sync.
+
+    * **link** — an unlinked row whose name + language match a library
+      template without an extension row of its own is linked to it; the
+      library template takes Meta's status.
+    * **import** — an unlinked row with no library template of that name
+      becomes a published library template, so templates authored in
+      WhatsApp Manager reach the inbox picker, campaigns and auto-send.
+      The library holds one template per name, so only one language of
+      a multi-language Meta template is imported (approved first, then
+      alphabetical).
+    * **clear** — a submitted library template (status not ``n_a``) left
+      without an extension row no longer exists on the connected account
+      (deleted on Meta, or the org switched WABA). Its status drops back
+      to ``n_a`` so pickers hide it and the editor offers "Submit to
+      WhatsApp" again.
+
+    Returns ``{imported, linked, cleared}``.
+    """
+    library = await data_access.list_for_channel(
+        session, org_id=org_id, channel=ConversationChannel.whatsapp
+    )
+    by_name = {template.name.lower(): template for template in library}
+    linked_ids = {row.message_template_id for row in wa_rows if row.message_template_id}
+    links: list[tuple[WhatsAppTemplate, MessageTemplate]] = []
+    imported: list[MessageTemplate] = []
+    linked = 0
+
+    unlinked = sorted(
+        (row for row in wa_rows if row.message_template_id is None),
+        key=lambda row: (row.status != "APPROVED", row.name, row.language),
+    )
+    for row in unlinked:
+        external_status = META_STATUS_TO_EXTERNAL.get((row.status or "").upper())
+        if external_status is None or len(row.name) > _LIBRARY_NAME_MAX:
+            continue
+        match = by_name.get(row.name.lower())
+        if match is None:
+            template = _stage_imported_template(
+                session, org_id=org_id, row=row, external_status=external_status
+            )
+            by_name[row.name.lower()] = template
+            imported.append(template)
+        elif (
+            match.id not in linked_ids
+            and match.language == row.language
+            and match.internal_status != TemplateInternalStatus.archived
+        ):
+            match.external_status = external_status
+            template = match
+            linked += 1
+        else:
+            continue
+        links.append((row, template))
+        linked_ids.add(template.id)
+
+    # Library rows must exist before their versions and the extension
+    # links reference them.
+    await session.flush()
+    for template in imported:
+        data_access.add_template_version(
+            session,
+            MessageTemplateVersion(
+                org_id=org_id,
+                template_id=template.id,
+                version=1,
+                body_text=template.body_text,
+                variables=template.variables,
+                change_note="Imported from WhatsApp (Meta)",
+            ),
+        )
+    for row, template in links:
+        row.message_template_id = template.id
+
+    cleared = 0
+    for template in library:
+        if (
+            template.id in linked_ids
+            or template.external_status == TemplateExternalStatus.n_a
+            or template.internal_status == TemplateInternalStatus.archived
+        ):
+            continue
+        template.external_status = TemplateExternalStatus.n_a
+        data_access.add_template_review(
+            session,
+            MessageTemplateReview(
+                org_id=org_id,
+                template_id=template.id,
+                version=template.current_version,
+                reviewer_user_id=None,
+                action=TemplateReviewAction.external_sync,
+                note=(
+                    "Not found in the connected WhatsApp account — "
+                    "submit it to WhatsApp again to use it"
+                ),
+            ),
+        )
+        cleared += 1
+
+    await session.flush()
+    logger.info(
+        "templates.wa_library_reconciled org=%s imported=%d linked=%d cleared=%d",
+        org_id,
+        len(imported),
+        linked,
+        cleared,
+    )
+    return {"imported": len(imported), "linked": linked, "cleared": cleared}
+
+
+def _stage_imported_template(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    row: WhatsAppTemplate,
+    external_status: TemplateExternalStatus,
+) -> MessageTemplate:
+    """Stage a published library template mirroring a Meta template.
+    The id is assigned client-side so every import shares one flush."""
+    body = row.body or ""
+    return data_access.add_template(
+        session,
+        MessageTemplate(
+            id=uuid.uuid4(),
+            org_id=org_id,
+            channel=ConversationChannel.whatsapp,
+            name=row.name,
+            category=_META_CATEGORY_TO_LIBRARY.get(
+                (row.category or "").upper(), TemplateCategory.marketing
+            ),
+            language=row.language,
+            body_text=body,
+            variables=extract_variable_paths(body),
+            internal_status=TemplateInternalStatus.published,
+            external_status=external_status,
+            current_version=1,
+        ),
+    )
+
+
 __all__: list[str] = [
     "archive_template",
     "create_template",
@@ -807,6 +982,7 @@ __all__: list[str] = [
     "get_version",
     "list_templates",
     "list_versions",
+    "reconcile_whatsapp_library",
     "set_active",
     "update_template",
 ]

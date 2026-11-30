@@ -321,4 +321,7 @@ async def test_provider_failure_is_failed_and_not_retried(world):
 
 def test_every_reason_code_has_plain_text_or_a_default():
     assert sweep.reason_text("too_late").startswith("it was")
+    assert sweep.reason_text("template_needs_values") == (
+        "the template has fields auto-send can't fill in"
+    )
     assert sweep.reason_text("something_new") == "it could not be sent"

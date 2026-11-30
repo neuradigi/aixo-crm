@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+from src.app.core.conversations import template_send_service as tsvc
 from src.app.core.conversations.adapters.whatsapp import WhatsAppNotConnected
 from src.app.core.conversations.models import ConversationChannel
 from src.app.core.email_sender_setup.service import SendNotConfiguredError
@@ -49,6 +50,7 @@ def _template(channel=ConversationChannel.whatsapp, **overrides):
             else TemplateExternalStatus.n_a
         ),
         is_active=True,
+        body_text="Hello {{contact.full_name}}",
     )
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -102,6 +104,9 @@ def world(monkeypatch):
     async def get_template(session, *, org_id, template_id):
         return state["template"]
 
+    async def get_wa_row(session, message_template_id, *, org_id=None):
+        return None
+
     async def lock_contacts(session, *, org_id, contact_ids):
         return [state["contact"]] if state["contact"] else []
 
@@ -144,6 +149,7 @@ def world(monkeypatch):
         state["activities"].append(kwargs)
 
     monkeypatch.setattr(svc.templates_da, "get_template", get_template)
+    monkeypatch.setattr(tsvc.wa_da, "get_by_message_template_id", get_wa_row)
     monkeypatch.setattr(svc.contacts_da, "lock_contacts", lock_contacts)
     monkeypatch.setattr(svc, "is_blocked", is_blocked)
     monkeypatch.setattr(svc, "resolve_whatsapp_adapter", resolve_adapter)
@@ -250,6 +256,15 @@ async def test_each_rule_refuses_before_writing(world, change, kwargs, code):
     world.update(change)
     await _expect(code, **kwargs)
     assert world["inserted"] == [] and world["activities"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_template_auto_send_cannot_fill_is_refused_with_the_reason(world):
+    world["template"] = _template(body_text="Hello {{1}}, your visit is confirmed")
+    exc = await _expect("auto_send_template_unavailable")
+    assert exc.detail["reason"] == "template_needs_values"
+    assert "can't fill in" in exc.detail["message"]
+    assert world["inserted"] == []
 
 
 @pytest.mark.asyncio

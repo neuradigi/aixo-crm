@@ -48,10 +48,12 @@ from src.app.core.conversations.adapters.whatsapp import (
 from src.app.core.conversations.exceptions import TemplateSendRejected
 from src.app.core.conversations.models import ConversationChannel
 from src.app.core.email import data_access as email_da
+from src.app.core.integrations.whatsapp import data_access as wa_da
 from src.app.core.integrations.whatsapp.block_list import is_blocked
 from src.app.core.integrations.whatsapp.meta_variables import (
     convert_to_positional,
     resolve_named_body_to_positional_params,
+    whatsapp_fill_problem,
 )
 from src.app.core.templates import data_access as templates_da
 from src.app.core.templates import render as templates_render
@@ -68,6 +70,10 @@ log = logging.getLogger(__name__)
 
 OutcomeKind = Literal["sent", "skipped", "failed", "retry"]
 _SENDABLE_CHANNELS = (ConversationChannel.whatsapp, ConversationChannel.email)
+
+# Reason code: the template has parameters nobody fills without typing a
+# value (numbered slots, unknown variables, media headers, dynamic buttons).
+TEMPLATE_NEEDS_VALUES = "template_needs_values"
 
 
 @dataclass(frozen=True)
@@ -109,6 +115,41 @@ def template_unavailable_reason(template: MessageTemplate | None) -> str | None:
     return None
 
 
+async def template_fill_reason(
+    session: AsyncSession, *, org_id: uuid.UUID, template: MessageTemplate
+) -> str | None:
+    """``template_needs_values`` when a send with no typed-in values
+    can't fill every parameter of ``template``, else None. WhatsApp reads
+    Meta's stored copy of the template when the sync has one."""
+    if template.channel != ConversationChannel.whatsapp:
+        return None
+    wa_row = await wa_da.get_by_message_template_id(session, template.id, org_id=org_id)
+    meta_known = wa_row is not None and wa_row.meta_components is not None
+    problem = whatsapp_fill_problem(
+        named_body=template.body_text or "",
+        components=(
+            (wa_row.meta_components if meta_known else wa_row.body_components) if wa_row else None
+        ),
+        header_type=wa_row.header_type if wa_row else None,
+        header_text=wa_row.header_text if wa_row else None,
+        meta_body_slots=wa_row.variable_count if meta_known else None,
+        is_fillable=conversations_service.is_whatsapp_fillable,
+    )
+    return TEMPLATE_NEEDS_VALUES if problem is not None else None
+
+
+async def auto_send_blocker(
+    session: AsyncSession, *, org_id: uuid.UUID, template: MessageTemplate | None
+) -> str | None:
+    """Why ``template`` can't be sent with no typed-in values right now,
+    or None: :func:`template_unavailable_reason` plus
+    :func:`template_fill_reason`."""
+    unavailable = template_unavailable_reason(template)
+    if unavailable is not None or template is None:
+        return unavailable or "template_unavailable"
+    return await template_fill_reason(session, org_id=org_id, template=template)
+
+
 def contact_address(contact: Any, channel: ConversationChannel) -> str | None:
     """The phone (WhatsApp) or email (Email) a send would go to."""
     raw = contact.phone if channel == ConversationChannel.whatsapp else contact.email
@@ -136,9 +177,9 @@ async def send_template_to_contact(
         return SendOutcome("skipped", "contact_anonymised")
 
     template = await templates_da.get_template(session, org_id=org_id, template_id=template_id)
-    unavailable = template_unavailable_reason(template)
-    if unavailable is not None or template is None:
-        return SendOutcome("skipped", unavailable or "template_unavailable")
+    blocker = await auto_send_blocker(session, org_id=org_id, template=template)
+    if blocker is not None or template is None:
+        return SendOutcome("skipped", blocker or "template_unavailable")
 
     address = contact_address(contact, template.channel)
     if address is None:
@@ -318,7 +359,17 @@ async def preview_template_for_contact(
         params = resolve_named_body_to_positional_params(named_body, contact_data, org_data)
         for index, value in params.items():
             text = text.replace("{{" + str(index) + "}}", value)
-        return TemplatePreview(subject=None, body_text=text, body_html=None)
+        needs_values = await template_fill_reason(session, org_id=org_id, template=template)
+        return TemplatePreview(
+            subject=None,
+            body_text=text,
+            body_html=None,
+            problem=(
+                "This template has fields auto-send can't fill in, so it would not be sent."
+                if needs_values
+                else None
+            ),
+        )
 
     context = await _email_context(
         session,

@@ -78,6 +78,7 @@ REASON_TEXT = {
     "template_not_approved": "the template is not approved by Meta",
     "template_wrong_channel": "the template no longer matches the channel",
     "template_variables_missing": "the template's variables could not be filled",
+    "template_needs_values": "the template has fields auto-send can't fill in",
     "contact_missing": "the contact no longer exists",
     "contact_anonymised": "the contact was anonymised",
     "recipient_changed": "the contact's phone or email changed after it was scheduled",

@@ -29,8 +29,10 @@ from src.app.core.conversations.adapters.whatsapp import (
     resolve_whatsapp_adapter,
 )
 from src.app.core.conversations.template_send_service import (
+    TEMPLATE_NEEDS_VALUES,
     contact_address,
     preview_template_for_contact,
+    template_fill_reason,
     template_unavailable_reason,
 )
 from src.app.core.email import data_access as email_da
@@ -139,6 +141,13 @@ async def stage_auto_send(
     if template.channel.value != channel.value:
         raise _reject(
             422, "auto_send_template_channel", "Pick a template for the follow-up's channel."
+        )
+    if await template_fill_reason(session, org_id=org_id, template=template) is not None:
+        raise _reject(
+            422,
+            "auto_send_template_unavailable",
+            "This template has fields auto-send can't fill in — pick another template.",
+            reason=TEMPLATE_NEEDS_VALUES,
         )
     if lead_closing:
         raise _reject(

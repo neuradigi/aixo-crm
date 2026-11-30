@@ -258,6 +258,11 @@ class WhatsAppTemplate(Base, TenantScoped):
     # element is a `{type, format?, text?, buttons?[]}` dict matching
     # Meta's `/{waba_id}/message_templates` POST shape.
     body_components: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
+    # update-status-refresh Step 1 — Meta's own `components` as of the
+    # last template sync (header format, body, buttons…). NULL until a
+    # sync. The follow-up auto-send reads it to know every parameter
+    # Meta expects; `body_components` stays the authored copy.
+    meta_components: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
     submission_status: Mapped[WhatsAppTemplateSubmissionStatus] = mapped_column(
         whatsapp_template_submission_status_enum,
         nullable=False,
