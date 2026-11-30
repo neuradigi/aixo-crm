@@ -61,10 +61,12 @@ numbered slots (`{{1}}`); templates authored in our editor use named CRM variabl
    Respond.io — unsourced) and from our own Campaigns, which map each `{{n}}` to a contact field
    or fixed value (`TemplateVariableBinding`). Follow-up track: per-template slot mapping reusing
    `TemplateVariableBinding`.
-4. **List flag.** `TemplateRead.auto_send_blocker: str | None` — computed output only (never
-   stored, never in create/update schemas), filled on list **and** single GET/create/update. The
-   list pulls the needed WA columns through the join it already has for `rejection_reason`; no
-   extra read. Computed only for WhatsApp / email.
+4. **List flag.** `TemplateRead.auto_send_ready: bool | None` + `auto_send_blocker: str | None`
+   — computed output only (never stored, never in create/update schemas), filled on list **and**
+   single GET/create/update. `auto_send_ready = None` means "not worked out on this response" (the
+   status-transition endpoints) or a channel auto-send doesn't use, so a missing value can never
+   read as "ready". The list joins the whole WA extension row it already joined for
+   `rejection_reason`; no extra read. Computed only for WhatsApp / email.
 5. **Errors keep the existing pattern.** Scheduling refuses with
    `auto_send_template_unavailable` + `reason=template_needs_values` and a specific message. The
    sweep's new skip reason gets text in **both** backend `REASON_TEXT` and the frontend badge.

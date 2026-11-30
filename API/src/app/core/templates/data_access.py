@@ -148,7 +148,7 @@ async def list_templates(
     limit: int = 50,
     offset: int = 0,
     sort: str = "updated",
-) -> tuple[list[tuple[MessageTemplate, str | None]], int]:
+) -> tuple[list[tuple[MessageTemplate, WhatsAppTemplate | None]], int]:
     """Filterable + paginated list. ``sort`` is ``updated`` (newest
     edit first, default), ``created`` (newest first) or ``name`` (A→Z).
     ``q`` matches against ``name`` or
@@ -156,10 +156,9 @@ async def list_templates(
     activation toggle — pickers pass ``True`` so operators never see
     an inactive template; the library page passes ``None`` so admins
     can review everything. Returns ``(rows, total)`` where each row
-    is ``(MessageTemplate, external_rejection_reason)`` — the reason
-    is a LEFT OUTER JOIN onto the WhatsApp extension so Meta-rejected
-    rows carry their reason without an N+1 fetch. Non-WA rows always
-    come back with reason=None.
+    is ``(MessageTemplate, whatsapp_extension)`` — a LEFT OUTER JOIN
+    onto the WhatsApp extension so its rejection reason and Meta copy
+    come back without an N+1 fetch. Non-WA rows carry None.
 
     ``channel`` and ``internal_status`` accept either a single value or
     a list of values (OR-semantics) so the library page's column-header
@@ -198,11 +197,11 @@ async def list_templates(
 
     total = (await session.execute(select(func.count()).select_from(base.subquery()))).scalar_one()
 
-    # Attach the WhatsApp extension's rejection_reason via LEFT OUTER JOIN.
+    # Attach the WhatsApp extension via LEFT OUTER JOIN.
     # message_template_id is the reciprocal FK back to tbl_message_templates,
     # one-to-one for WA rows and NULL for every other channel.
     listing = (
-        select(MessageTemplate, WhatsAppTemplate.rejection_reason)
+        select(MessageTemplate, WhatsAppTemplate)
         .outerjoin(
             WhatsAppTemplate,
             WhatsAppTemplate.message_template_id == MessageTemplate.id,
@@ -236,7 +235,9 @@ async def list_templates(
         "created": (MessageTemplate.created_at.desc(), MessageTemplate.id.desc()),
     }.get(sort, (MessageTemplate.updated_at.desc(), MessageTemplate.id.desc()))
     result = await session.execute(listing.order_by(*order).offset(offset).limit(limit))
-    rows: list[tuple[MessageTemplate, str | None]] = [(row[0], row[1]) for row in result.all()]
+    rows: list[tuple[MessageTemplate, WhatsAppTemplate | None]] = [
+        (row[0], row[1]) for row in result.all()
+    ]
     return rows, int(total)
 
 

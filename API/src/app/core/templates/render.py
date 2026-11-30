@@ -31,8 +31,40 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.app.core.contacts import data_access as contacts_da
 from src.app.core.leads.models import Lead
 from src.app.core.templates.models import MessageTemplate
-from src.app.core.templates.variables import MissingVariable, render
+from src.app.core.templates.variables import MissingVariable, extract_variable_paths, render
 from src.app.core.tenants.models import Organization
+
+# The paths `build_context` provides when a lead is passed (the follow-up
+# auto-send always passes one). Keep in step with the dicts it builds.
+# `custom_data.*` keys vary per record, so any key under them counts.
+EMAIL_CONTEXT_PATHS: frozenset[str] = frozenset(
+    {
+        *(
+            f"contact.{key}"
+            for key in ("id", "first_name", "last_name", "full_name", "email", "phone", "source")
+        ),
+        *(f"user.{key}" for key in ("first_name", "last_name", "full_name", "email", "signature")),
+        *(f"sender.{key}" for key in ("name", "email", "role", "signature")),
+        "org.name",
+        "org.support_email",
+        *(f"lead.{key}" for key in ("id", "title", "value", "status", "source")),
+    }
+)
+_CUSTOM_DATA_ROOTS = ("contact.custom_data.", "lead.custom_data.")
+
+
+def unfillable_email_paths(template: MessageTemplate) -> list[str]:
+    """Variables in ``template``'s subject, text or HTML that
+    :func:`build_context` does not provide — the strict render would
+    fail on any of them. Sorted; empty when every variable fills."""
+    paths: set[str] = set()
+    for text in (template.subject, template.body_text, template.body_html):
+        paths.update(extract_variable_paths(text or ""))
+    return sorted(
+        path
+        for path in paths
+        if path not in EMAIL_CONTEXT_PATHS and not path.startswith(_CUSTOM_DATA_ROOTS)
+    )
 
 
 async def build_context(
@@ -172,4 +204,9 @@ def render_email_template(
     }
 
 
-__all__ = ["build_context", "render_email_template"]
+__all__ = [
+    "EMAIL_CONTEXT_PATHS",
+    "build_context",
+    "render_email_template",
+    "unfillable_email_paths",
+]

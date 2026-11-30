@@ -273,8 +273,9 @@ async def get_endpoint(
             detail="template not found",
         ) from exc
     # Attach WA-specific fields for WhatsApp templates so the editor's
-    # header / footer / buttons UI re-populates on load.
-    await templates_service._load_wa_extension(db, template=template)
+    # header / footer / buttons UI re-populates on load, and the
+    # auto-send readiness.
+    await templates_service._load_read_extras(db, template=template)
     payload_out = TemplateRead.model_validate(template)
     # Attribution track — same last-reviewed hydration as the list
     # endpoint so the editor's metadata bar shows "Approved by X on Y".

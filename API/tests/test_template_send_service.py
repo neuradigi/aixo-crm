@@ -57,6 +57,7 @@ def _template(channel=ConversationChannel.whatsapp, **overrides):
         is_active=True,
         subject="Hello",
         body_text="Hello {{contact.full_name}}",
+        body_html=None,
     )
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -205,10 +206,15 @@ async def test_fill_reason_falls_back_to_the_authored_copy_before_a_sync(world):
 
 
 @pytest.mark.asyncio
-async def test_fill_reason_leaves_email_templates_alone(world):
+@pytest.mark.parametrize(
+    ("body_text", "code"),
+    [("Invoice {{invoice.number}} is due", "template_needs_values"), ("Re {{lead.title}}", None)],
+)
+async def test_fill_reason_checks_email_against_the_render_context(world, body_text, code):
+    # A WhatsApp extension that would block is never consulted for email.
     world["wa_row"] = _wa_row(header_type="IMAGE")
-    template = _template(ConversationChannel.email, body_text="Hi {{1}}")
-    assert await _fill_reason(template) is None
+    template = _template(ConversationChannel.email, body_text=body_text)
+    assert await _fill_reason(template) == code
 
 
 @pytest.mark.asyncio

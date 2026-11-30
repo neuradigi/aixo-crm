@@ -226,6 +226,14 @@ class TemplateRead(ORMModel):
     # template read endpoints keep it at None (they don't drive the
     # rejection-tooltip UX).
     external_rejection_reason: str | None = None
+    # update-status-refresh Step 2 — can this template go out with no
+    # typed-in values (follow-up auto-send)? Output only, worked out per
+    # response by the list, single read, create and update. ``None`` =
+    # not worked out on this response, or a channel auto-send doesn't
+    # use — never read it as "ready". ``auto_send_blocker`` is the
+    # reason code when not ready (e.g. ``template_needs_values``).
+    auto_send_ready: bool | None = None
+    auto_send_blocker: str | None = None
     external_provider_id: str | None
     current_version: int
     created_by_user_id: uuid.UUID | None

@@ -50,7 +50,9 @@ def _template(channel=ConversationChannel.whatsapp, **overrides):
             else TemplateExternalStatus.n_a
         ),
         is_active=True,
+        subject=None,
         body_text="Hello {{contact.full_name}}",
+        body_html=None,
     )
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -265,6 +267,13 @@ async def test_a_template_auto_send_cannot_fill_is_refused_with_the_reason(world
     assert exc.detail["reason"] == "template_needs_values"
     assert "can't fill in" in exc.detail["message"]
     assert world["inserted"] == []
+
+
+@pytest.mark.asyncio
+async def test_an_email_template_referencing_missing_data_is_refused(world):
+    world["template"] = _template(ConversationChannel.email, subject="Invoice {{invoice.number}}")
+    exc = await _expect("auto_send_template_unavailable", followup_type=TaskFollowupType.email)
+    assert exc.detail["reason"] == "template_needs_values"
 
 
 @pytest.mark.asyncio

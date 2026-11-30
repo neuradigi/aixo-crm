@@ -55,6 +55,7 @@ from src.app.core.integrations.whatsapp.meta_variables import (
     resolve_named_body_to_positional_params,
     whatsapp_fill_problem,
 )
+from src.app.core.integrations.whatsapp.models import WhatsAppTemplate
 from src.app.core.templates import data_access as templates_da
 from src.app.core.templates import render as templates_render
 from src.app.core.templates.models import (
@@ -115,15 +116,16 @@ def template_unavailable_reason(template: MessageTemplate | None) -> str | None:
     return None
 
 
-async def template_fill_reason(
-    session: AsyncSession, *, org_id: uuid.UUID, template: MessageTemplate
-) -> str | None:
+def _fill_reason(template: MessageTemplate, wa_row: WhatsAppTemplate | None) -> str | None:
     """``template_needs_values`` when a send with no typed-in values
-    can't fill every parameter of ``template``, else None. WhatsApp reads
-    Meta's stored copy of the template when the sync has one."""
+    can't fill every parameter of ``template``, else None. ``wa_row`` is
+    its WhatsApp extension (None for email, or when it has none);
+    WhatsApp reads Meta's stored copy on it once a sync has one."""
+    if template.channel == ConversationChannel.email:
+        unfillable = templates_render.unfillable_email_paths(template)
+        return TEMPLATE_NEEDS_VALUES if unfillable else None
     if template.channel != ConversationChannel.whatsapp:
         return None
-    wa_row = await wa_da.get_by_message_template_id(session, template.id, org_id=org_id)
     meta_known = wa_row is not None and wa_row.meta_components is not None
     problem = whatsapp_fill_problem(
         named_body=template.body_text or "",
@@ -138,12 +140,36 @@ async def template_fill_reason(
     return TEMPLATE_NEEDS_VALUES if problem is not None else None
 
 
+async def template_fill_reason(
+    session: AsyncSession, *, org_id: uuid.UUID, template: MessageTemplate
+) -> str | None:
+    """``template_needs_values`` when a send with no typed-in values
+    can't fill every parameter of ``template``, else None. Loads the
+    WhatsApp extension for WhatsApp templates."""
+    wa_row = (
+        await wa_da.get_by_message_template_id(session, template.id, org_id=org_id)
+        if template.channel == ConversationChannel.whatsapp
+        else None
+    )
+    return _fill_reason(template, wa_row)
+
+
+def auto_send_blocker_for(
+    template: MessageTemplate | None, wa_row: WhatsAppTemplate | None
+) -> str | None:
+    """Why ``template`` can't be sent with no typed-in values right now,
+    or None — :func:`template_unavailable_reason` plus the fill rule,
+    for a caller that already holds the WhatsApp extension row."""
+    unavailable = template_unavailable_reason(template)
+    if unavailable is not None or template is None:
+        return unavailable or "template_unavailable"
+    return _fill_reason(template, wa_row)
+
+
 async def auto_send_blocker(
     session: AsyncSession, *, org_id: uuid.UUID, template: MessageTemplate | None
 ) -> str | None:
-    """Why ``template`` can't be sent with no typed-in values right now,
-    or None: :func:`template_unavailable_reason` plus
-    :func:`template_fill_reason`."""
+    """:func:`auto_send_blocker_for`, loading the WhatsApp extension row."""
     unavailable = template_unavailable_reason(template)
     if unavailable is not None or template is None:
         return unavailable or "template_unavailable"

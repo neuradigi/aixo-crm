@@ -11,9 +11,10 @@ template API tells the picker which templates auto-send can use.
    beside it, plus a pure check over the template's stored `variables` (subject + body + html);
    `contact.custom_data.*` / `lead.custom_data.*` count as fillable.
 2. `auto_send_blocker` applies it to email templates → `template_needs_values`.
-3. `TemplateRead.auto_send_blocker: str | None` — output only. Filled on list (WA columns pulled
-   through the existing `rejection_reason` join — no extra query) and on single GET / create /
-   update (where the WA extension is already loaded).
+3. `TemplateRead.auto_send_ready: bool | None` + `auto_send_blocker: str | None` — output only;
+   `None` = not worked out on this response. Filled on list (the WA extension row comes through the
+   existing `rejection_reason` join — no extra query) and on single GET / create / update (where the
+   WA extension is already loaded; `_load_wa_extension` → `_load_read_extras`).
 
 ## Tests
 

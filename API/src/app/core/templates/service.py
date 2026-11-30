@@ -134,8 +134,9 @@ async def list_templates(
     row is ``(MessageTemplate, external_rejection_reason)`` — the reason
     is the WhatsApp extension's rejection text (Step 02 of
     ``tasks/campaigns-page-update``); ``None`` for non-WA rows or
-    unrejected WA rows."""
-    return await data_access.list_templates(
+    unrejected WA rows. Each template carries its auto-send readiness
+    (:func:`_attach_auto_send`), worked out from the same row."""
+    rows, total = await data_access.list_templates(
         session,
         org_id=org_id,
         channel=channel,
@@ -147,6 +148,11 @@ async def list_templates(
         offset=offset,
         sort=sort,
     )
+    for template, wa_row in rows:
+        _attach_auto_send(template, wa_row)
+    return [
+        (template, wa_row.rejection_reason if wa_row else None) for template, wa_row in rows
+    ], total
 
 
 async def count_templates_by_channel(
@@ -327,29 +333,42 @@ async def _upsert_wa_extension(
     await session.flush()
 
 
-async def _load_wa_extension(session: AsyncSession, *, template: MessageTemplate) -> None:
-    """Attach a ``whatsapp`` attribute to the template row containing
-    the extension's header / footer / buttons. Null on non-WA rows or
-    when no extension exists. The router's ``TemplateRead.model_validate``
-    picks it up via ORM mode without an explicit column.
+def _attach_auto_send(template: MessageTemplate, wa_row: WhatsAppTemplate | None) -> None:
+    """Set the transient ``auto_send_ready`` / ``auto_send_blocker`` read
+    fields: can this template go out with no typed-in values (follow-up
+    auto-send)? Both stay None on channels auto-send doesn't use."""
+    from src.app.core.conversations.template_send_service import auto_send_blocker_for
+
+    if template.channel not in (ConversationChannel.whatsapp, ConversationChannel.email):
+        template.auto_send_ready = None
+        template.auto_send_blocker = None
+        return
+    blocker = auto_send_blocker_for(template, wa_row)
+    template.auto_send_ready = blocker is None
+    template.auto_send_blocker = blocker
+
+
+async def _load_read_extras(session: AsyncSession, *, template: MessageTemplate) -> None:
+    """Attach the read-only extras ``TemplateRead`` picks up via ORM mode
+    without an explicit column: ``whatsapp`` — the extension's header /
+    footer / buttons, None on non-WA rows or when no extension exists —
+    and the auto-send readiness (:func:`_attach_auto_send`).
     """
     from sqlalchemy import select as _select
 
-    from src.app.core.integrations.whatsapp.models import WhatsAppTemplate
     from src.app.core.templates.schemas import (
         WhatsAppExtensionRead,
         WhatsAppTemplateButton,
     )
 
-    if template.channel != ConversationChannel.whatsapp:
-        template.whatsapp = None
-        return
-
-    row = (
-        await session.execute(
-            _select(WhatsAppTemplate).where(WhatsAppTemplate.message_template_id == template.id)
-        )
-    ).scalar_one_or_none()
+    row: WhatsAppTemplate | None = None
+    if template.channel == ConversationChannel.whatsapp:
+        row = (
+            await session.execute(
+                _select(WhatsAppTemplate).where(WhatsAppTemplate.message_template_id == template.id)
+            )
+        ).scalar_one_or_none()
+    _attach_auto_send(template, row)
 
     if row is None:
         template.whatsapp = None
@@ -469,7 +488,7 @@ async def create_template(
         await _upsert_wa_extension(session, template=template, payload=payload.whatsapp)
     await session.commit()
     await session.refresh(template)
-    await _load_wa_extension(session, template=template)
+    await _load_read_extras(session, template=template)
     logger.info(
         "templates.create org=%s id=%s channel=%s name=%s",
         org_id,
@@ -606,7 +625,7 @@ async def update_template(
         wa_touched = True
 
     if not changed and not wa_touched:
-        await _load_wa_extension(session, template=template)
+        await _load_read_extras(session, template=template)
         return template
 
     new_version = template.current_version + 1
@@ -640,7 +659,7 @@ async def update_template(
         raise DuplicateTemplateName(name=template.name, channel=template.channel.value) from exc
 
     await session.refresh(template)
-    await _load_wa_extension(session, template=template)
+    await _load_read_extras(session, template=template)
     logger.info(
         "templates.update org=%s id=%s new_version=%d",
         org_id,
