@@ -41,7 +41,9 @@ from src.app.core.integrations.models import (
     IntegrationProvider,
     IntegrationStatus,
 )
+from src.app.core.integrations.whatsapp import data_access as wa_da
 from src.app.core.integrations.whatsapp import embedded_signup as es
+from src.app.core.integrations.whatsapp.connect import WabaAlreadyConnected
 from src.app.core.integrations.whatsapp.meta_graph_client import (
     MetaGraphError,
 )
@@ -150,6 +152,7 @@ def _happy_routes():
             200,
             json={"access_token": _HAPPY_TOKEN, "token_type": "bearer"},
         ),
+        ("GET", "/debug_token"): httpx.Response(200, json={"data": {"user_id": "10203040"}}),
         ("GET", f"/{_WABA_ID}"): httpx.Response(
             200,
             json={
@@ -187,6 +190,19 @@ def _platform_app_credentials(monkeypatch):
     monkeypatch.setattr(es, "META_APP_ID", "1234567890")
     monkeypatch.setattr(es, "META_APP_SECRET", "secret_xyz")
     monkeypatch.setattr(es, "WHATSAPP_GRAPH_API_VERSION", "v19.0")
+
+
+@pytest.fixture(autouse=True)
+def waba_claims(monkeypatch):
+    """Live `(org_id, phone_id)` claims the cross-tenant WABA lookup
+    returns. Empty by default; tests append to it."""
+    claims: list[tuple[uuid.UUID, str]] = []
+
+    async def _claims(_session, *, waba_id):
+        return list(claims)
+
+    monkeypatch.setattr(wa_da, "list_live_claims_for_waba", _claims)
+    return claims
 
 
 @pytest.fixture
@@ -366,6 +382,33 @@ class TestErrorPaths:
 
         failed = [a for a in audit_events if a[0] == "integration.whatsapp.embedded_signup.failed"]
         assert failed and failed[0][1]["reason"] == "subscribe_apps"
+
+    @pytest.mark.asyncio
+    async def test_waba_held_by_another_org_refused_before_meta_changes(
+        self, audit_events, waba_claims
+    ):
+        waba_claims.append((uuid.uuid4(), "333333333333333"))
+        session = _CapturingSession()
+        routes = _happy_routes()
+        # Subscribe / register must never run — the stub raises on any
+        # unstubbed call.
+        del routes[("POST", f"/{_WABA_ID}/subscribed_apps")]
+        del routes[("POST", f"/{_PHONE_A_ID}/register")]
+
+        with pytest.raises(WabaAlreadyConnected):
+            await es.complete_embedded_signup(
+                session,
+                org_id=_ORG_ID,
+                actor_id=_ACTOR_ID,
+                code="AQB_short_code",
+                phone_number_id=_PHONE_A_ID,
+                waba_id=_WABA_ID,
+                http_client_factory=_stub_factory(routes),
+            )
+
+        assert all(not isinstance(r, Integration) for r in session.added)
+        failed = [a for a in audit_events if a[0] == "integration.whatsapp.embedded_signup.failed"]
+        assert failed and failed[0][1]["reason"] == "waba_already_connected"
 
     @pytest.mark.asyncio
     async def test_webhook_not_verified_maps_to_503(self, audit_events):

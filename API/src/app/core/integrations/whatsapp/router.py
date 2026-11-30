@@ -61,6 +61,8 @@ from src.app.core.integrations.whatsapp.business_profile import (
 )
 from src.app.core.integrations.whatsapp.connect import (
     MetaValidationError,
+    WabaAlreadyConnected,
+    WabaPhoneMismatch,
     connect_account,
     disconnect_account,
     get_active_config,
@@ -114,6 +116,14 @@ router = APIRouter(prefix="/whatsapp", tags=["Integrations · WhatsApp"])
 _es_exchange_limiter = InMemoryRateLimiter(max_hits=5, window_seconds=60.0)
 
 
+def _waba_already_connected(exc: WabaAlreadyConnected) -> HTTPException:
+    """409 shared by manual connect and Embedded Signup."""
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"code": "waba_already_connected", "message": str(exc)},
+    )
+
+
 @router.post("/connect", response_model=WhatsAppStatusOut)
 async def connect_endpoint(
     payload: WhatsAppConnectIn,
@@ -122,7 +132,8 @@ async def connect_endpoint(
 ) -> WhatsAppStatusOut:
     """Validate the operator-supplied credentials against Meta, then
     persist (encrypted) on success. 400 with Meta's error message on
-    rejection."""
+    rejection; 422 when the phone is not the WABA's; 409 when another
+    org holds the WABA."""
     try:
         projection = await connect_account(
             db,
@@ -135,6 +146,13 @@ async def connect_endpoint(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+    except WabaPhoneMismatch as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "waba_phone_mismatch", "message": str(exc)},
+        ) from exc
+    except WabaAlreadyConnected as exc:
+        raise _waba_already_connected(exc) from exc
     return WhatsAppStatusOut.model_validate(projection)
 
 
@@ -231,6 +249,8 @@ async def embedded_signup_exchange_endpoint(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
+    except WabaAlreadyConnected as exc:
+        raise _waba_already_connected(exc) from exc
     except MetaGraphError as exc:
         raise HTTPException(
             status_code=exc.http_status,

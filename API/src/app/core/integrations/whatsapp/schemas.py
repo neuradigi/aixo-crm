@@ -27,21 +27,22 @@ WhatsAppIntegrationStatus = Literal["connected", "disconnected", "expired", "err
 class WhatsAppConnectIn(BaseModel):
     """HTTP body for `POST /api/v1/integrations/whatsapp/connect`.
 
-    `phone_id` and `waba_id` are pure numeric strings in Meta's docs —
-    we keep them as Text to dodge ID-length surprises. `api_version`
-    defaults to `v18.0` to match the existing adapter's default."""
+    `phone_id` and `waba_id` are Meta's numeric ids — stored as Text, but
+    only digits are accepted because both are spliced into Graph URLs.
+    `api_version` must look like `v18.0` for the same reason; it defaults
+    to `v18.0` to match the existing adapter's default."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    phone_id: str = Field(min_length=1, max_length=64)
-    waba_id: str = Field(min_length=1, max_length=64)
+    phone_id: str = Field(pattern=r"^\d{1,32}$")
+    waba_id: str = Field(pattern=r"^\d{1,32}$")
     access_token: str = Field(min_length=1)
     # Optional — omit to reuse the platform-level `WHATSAPP_APP_SECRET`
     # env var. Only paste a per-org value when this org's WABA lives
     # under a different Meta App than the platform default.
     app_secret: str | None = Field(default=None, max_length=255)
     verify_token: str = Field(min_length=1, max_length=255)
-    api_version: str = Field(default="v18.0", max_length=16)
+    api_version: str = Field(default="v18.0", pattern=r"^v\d{1,3}\.\d{1,3}$")
     # Step 3.5.15 — per-org rate cap (msg/sec). Free-tier ~50, verified
     # accounts up to 1000. Operator-editable; default 50.
     rate_limit_per_sec: int = Field(default=50, ge=1, le=1000)

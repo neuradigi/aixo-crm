@@ -53,6 +53,10 @@ from src.app.core.integrations.models import (
     IntegrationProvider,
     IntegrationStatus,
 )
+from src.app.core.integrations.whatsapp.connect import (
+    WabaAlreadyConnected,
+    ensure_waba_not_held_elsewhere,
+)
 from src.app.core.integrations.whatsapp.meta_graph_client import (
     HttpClientFactory,
     MetaGraphClient,
@@ -127,7 +131,8 @@ async def complete_embedded_signup(
 
     Raises `MetaGraphError` (router → matching HTTP status) when Meta
     rejects any call, `EmbeddedSignupNotConfigured` (router → 503)
-    when our app credentials are missing."""
+    when our app credentials are missing, `WabaAlreadyConnected`
+    (router → 409) when another org holds the WABA live."""
     client = _build_client(http_client_factory)
 
     # Step 1 — code → long-lived token.
@@ -170,6 +175,19 @@ async def complete_embedded_signup(
             actor_id=actor_id,
             reason="fetch_waba_or_phones",
             message=exc.user_message,
+        )
+        raise
+
+    # Refuse a WABA another org holds live before touching Meta-side
+    # state (subscribe / register) — webhooks route by WABA id.
+    try:
+        await ensure_waba_not_held_elsewhere(session, org_id=org_id, waba_id=waba.id)
+    except WabaAlreadyConnected as exc:
+        await _audit_failed(
+            org_id=org_id,
+            actor_id=actor_id,
+            reason="waba_already_connected",
+            message=str(exc),
         )
         raise
 

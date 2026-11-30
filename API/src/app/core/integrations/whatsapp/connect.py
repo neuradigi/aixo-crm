@@ -30,6 +30,7 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import select
@@ -43,12 +44,19 @@ from src.app.core.integrations.models import (
     IntegrationProvider,
     IntegrationStatus,
 )
+from src.app.core.integrations.whatsapp import data_access as wa_da
 from src.app.core.integrations.whatsapp.models import WhatsAppAccountConfig
 from src.app.core.integrations.whatsapp.schemas import WhatsAppConnectIn
 
 logger = logging.getLogger(__name__)
 
 HttpClientFactory = Callable[[], httpx.AsyncClient]
+
+_GRAPH_HOST = "graph.facebook.com"
+# Upper bound on `/{waba_id}/phone_numbers` pages read while looking for
+# the operator's phone — a WABA holds a handful of numbers, so this only
+# bounds a misbehaving cursor.
+_MAX_PHONE_PAGES = 5
 
 
 def _default_http_client_factory() -> httpx.AsyncClient:
@@ -185,6 +193,30 @@ class MetaValidationError(Exception):
     diagnose ("(#190) Invalid OAuth access token", etc.)."""
 
 
+class WabaPhoneMismatch(Exception):
+    """The phone number is not one of the WABA's numbers as seen with the
+    supplied token — the operator does not control that WABA/phone pair."""
+
+
+class WabaAlreadyConnected(Exception):
+    """Another org holds this WABA on a live integration. Template and
+    phone-quality webhooks route by WABA id, so two live holders would
+    let one org receive the other's events."""
+
+
+async def ensure_waba_not_held_elsewhere(
+    session: AsyncSession, *, org_id: uuid.UUID, waba_id: str
+) -> None:
+    """Refuse a WABA that another org holds live. The same org
+    reconnecting (or adding a number) is allowed."""
+    claims = await wa_da.list_live_claims_for_waba(session, waba_id=waba_id)
+    if any(claim_org != org_id for claim_org, _ in claims):
+        raise WabaAlreadyConnected(
+            "This WhatsApp Business Account is already connected to another "
+            "organisation. Disconnect it there first."
+        )
+
+
 async def _validate_with_meta(
     *,
     phone_id: str,
@@ -212,6 +244,47 @@ async def _validate_with_meta(
     return body
 
 
+async def _verify_waba_owns_phone(
+    *,
+    waba_id: str,
+    phone_id: str,
+    access_token: str,
+    api_version: str,
+    http_client_factory: HttpClientFactory,
+) -> None:
+    """Read `GET /{waba_id}/phone_numbers` with the operator's token and
+    require `phone_id` among them — the check Embedded Signup gets from
+    Meta's popup. Proves the token can see that WABA and the phone is
+    its number, so nobody can type in another business's WABA id.
+
+    Raises `MetaValidationError` when Meta rejects the read and
+    `WabaPhoneMismatch` when the phone is not listed. Follows the cursor
+    only on Meta's Graph host, at most `_MAX_PHONE_PAGES` pages."""
+    url: str | None = (
+        f"https://{_GRAPH_HOST}/{api_version}/{waba_id}/phone_numbers?fields=id&limit=100"
+    )
+    headers = {"Authorization": f"Bearer {access_token}"}
+    async with http_client_factory() as client:
+        for _ in range(_MAX_PHONE_PAGES):
+            if url is None or urlparse(url).hostname != _GRAPH_HOST:
+                break
+            response = await client.get(url, headers=headers)
+            if response.status_code >= 400:
+                raise MetaValidationError(_extract_meta_error(response))
+            body = response.json()
+            data = body.get("data") if isinstance(body, dict) else None
+            if isinstance(data, list) and any(
+                isinstance(p, dict) and str(p.get("id")) == phone_id for p in data
+            ):
+                return
+            paging = body.get("paging") if isinstance(body, dict) else None
+            url = paging.get("next") if isinstance(paging, dict) else None
+    raise WabaPhoneMismatch(
+        f"Phone number ID {phone_id} is not a number of WhatsApp Business "
+        f"Account {waba_id} for this access token."
+    )
+
+
 def _extract_meta_error(response: httpx.Response) -> str:
     """Pull Meta's `error.message` out of the response body, falling
     back to the raw text + status code."""
@@ -237,13 +310,20 @@ async def connect_account(
     payload: WhatsAppConnectIn,
     http_client_factory: HttpClientFactory = _default_http_client_factory,
 ) -> dict[str, Any]:
-    """Validate creds → upsert Integration + sidecar → return projection.
+    """Validate creds → prove WABA ownership → upsert Integration +
+    sidecar → return projection.
 
     Order matters: Meta validation runs BEFORE any DB write so a bad
     token never produces a half-baked `connected` row. On Meta rejection
     we still persist `status=error` + `last_error` so the Settings UI
     can surface the message; the sidecar is NOT created in that path
-    (no point caching phone_id from credentials we never accepted)."""
+    (no point caching phone_id from credentials we never accepted).
+
+    A phone that is not the WABA's (`WabaPhoneMismatch`) or a WABA
+    another org holds live (`WabaAlreadyConnected`) is refused with no
+    write at all — the org's existing connection stays as it was. The
+    other-org check runs only after Meta confirmed ownership, so it
+    can't be used to probe which WABAs are customers here."""
     if not payload.app_secret and not WHATSAPP_APP_SECRET:
         # Neither a per-org paste nor a platform env value is available —
         # fail fast rather than persist an un-verifiable webhook config.
@@ -254,6 +334,13 @@ async def connect_account(
         )
     try:
         meta_payload = await _validate_with_meta(
+            phone_id=payload.phone_id,
+            access_token=payload.access_token,
+            api_version=payload.api_version,
+            http_client_factory=http_client_factory,
+        )
+        await _verify_waba_owns_phone(
+            waba_id=payload.waba_id,
             phone_id=payload.phone_id,
             access_token=payload.access_token,
             api_version=payload.api_version,
@@ -270,6 +357,7 @@ async def connect_account(
         )
         # Re-raise so the router returns 400 with the same message.
         raise
+    await ensure_waba_not_held_elsewhere(session, org_id=org_id, waba_id=payload.waba_id)
 
     display_phone_number = str(meta_payload.get("display_phone_number") or payload.phone_id)
     verified_name = meta_payload.get("verified_name")
@@ -630,26 +718,21 @@ async def find_org_by_waba_id(
     the WABA id (no phone-number metadata in this payload type).
     Same RLS-bypass rationale as :func:`find_org_by_phone_id`: the
     webhook arrives without tenant context, the routing key is the
-    Meta id."""
-    from sqlalchemy import text as sql_text
+    Meta id.
 
+    Returns None when more than one org holds the WABA live: routing
+    to either would hand one org the other's template events, so the
+    disputed claim gets nothing until it is resolved."""
     if not waba_id:
         return None
-    sql = sql_text(
-        """
-        SELECT c.phone_id
-        FROM tbl_whatsapp_account_configs c
-        JOIN tbl_integrations i ON i.id = c.integration_id
-        WHERE c.waba_id = :waba_id
-          AND i.disconnected_at IS NULL
-        ORDER BY i.connected_at DESC NULLS LAST
-        LIMIT 1
-        """
-    )
-    row = (await session.execute(sql, {"waba_id": waba_id})).mappings().first()
-    if row is None:
+    claims = await wa_da.list_live_claims_for_waba(session, waba_id=waba_id)
+    if not claims:
         return None
-    return await find_org_by_phone_id(session, phone_id=row["phone_id"])
+    if len({claim_org for claim_org, _ in claims}) > 1:
+        logger.warning("whatsapp: WABA %s is held live by more than one org; not routing", waba_id)
+        return None
+    _, phone_id = claims[0]
+    return await find_org_by_phone_id(session, phone_id=phone_id)
 
 
 async def find_org_by_verify_token(

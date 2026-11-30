@@ -10,7 +10,8 @@ webhook routing for ``status_update`` events).
 
 Tenant scoping comes from the global ``do_orm_execute`` listener
 (WhatsAppTemplate is TenantScoped); callers must have
-``RequestContext.org_id`` set.
+``RequestContext.org_id`` set. ``list_live_claims_for_waba`` is the one
+deliberate cross-tenant read (WABA ownership + webhook routing).
 """
 
 from __future__ import annotations
@@ -18,9 +19,37 @@ from __future__ import annotations
 import uuid
 
 from sqlalchemy import select
+from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.integrations.whatsapp.models import WhatsAppTemplate
+
+
+async def list_live_claims_for_waba(
+    session: AsyncSession, *, waba_id: str
+) -> list[tuple[uuid.UUID, str]]:
+    """Every ``(org_id, phone_id)`` holding ``waba_id`` on a live
+    (not disconnected) integration, newest connection first.
+
+    Reads across tenants on purpose: connect uses it to refuse a WABA
+    another org already holds, and webhook routing uses it before any
+    tenant context exists. Raw SQL keeps the ORM tenant filter out, the
+    same approach as ``connect.find_org_by_phone_id``. Returns ids only,
+    never credentials."""
+    result = await session.execute(
+        sql_text(
+            """
+            SELECT c.org_id, c.phone_id
+            FROM tbl_whatsapp_account_configs c
+            JOIN tbl_integrations i ON i.id = c.integration_id
+            WHERE c.waba_id = :waba_id
+              AND i.disconnected_at IS NULL
+            ORDER BY i.connected_at DESC NULLS LAST
+            """
+        ),
+        {"waba_id": waba_id},
+    )
+    return [(row.org_id, row.phone_id) for row in result]
 
 
 async def get_by_id(session: AsyncSession, template_id: uuid.UUID) -> WhatsAppTemplate | None:

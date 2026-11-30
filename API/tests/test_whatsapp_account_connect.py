@@ -30,6 +30,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from src.app.core.conversations.adapters.whatsapp import (
     WhatsAppAdapter,
@@ -118,9 +119,12 @@ class _CapturingSession:
 # --- Meta stubs ----------------------------------------------------------
 
 
-def _meta_ok_factory():
+def _meta_ok_factory(phone_pages=None, calls=None):
     """Stub httpx client factory: `GET /{phone_id}` returns 200 with
-    display_phone_number + verified_name."""
+    display_phone_number + verified_name; `GET /{waba_id}/phone_numbers`
+    returns `phone_pages` in order (default: one page listing the
+    payload's phone). `calls` collects every URL requested."""
+    pages = list(phone_pages or [{"data": [{"id": "123456789012345"}]}])
 
     class _Client:
         async def __aenter__(self):
@@ -129,7 +133,11 @@ def _meta_ok_factory():
         async def __aexit__(self, *_a):
             return None
 
-        async def get(self, _url, headers=None):
+        async def get(self, url, headers=None):
+            if calls is not None:
+                calls.append(url)
+            if "/phone_numbers" in url:
+                return httpx.Response(200, json=pages.pop(0))
             return httpx.Response(
                 200,
                 json={
@@ -173,6 +181,19 @@ def _silence_audit(monkeypatch):
         return None
 
     monkeypatch.setattr(wa_connect.audit, "log", _noop)
+
+
+@pytest.fixture(autouse=True)
+def waba_claims(monkeypatch):
+    """Live `(org_id, phone_id)` claims the cross-tenant WABA lookup
+    returns. Empty by default; tests append to it."""
+    claims: list[tuple[uuid.UUID, str]] = []
+
+    async def _claims(_session, *, waba_id):
+        return list(claims)
+
+    monkeypatch.setattr(wa_connect.wa_da, "list_live_claims_for_waba", _claims)
+    return claims
 
 
 # --- fixtures ------------------------------------------------------------
@@ -302,6 +323,141 @@ class TestConnect:
         # And NO sidecar created — rejected creds don't deserve a cache.
         configs = [r for r in session.added if isinstance(r, WhatsAppAccountConfig)]
         assert configs == []
+
+
+# --- WABA ownership (templates-page-refresh Step 1) -------------------------
+
+
+class TestWabaOwnership:
+    @pytest.mark.asyncio
+    async def test_phone_not_in_waba_is_refused_without_writes(self):
+        session = _CapturingSession()
+        factory = _meta_ok_factory(phone_pages=[{"data": [{"id": "555000555000555"}]}])
+        with pytest.raises(wa_connect.WabaPhoneMismatch):
+            await wa_connect.connect_account(
+                session,
+                org_id=_ORG_ID,
+                actor_id=_ACTOR_ID,
+                payload=_VALID_PAYLOAD,
+                http_client_factory=factory,
+            )
+        assert session.added == []
+        assert session.commits == 0
+
+    @pytest.mark.asyncio
+    async def test_waba_held_live_by_another_org_is_refused(self, waba_claims):
+        waba_claims.append((uuid.uuid4(), "555000555000555"))
+        session = _CapturingSession()
+        with pytest.raises(wa_connect.WabaAlreadyConnected):
+            await wa_connect.connect_account(
+                session,
+                org_id=_ORG_ID,
+                actor_id=_ACTOR_ID,
+                payload=_VALID_PAYLOAD,
+                http_client_factory=_meta_ok_factory(),
+            )
+        assert session.added == []
+        assert session.commits == 0
+
+    @pytest.mark.asyncio
+    async def test_same_org_reconnect_is_allowed(self, waba_claims):
+        waba_claims.append((_ORG_ID, "123456789012345"))
+        session = _CapturingSession()
+        result = await wa_connect.connect_account(
+            session,
+            org_id=_ORG_ID,
+            actor_id=_ACTOR_ID,
+            payload=_VALID_PAYLOAD,
+            http_client_factory=_meta_ok_factory(),
+        )
+        assert result["status"] == "connected"
+
+    @pytest.mark.asyncio
+    async def test_phone_found_on_a_later_graph_page(self):
+        next_url = "https://graph.facebook.com/v18.0/987654321098765/phone_numbers?after=X"
+        factory = _meta_ok_factory(
+            phone_pages=[
+                {"data": [{"id": "555000555000555"}], "paging": {"next": next_url}},
+                {"data": [{"id": "123456789012345"}]},
+            ]
+        )
+        result = await wa_connect.connect_account(
+            _CapturingSession(),
+            org_id=_ORG_ID,
+            actor_id=_ACTOR_ID,
+            payload=_VALID_PAYLOAD,
+            http_client_factory=factory,
+        )
+        assert result["status"] == "connected"
+
+    @pytest.mark.asyncio
+    async def test_cursor_off_the_graph_host_is_not_followed(self):
+        calls: list[str] = []
+        factory = _meta_ok_factory(
+            phone_pages=[
+                {
+                    "data": [{"id": "555000555000555"}],
+                    "paging": {"next": "https://evil.example/collect?token=1"},
+                },
+            ],
+            calls=calls,
+        )
+        with pytest.raises(wa_connect.WabaPhoneMismatch):
+            await wa_connect.connect_account(
+                _CapturingSession(),
+                org_id=_ORG_ID,
+                actor_id=_ACTOR_ID,
+                payload=_VALID_PAYLOAD,
+                http_client_factory=factory,
+            )
+        assert all("evil.example" not in url for url in calls)
+
+    @pytest.mark.parametrize(
+        "field,value",
+        [
+            ("waba_id", "12?fields=x#"),
+            ("waba_id", "abc"),
+            ("phone_id", "123/messages"),
+            ("api_version", "v18"),
+            ("api_version", "latest"),
+        ],
+    )
+    def test_connect_payload_rejects_non_id_values(self, field, value):
+        data = _VALID_PAYLOAD.model_dump() | {field: value}
+        with pytest.raises(ValidationError):
+            WhatsAppConnectIn.model_validate(data)
+
+
+class TestFindOrgByWaba:
+    @pytest.mark.asyncio
+    async def test_two_live_orgs_route_nowhere(self, waba_claims, monkeypatch):
+        waba_claims.extend([(uuid.uuid4(), "111"), (uuid.uuid4(), "222")])
+
+        async def _must_not_route(*_a, **_k):
+            raise AssertionError("ambiguous WABA must not be routed")
+
+        monkeypatch.setattr(wa_connect, "find_org_by_phone_id", _must_not_route)
+        assert await wa_connect.find_org_by_waba_id(object(), waba_id="987") is None
+
+    @pytest.mark.asyncio
+    async def test_one_org_routes_through_its_newest_phone(self, waba_claims, monkeypatch):
+        waba_claims.extend([(_ORG_ID, "222"), (_ORG_ID, "111")])
+        routed: list[str] = []
+
+        async def _route(_session, *, phone_id):
+            routed.append(phone_id)
+            return ("integration", "config")
+
+        monkeypatch.setattr(wa_connect, "find_org_by_phone_id", _route)
+        assert await wa_connect.find_org_by_waba_id(object(), waba_id="987") == (
+            "integration",
+            "config",
+        )
+        assert routed == ["222"]
+
+    @pytest.mark.asyncio
+    async def test_unknown_waba_routes_nowhere(self):
+        assert await wa_connect.find_org_by_waba_id(object(), waba_id="987") is None
 
 
 # --- disconnect ----------------------------------------------------------
