@@ -145,6 +145,16 @@ beat_schedule = {
         "task": "src.app.core.templates.tasks.sync_external_status_all",
         "schedule": crontab(minute="*/2"),
     },
+    # templates-page-refresh Step 8 — hourly re-read of every connected
+    # org's WhatsApp templates (status, category, quality). Approved
+    # templates are never polled by the 2-min sweep, so this keeps the
+    # library's Health column current when quality webhooks are missed.
+    # One paged Graph read per org per hour; offset to minute=35 so it
+    # doesn't stack on the phone-health refresh at minute=20.
+    "templates-meta-refresh": {
+        "task": "src.app.core.templates.tasks.refresh_templates_from_meta",
+        "schedule": crontab(minute=35),
+    },
     # tasks/automation-engine Step 10 — every-15-minute sweep across
     # tbl_appointments that publishes appointment.reminder_24h and
     # appointment.reminder_1h events for rows whose scheduled_at

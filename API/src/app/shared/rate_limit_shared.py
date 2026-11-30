@@ -154,6 +154,20 @@ async def is_on_cooldown(key: str) -> bool:
         return expiry is not None and expiry > now
 
 
+async def release_cooldown(key: str) -> None:
+    """Drop ``key``'s cooldown early — lets an :func:`acquire_cooldown`
+    slot double as a lock the holder releases when its work ends."""
+    redis_key = f"{_KEY_PREFIX}cd:{key}"
+    client = _redis()
+    if client is not None:
+        try:
+            await client.delete(redis_key)
+        except Exception as exc:  # pragma: no cover — defensive
+            _log_fallback_once(f"cooldown redis error: {exc}")
+    with _INPROC_COOLDOWN_LOCK:
+        _INPROC_COOLDOWN.pop(key, None)
+
+
 async def cooldown_remaining_seconds(key: str) -> int:
     """Whole seconds left on ``key``'s cooldown (rounded up), 0 when it
     isn't held — what a 429 tells the caller to wait. Same Redis /
@@ -229,4 +243,10 @@ async def rate_hit(key: str, limit: int, window_seconds: int) -> bool:
         return True
 
 
-__all__ = ["acquire_cooldown", "cooldown_remaining_seconds", "is_on_cooldown", "rate_hit"]
+__all__ = [
+    "acquire_cooldown",
+    "cooldown_remaining_seconds",
+    "is_on_cooldown",
+    "rate_hit",
+    "release_cooldown",
+]

@@ -81,4 +81,17 @@ async def _sync_external_status_all_async() -> dict[str, Any]:
     return await sync_pending_for_all_orgs(app_id=META_APP_ID, app_secret=WHATSAPP_APP_SECRET)
 
 
-__all__ = ["sync_external_status_all"]
+@_shared_task(
+    name="src.app.core.templates.tasks.refresh_templates_from_meta",
+)
+def refresh_templates_from_meta() -> dict[str, Any]:
+    """Beat-driven hourly refresh (templates-page-refresh Step 8): re-read
+    every connected org's WhatsApp templates and apply status / category /
+    quality, so Health stays current on approved templates even when no
+    webhook arrives. Uses each org's own token — no Meta App credentials."""
+    from src.app.core.templates.sync_service import refresh_all_orgs_from_meta
+
+    return asyncio.run(refresh_all_orgs_from_meta())
+
+
+__all__ = ["refresh_templates_from_meta", "sync_external_status_all"]

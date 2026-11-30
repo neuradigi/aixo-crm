@@ -10,8 +10,10 @@ webhook routing for ``status_update`` events).
 
 Tenant scoping comes from the global ``do_orm_execute`` listener
 (WhatsAppTemplate is TenantScoped); callers must have
-``RequestContext.org_id`` set. ``list_live_claims_for_waba`` is the one
-deliberate cross-tenant read (WABA ownership + webhook routing).
+``RequestContext.org_id`` set. ``list_live_claims_for_waba`` (WABA
+ownership + webhook routing) and ``list_connected_org_ids`` (the hourly
+refresh's worklist) are the deliberate cross-tenant reads; both return ids
+only.
 """
 
 from __future__ import annotations
@@ -50,6 +52,25 @@ async def list_live_claims_for_waba(
         {"waba_id": waba_id},
     )
     return [(row.org_id, row.phone_id) for row in result]
+
+
+async def list_connected_org_ids(session: AsyncSession) -> list[uuid.UUID]:
+    """Orgs with a connected WhatsApp integration holding a token — the
+    hourly template refresh's worklist. Cross-tenant on purpose (Celery
+    beat has no tenant context); raw SQL keeps the ORM tenant filter
+    out. Returns ids only."""
+    result = await session.execute(
+        sql_text(
+            """
+            SELECT DISTINCT org_id
+            FROM tbl_integrations
+            WHERE provider = 'whatsapp'
+              AND status = 'connected'
+              AND access_token_enc IS NOT NULL
+            """
+        )
+    )
+    return [row.org_id for row in result]
 
 
 async def get_by_id(session: AsyncSession, template_id: uuid.UUID) -> WhatsAppTemplate | None:
@@ -182,6 +203,7 @@ __all__ = [
     "get_by_integration_name_lang",
     "get_by_message_template_id",
     "get_by_meta_template_id",
+    "list_connected_org_ids",
     "list_live_claims_for_waba",
     "list_templates_for_integration",
     "list_templates_for_update",

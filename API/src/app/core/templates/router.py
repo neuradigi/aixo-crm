@@ -72,6 +72,7 @@ from src.app.core.templates.permissions import (
 from src.app.core.templates.schemas import (
     TemplateCreate,
     TemplateRead,
+    TemplateSyncOut,
     TemplateTestSendRead,
     TemplateUpdate,
     TemplateVersionRead,
@@ -263,6 +264,45 @@ async def counts_endpoint(
         display_status=display_status,
         q=q,
     )
+
+
+@router.post("/sync-external", response_model=TemplateSyncOut)
+async def sync_all_external_endpoint(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permissions(PERM_SUBMIT_EXTERNAL)),
+) -> TemplateSyncOut:
+    """templates-page-refresh Step 8 — the library's Sync Status button:
+    the full WhatsApp template sync with Meta for the caller's org.
+
+    429 (``retry_after_seconds``) while a run is going or just after one;
+    409 when WhatsApp isn't connected; 502 when Meta fails (nothing is
+    written then). Declared before ``/{template_id}`` routes."""
+    try:
+        counts = await templates_sync.sync_org_with_meta(
+            db, org_id=user.org_id, actor_id=user.legacy_uuid
+        )
+    except templates_sync.SyncThrottled as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": "sync_running" if exc.running else "sync_cooldown",
+                "message": (
+                    "A sync is already running." if exc.running else "Templates were just synced."
+                ),
+                "retry_after_seconds": exc.retry_after_seconds,
+            },
+        ) from exc
+    except WhatsAppNotConnected as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "whatsapp_not_connected",
+                "message": "Connect WhatsApp in Settings → Integrations to sync templates.",
+            },
+        ) from exc
+    except MetaUnavailable as exc:
+        raise _meta_unavailable() from exc
+    return TemplateSyncOut(**counts)
 
 
 @router.get("/variables/{channel}", response_model=list[VariableDefOut])
@@ -805,7 +845,7 @@ def _meta_unavailable() -> HTTPException:
         status_code=status.HTTP_502_BAD_GATEWAY,
         detail={
             "code": "meta_unavailable",
-            "message": "Meta didn't answer the status check. Try again in a minute.",
+            "message": "Meta didn't answer. Try again in a minute.",
         },
     )
 

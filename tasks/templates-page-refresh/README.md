@@ -217,10 +217,12 @@ Owner decisions (2026-11-30):
 ### Layering pin-test (owner, 2026-11-30)
 
 `tests/test_layered_architecture_convention.py` already fails on `dev`: 315 violations in 77
-files across 26 modules. This track clears the ones in files it rewrites — `templates/sync.py`
-(8, Step 5), `templates/tasks.py` (2, Steps 5 + 8), `templates/service.py` (6, Steps 2 + 8),
-`templates/router.py` (1) and `conversations/router.py` (1, Step 6) — and adds none. The rest
-(email, automation, workflows, AI assistants, …) is a separate cleanup track.
+files across 26 modules. This track cleared the ones in code it rewrote — `templates/sync.py`
+(8, Step 5, now `sync_service.py`), `templates/tasks.py` (2, Step 5), `templates/service.py`
+(1, Step 2), `templates/router.py` (1, Step 2) and `conversations/router.py` (1, Step 6) — and
+added none: 302 after Step 8. The rest, including the five in `templates/service.py`'s WhatsApp
+extension write paths (not touched here) and the email, automation, workflows and AI-assistant
+modules, is a separate cleanup track.
 
 ### Noticed, not fixed here (pre-existing)
 

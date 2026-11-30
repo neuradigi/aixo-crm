@@ -41,6 +41,7 @@ from src.app.core.integrations.whatsapp.template_sync_service import (
     apply_meta_snapshot,
     finish_snapshot,
 )
+from src.app.core.integrations.whatsapp.templates import fetch_waba_templates, sync_templates
 from src.app.core.templates import data_access as templates_da
 from src.app.core.templates.exceptions import TemplateError
 from src.app.core.templates.models import (
@@ -51,8 +52,33 @@ from src.app.core.templates.models import (
     TemplateReviewAction,
 )
 from src.app.shared.context import RequestContext, reset_context, set_context
+from src.app.shared.rate_limit_shared import (
+    acquire_cooldown,
+    cooldown_remaining_seconds,
+    is_on_cooldown,
+    release_cooldown,
+)
 
 logger = logging.getLogger(__name__)
+
+# Sync Status button: one run per org at a time (the lock outlives the
+# fetcher's 60 s deadline), then a pause before the next one starts.
+_SYNC_RUN_LOCK_SECONDS = 120
+_SYNC_COOLDOWN_SECONDS = 30
+# What a click during a running sync is told to wait — runs take seconds.
+_SYNC_RUNNING_RETRY_SECONDS = 5
+
+
+class SyncThrottled(TemplateError):
+    """A Sync Status run is already going for this org, or one just
+    finished. Router maps to 429 with ``retry_after_seconds``."""
+
+    def __init__(self, *, running: bool, retry_after_seconds: int) -> None:
+        super().__init__(
+            "a template sync is already running" if running else "templates were synced moments ago"
+        )
+        self.running = running
+        self.retry_after_seconds = max(1, retry_after_seconds)
 
 
 class SyncNotSupported(TemplateError):
@@ -208,6 +234,106 @@ async def sync_pending_for_all_orgs(*, app_id: str, app_secret: str) -> dict[str
     return totals
 
 
+async def sync_org_with_meta(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID | None
+) -> dict[str, int]:
+    """The templates page's Sync Status button: the full WhatsApp template
+    sync (``whatsapp.templates.sync_templates``) for this org.
+
+    One run per org at a time — a per-org lock, released when the run
+    ends, however it ends — and a ``_SYNC_COOLDOWN_SECONDS`` pause after a
+    run that succeeded (a failed run leaves none, so a retry can follow at
+    once). Raises :class:`SyncThrottled`, ``WhatsAppNotConnected`` and
+    :class:`MetaUnavailable`. Returns ``{checked, status_changed,
+    quality_changed, imported, cleared}``."""
+    cooldown_key = f"templates:sync:{org_id}"
+    if await is_on_cooldown(cooldown_key):
+        raise SyncThrottled(
+            running=False, retry_after_seconds=await cooldown_remaining_seconds(cooldown_key)
+        )
+    lock_key = f"templates:sync-run:{org_id}"
+    if not await acquire_cooldown(lock_key, _SYNC_RUN_LOCK_SECONDS):
+        raise SyncThrottled(running=True, retry_after_seconds=_SYNC_RUNNING_RETRY_SECONDS)
+    try:
+        counts = await sync_templates(session, actor_id=actor_id)
+    finally:
+        await release_cooldown(lock_key)
+    await acquire_cooldown(cooldown_key, _SYNC_COOLDOWN_SECONDS)
+    return {
+        "checked": counts["total"],
+        "status_changed": counts["status_changed"],
+        "quality_changed": counts["quality_changed"],
+        "imported": counts["imported"],
+        "cleared": counts["cleared"],
+    }
+
+
+async def refresh_org_from_meta(session: AsyncSession, *, org_id: uuid.UUID) -> dict[str, int]:
+    """Re-read every template of the org's connected WhatsApp account and
+    apply status / category / quality only — no content, import or removal
+    (that stays the full sync's job). Keeps Health and status current on
+    approved templates even without webhooks. Returns ``{checked,
+    status_changed, quality_changed}``; an org without a connected account
+    or token is a no-op."""
+    bundle = await get_active_config(session)
+    if bundle is None or bundle[0].access_token_enc is None:
+        return {"checked": 0, "status_changed": 0, "quality_changed": 0}
+    integration, config = bundle
+    observed_at = datetime.now(UTC)
+    meta_templates = await fetch_waba_templates(
+        waba_id=config.waba_id,
+        access_token=decrypt(integration.access_token_enc),
+        api_version=config.api_version,
+    )
+    result = await apply_meta_snapshot(
+        session,
+        org_id=org_id,
+        items=[MetaTemplateItem.from_graph(obj) for obj in meta_templates],
+        observed_at=observed_at,
+        integration_id=integration.id,
+    )
+    await session.commit()
+    await finish_snapshot(result, actor_id=None)
+    return {
+        "checked": result.checked,
+        "status_changed": result.status_changed,
+        "quality_changed": result.quality_changed,
+    }
+
+
+async def refresh_all_orgs_from_meta() -> dict[str, int]:
+    """The hourly refresh: :func:`refresh_org_from_meta` for every org with
+    a connected WhatsApp account, each under its own tenant context. One
+    org's failure is logged and rolled back; the rest still run."""
+    from src.app.shared.db import async_session
+
+    totals = {"orgs": 0, "checked": 0, "status_changed": 0, "quality_changed": 0, "failed": 0}
+    async with async_session() as session:
+        org_ids = await wa_da.list_connected_org_ids(session)
+        for org_id in org_ids:
+            totals["orgs"] += 1
+            token = set_context(RequestContext(org_id=org_id, user_id=None))
+            try:
+                result = await refresh_org_from_meta(session, org_id=org_id)
+                for key in ("checked", "status_changed", "quality_changed"):
+                    totals[key] += result[key]
+            except Exception:
+                logger.exception("templates.meta_refresh failed for org %s", org_id)
+                totals["failed"] += 1
+                await session.rollback()
+            finally:
+                reset_context(token)
+    logger.info(
+        "templates.meta_refresh: orgs=%d checked=%d status_changed=%d quality_changed=%d failed=%d",
+        totals["orgs"],
+        totals["checked"],
+        totals["status_changed"],
+        totals["quality_changed"],
+        totals["failed"],
+    )
+    return totals
+
+
 def _meta_client(config: WhatsAppAccountConfig, *, app_id: str, app_secret: str) -> MetaGraphClient:
     return MetaGraphClient(api_version=config.api_version, app_id=app_id, app_secret=app_secret)
 
@@ -292,8 +418,12 @@ async def prepare_resubmit(
 __all__ = [
     "MissingExtensionRow",
     "SyncNotSupported",
+    "SyncThrottled",
     "prepare_resubmit",
+    "refresh_all_orgs_from_meta",
+    "refresh_org_from_meta",
     "sync_all_pending",
     "sync_external_status",
+    "sync_org_with_meta",
     "sync_pending_for_all_orgs",
 ]

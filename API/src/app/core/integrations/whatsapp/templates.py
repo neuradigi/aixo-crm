@@ -108,7 +108,7 @@ async def fetch_waba_templates(
     waba_id: str,
     access_token: str,
     api_version: str,
-    http_client_factory: HttpClientFactory,
+    http_client_factory: HttpClientFactory = _default_http_client_factory,
 ) -> list[dict[str, Any]]:
     """Every template object on ``/{waba_id}/message_templates``, all pages
     read before returning — callers write nothing from a partial list.

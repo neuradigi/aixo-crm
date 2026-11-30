@@ -270,6 +270,17 @@ class TemplateRead(ORMModel):
     updated_at: datetime
 
 
+class TemplateSyncOut(BaseModel):
+    """``POST /templates/sync-external`` — what one Sync Status run did
+    (templates-page-refresh Step 8)."""
+
+    checked: int
+    status_changed: int
+    quality_changed: int
+    imported: int
+    cleared: int
+
+
 class TemplateVersionRead(ORMModel):
     id: uuid.UUID
     template_id: uuid.UUID

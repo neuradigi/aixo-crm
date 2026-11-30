@@ -195,6 +195,27 @@ async def test_sync_external_cooldown_and_meta_failure(layered_client, seeded_ad
     assert 1 <= second.json()["detail"]["retry_after_seconds"] <= 10
 
 
+async def test_sync_status_button_permission_and_not_connected(layered_client, seeded_admin):
+    """templates-page-refresh Step 8 — the Sync Status endpoint needs
+    templates.submit_external (server-side), and an org with no WhatsApp
+    connection gets a 409 telling it to connect first."""
+    await _grant_keys(seeded_admin["role"].id, "templates.read")
+    token = await _login(
+        layered_client,
+        org_slug=seeded_admin["org"].slug,
+        email=seeded_admin["user"].email,
+        password=seeded_admin["password"],
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    denied = await layered_client.post("/api/v1/templates/sync-external", headers=headers)
+    assert denied.status_code == 403, denied.text
+
+    await _grant_keys(seeded_admin["role"].id, "templates.submit_external")
+    not_connected = await layered_client.post("/api/v1/templates/sync-external", headers=headers)
+    assert not_connected.status_code == 409, not_connected.text
+    assert not_connected.json()["detail"]["code"] == "whatsapp_not_connected"
+
+
 async def test_create_requires_write_perm(layered_client, seeded_admin):
     # Only read; create should 403.
     await _grant_keys(seeded_admin["role"].id, "templates.read")
