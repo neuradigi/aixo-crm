@@ -8,12 +8,11 @@
     <header
       class="flex flex-shrink-0 items-start justify-between gap-3 border-b border-subtle px-4 md:px-6 py-4"
     >
-      <div>
-        <h2 class="text-base font-semibold text-default">Update Status</h2>
-        <p class="mt-1 text-sm text-muted">
-          Log a follow-up on this lead. Contact edits, stage / status changes, remarks and the next
-          nudge all save atomically.
-        </p>
+      <div class="min-w-0">
+        <h2 class="text-base font-semibold text-default">Update status</h2>
+        @if (contact()?.full_name; as name) {
+          <p class="mt-0.5 truncate text-sm text-muted">{{ name }}</p>
+        }
       </div>
       <button
         type="button"
@@ -32,7 +31,7 @@
       (ngSubmit)="submit()"
       novalidate
     >
-      <div class="flex-1 space-y-4 px-4 md:px-6 py-5">
+      <div class="flex-1 space-y-6 px-4 md:px-6 py-5">
         @if (stageDriftedTo(); as drifted) {
           <div
             class="flex items-start gap-2 rounded-md border border-red-500/20 bg-red-500/10 p-3 text-sm text-red-400"
@@ -63,249 +62,166 @@
           </div>
         }
 
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <label class="block">
-            <span class="text-xs font-medium text-default">Name</span>
-            <input
-              type="text"
-              autocomplete="off"
-              class="mt-1 block w-full rounded-lg border border-subtle bg-surface px-3 py-2 text-sm shadow-sm focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent disabled:bg-surface-2 disabled:text-muted"
-              formControlName="contact_full_name"
-            />
-            @if (
-              form.controls.contact_full_name.touched && form.controls.contact_full_name.invalid
-            ) {
-              <p class="mt-1 text-xs text-red-500">
-                @if (form.controls.contact_full_name.errors?.['nameInvalid']; as msg) {
-                  {{ msg }}
-                } @else if (form.controls.contact_full_name.errors?.['maxlength']) {
-                  Must be 255 characters or fewer.
-                } @else {
-                  Enter a valid name.
-                }
-              </p>
-            }
-          </label>
+        <!-- 1 · Status: what happened on this lead. -->
+        <section class="space-y-4" aria-labelledby="us-status-heading">
+          <h3
+            id="us-status-heading"
+            class="flex items-center gap-2 text-[11px] font-semibold tracking-[.06em] text-faint uppercase"
+          >
+            <lucide-icon name="target" size="13" aria-hidden="true" />
+            Status
+          </h3>
 
-          <label class="block">
-            <span class="text-xs font-medium text-default">WhatsApp Number</span>
-            <input
-              type="tel"
-              inputmode="tel"
-              pattern="\+[1-9][0-9]{7,14}"
-              maxlength="16"
-              autocomplete="off"
-              placeholder="+919876543210"
-              class="mt-1 block w-full rounded-lg border border-subtle bg-surface px-3 py-2 text-sm shadow-sm focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent disabled:bg-surface-2 disabled:text-muted"
-              formControlName="contact_phone"
-            />
-            @if (form.controls.contact_phone.touched && form.controls.contact_phone.invalid) {
-              <p class="mt-1 text-xs text-red-500">
-                @if (form.controls.contact_phone.errors?.['phoneInvalid']; as msg) {
-                  {{ msg }}
-                } @else if (form.controls.contact_phone.errors?.['maxlength']) {
-                  Must be 32 characters or fewer.
-                } @else {
-                  Enter a valid phone.
-                }
-              </p>
-            } @else {
-              <p class="mt-1 text-xs text-muted">
-                Include country code (e.g. <span class="font-mono">+91</span> for India).
-              </p>
-            }
-          </label>
-
-          <label class="block sm:col-span-2">
-            <span class="text-xs font-medium text-default">Email</span>
-            <input
-              type="email"
-              autocomplete="off"
-              class="mt-1 block w-full rounded-lg border border-subtle bg-surface px-3 py-2 text-sm shadow-sm focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent disabled:bg-surface-2 disabled:text-muted"
-              formControlName="contact_email"
-            />
-            @if (form.controls.contact_email.touched && form.controls.contact_email.invalid) {
-              <p class="mt-1 text-xs text-red-500">Enter a valid email address.</p>
-            }
-          </label>
-
-          <div class="block sm:col-span-2">
-            <span class="text-xs font-medium text-default">Contact tags</span>
-            <crm-tag-input
-              class="mt-1 block"
-              formControlName="contact_tags"
-              [suggestions]="tagVocabulary.suggestions()"
-              ariaLabel="Contact tags"
-              placeholder="Add a tag…"
-              (lookup)="tagVocabulary.search($event)"
-            />
-            @if (tagsError(); as msg) {
-              <p class="mt-1 text-xs text-red-500">{{ msg }}</p>
-            } @else if (!canEditTags()) {
-              <p class="mt-1 text-xs text-muted">
-                @if (contact()?.anonymised_at) {
-                  This contact was anonymised, so its tags can't be changed.
-                } @else {
-                  You need permission to edit contacts to change tags.
-                }
-              </p>
-            } @else {
-              <p class="mt-1 text-xs text-muted">
-                Shared across this person's leads — use tags to target campaigns.
-              </p>
-            }
-          </div>
-
-          @if (sharedContactCount(); as count) {
-            <p class="text-xs text-amber-500 sm:col-span-2">
-              This customer is on {{ count }} leads. Edit contact details from the
-              <a href="/user/contacts" class="underline hover:text-amber-400">contacts page</a>.
-              Other fields on this form will still save.
-            </p>
-          }
-
-          <div class="block">
-            <span class="text-xs font-medium text-default">Source</span>
-            <div
-              class="mt-1 flex items-center justify-between gap-2 rounded-lg bg-surface-2 px-3 py-2 text-sm text-muted"
-              title="Source can only be changed from the Edit lead form."
-            >
-              <span class="text-default">{{ sourceLabel() }}</span>
-              <lucide-icon name="lock" size="12" class="shrink-0 text-faint" aria-hidden="true" />
-            </div>
-            <span class="mt-1 block text-xs text-muted">
-              Source is set on the lead. Change it from <strong>Edit lead</strong>.
-            </span>
-          </div>
-
-          <label class="block">
-            <span class="text-xs font-medium text-default">Owner</span>
-            <crm-mobile-select
-              class="mt-1 block"
-              [options]="ownerOptions()"
-              [value]="form.controls.assigned_to_id.value"
-              (valueChange)="onOwnerChange($event)"
-              placeholder="Assign to…"
-            />
-            <span class="mt-1 block text-xs text-muted">
-              Changing the owner prepends a "Reassigned from … to …" line to Remarks so the timeline
-              captures who moved the lead.
-            </span>
-          </label>
-
-          <label class="block sm:col-span-2">
-            <span class="text-xs font-medium text-default"
-              >Status <span class="text-red-500">*</span></span
-            >
+          <div class="field">
+            <span class="field-label">Status <span class="field-required">*</span></span>
             @if (stageOptions().length > 0) {
               <crm-mobile-select
-                class="mt-1 block"
                 [options]="stageOptions()"
                 formControlName="pipeline_stage"
                 placeholder="Select status"
+                ariaLabel="Status"
               />
             } @else {
-              <div
-                class="mt-1 block h-9 animate-pulse rounded-lg border border-subtle bg-surface-2"
-              ></div>
+              <div class="h-9 animate-pulse rounded-lg border border-subtle bg-surface-2"></div>
             }
             @if (form.controls.pipeline_stage.touched && form.controls.pipeline_stage.invalid) {
-              <p class="mt-1 text-xs text-red-500">Status is required.</p>
-            } @else if (stageIsWon() || stageIsLost()) {
-              <p class="mt-1 text-xs text-muted">
+              <p class="field-error">Status is required.</p>
+            } @else if (closedLead()) {
+              <p class="field-hint">
                 Moving to <strong>{{ stageIsWon() ? 'Won' : 'Lost' }}</strong> closes the lead.
               </p>
             }
-          </label>
+          </div>
 
-          <label class="block sm:col-span-2">
-            <span class="text-xs font-medium text-default">
+          @if (stageIsLost()) {
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div class="field">
+                <span class="field-label"> Lost reason <span class="field-required">*</span> </span>
+                <crm-mobile-select
+                  [options]="lostReasonOptions"
+                  formControlName="lost_reason"
+                  ariaLabel="Lost reason"
+                />
+                @if (form.controls.lost_reason.touched && form.controls.lost_reason.invalid) {
+                  <p class="field-error">Pick a reason.</p>
+                }
+              </div>
+
+              @if (form.controls.lost_reason.value === 'other') {
+                <label class="field">
+                  <span class="field-label">
+                    Reason detail <span class="field-required">*</span>
+                  </span>
+                  <input type="text" class="input" formControlName="lost_reason_other" />
+                  @if (
+                    form.controls.lost_reason_other.touched &&
+                    form.controls.lost_reason_other.invalid
+                  ) {
+                    <p class="field-error">Add a short reason.</p>
+                  }
+                </label>
+              }
+            </div>
+          }
+
+          <label class="field">
+            <span class="field-label">
               Remarks <span class="font-normal text-faint">(optional)</span>
             </span>
             <textarea
               rows="3"
-              class="mt-1 block w-full rounded-lg border border-subtle bg-surface px-3 py-2 text-sm shadow-sm focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
+              class="textarea"
               formControlName="remarks"
-              placeholder="What just happened? (call outcome, next step, blocker…)"
+              placeholder="What happened? Call outcome, next step, blocker…"
             ></textarea>
             @if (form.controls.remarks.touched && form.controls.remarks.invalid) {
-              <p class="mt-1 text-xs text-red-500">Must be 2000 characters or fewer.</p>
+              <p class="field-error">Must be 2000 characters or fewer.</p>
             } @else {
-              <span class="mt-1 block text-xs text-muted">
-                Saved as a note on the timeline when you type something. Leave blank if you're only
-                editing fields.
-              </span>
+              <p class="field-hint">Saved as a note on the lead's timeline.</p>
             }
           </label>
+        </section>
 
-          @if (stageIsLost()) {
-            <label class="block">
-              <span class="text-xs font-medium text-default"
-                >Lost reason <span class="text-red-500">*</span></span
-              >
-              <crm-mobile-select
-                class="mt-1 block"
-                [options]="lostReasonOptions"
-                formControlName="lost_reason"
-              />
-              @if (form.controls.lost_reason.touched && form.controls.lost_reason.invalid) {
-                <p class="mt-1 text-xs text-red-500">Pick a reason.</p>
-              }
-            </label>
+        <!-- 2 · Next follow-up: when, how, by whom — and the optional auto-message. -->
+        <section
+          class="space-y-4 border-t border-subtle pt-5"
+          aria-labelledby="us-follow-up-heading"
+        >
+          <h3
+            id="us-follow-up-heading"
+            class="flex items-center gap-2 text-[11px] font-semibold tracking-[.06em] text-faint uppercase"
+          >
+            <lucide-icon name="calendar-clock" size="13" aria-hidden="true" />
+            Next follow-up
+          </h3>
 
-            @if (form.controls.lost_reason.value === 'other') {
-              <label class="block">
-                <span class="text-xs font-medium text-default"
-                  >Reason detail <span class="text-red-500">*</span></span
-                >
-                <input
-                  type="text"
-                  class="mt-1 block w-full rounded-lg border border-subtle bg-surface px-3 py-2 text-sm shadow-sm focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent"
-                  formControlName="lost_reason_other"
-                />
-                @if (
-                  form.controls.lost_reason_other.touched && form.controls.lost_reason_other.invalid
-                ) {
-                  <p class="mt-1 text-xs text-red-500">Add a short reason.</p>
-                }
-              </label>
-            }
-          }
-
-          <label class="block">
-            <span class="text-xs font-medium text-default">Next Follow-Up</span>
-            <div class="mt-1">
-              <crm-mobile-datetime
-                formControlName="next_follow_up_at"
-                [min]="followUpMin"
-                placeholder="Pick date & time"
-              />
-            </div>
+          <div class="field">
+            <span class="field-label">When</span>
+            <crm-mobile-datetime
+              formControlName="next_follow_up_at"
+              [min]="followUpMin"
+              [presets]="followUpPresets"
+              placeholder="Pick date & time"
+            />
             @if (
               form.controls.next_follow_up_at.touched && form.controls.next_follow_up_at.invalid
             ) {
-              <p class="mt-1 text-xs text-red-500">
+              <p class="field-error">
                 {{ form.controls.next_follow_up_at.errors?.['followUpOutOfRange'] }}
               </p>
             } @else {
-              <span class="mt-1 block text-xs text-muted">
-                Leave empty to skip. Creates a task the Today's Follow-ups widget picks up.
-              </span>
+              <p class="field-hint">Leave empty to skip the follow-up.</p>
             }
-          </label>
+          </div>
 
-          <label class="block">
-            <span class="text-xs font-medium text-default">Follow-Up Type</span>
+          <div class="field">
+            <span id="us-type-label" class="field-label">Type</span>
+            <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-labelledby="us-type-label">
+              @for (type of followUpTypes; track type.value) {
+                <button
+                  type="button"
+                  role="radio"
+                  class="chip"
+                  [class.chip-active]="followUpType() === type.value"
+                  [attr.aria-checked]="followUpType() === type.value"
+                  (click)="setFollowUpType(type.value)"
+                >
+                  <lucide-icon [name]="type.icon" size="13" aria-hidden="true" />
+                  {{ type.label }}
+                </button>
+              }
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Assigned to</span>
             <crm-mobile-select
-              class="mt-1 block"
-              [options]="followupTypeOptions"
-              formControlName="next_follow_up_type"
+              [options]="ownerOptions()"
+              [value]="form.controls.assigned_to_id.value"
+              (valueChange)="onOwnerChange($event)"
+              placeholder="Assign to…"
+              ariaLabel="Assigned to"
             />
-          </label>
+            <p class="field-hint">
+              Does this follow-up — auto-messages go out from them. Changing the owner adds a line
+              to Remarks.
+            </p>
+          </div>
 
           @if (showAutoSend()) {
+            @if (closedLead()) {
+              <p
+                class="flex items-center gap-2 rounded-lg border border-subtle bg-surface-2/40 px-3 py-2.5 text-xs text-muted"
+              >
+                <lucide-icon name="lock" size="13" class="shrink-0 text-faint" aria-hidden="true" />
+                Auto-messages can't be scheduled on a closed lead.
+              </p>
+            }
+            <!-- Hidden, not removed, on a closed lead: the pick comes back
+                 when the status returns to an open stage. -->
             <app-follow-up-auto-send-picker
-              class="block sm:col-span-2"
+              class="block"
+              [class.hidden]="closedLead()"
               [leadId]="lead().id"
               [contact]="contact()"
               [phone]="formPhone()"
@@ -314,18 +230,201 @@
               [dueAt]="form.controls.next_follow_up_at.value"
               [minAt]="followUpMin"
               [serverError]="autoSendError()"
+              [addressLocked]="sharedContactCount() !== null"
               [(choice)]="autoSendChoice"
+              (addAddress)="focusContactField($event)"
             />
           }
-        </div>
+        </section>
 
-        <!-- Follow-Up History table embedded below the form, per sir's
-             screenshot. Reuses `app-lead-follow-ups-panel` — the same
-             component the lead-detail Overview tab shows so the rep
-             sees identical rows in both places. Amber-header table lists
-             every open follow-up task on this lead with Mark-done +
-             Reschedule inline. -->
-        <div class="mt-5">
+        <!-- 3 · Contact: shared across the person's leads — shown read-only,
+             with Edit opening the fields. -->
+        <section class="space-y-3 border-t border-subtle pt-5" aria-labelledby="us-contact-heading">
+          <div class="flex items-center justify-between gap-3">
+            <h3
+              id="us-contact-heading"
+              class="flex items-center gap-2 text-[11px] font-semibold tracking-[.06em] text-faint uppercase"
+            >
+              <lucide-icon name="user" size="13" aria-hidden="true" />
+              Contact
+            </h3>
+            <button
+              type="button"
+              class="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-accent hover:bg-accent-soft"
+              aria-controls="us-contact-fields"
+              [attr.aria-expanded]="contactOpen()"
+              (click)="toggleContact()"
+            >
+              <lucide-icon
+                [name]="contactOpen() ? 'chevron-up' : 'pencil'"
+                size="13"
+                aria-hidden="true"
+              />
+              {{ contactOpen() ? 'Hide' : 'Edit' }}
+            </button>
+          </div>
+
+          @if (!contactOpen()) {
+            <dl
+              class="grid grid-cols-1 gap-x-6 gap-y-3 rounded-lg border border-subtle bg-surface-2/40 p-4 sm:grid-cols-2"
+            >
+              <div class="min-w-0">
+                <dt class="text-[11px] font-medium text-faint">Name</dt>
+                <dd class="mt-0.5 truncate text-sm text-default">
+                  {{ contactDetails().name || '—' }}
+                </dd>
+              </div>
+              <div class="min-w-0">
+                <dt class="text-[11px] font-medium text-faint">WhatsApp number</dt>
+                <dd class="mt-0.5 truncate text-sm">
+                  @if (contactDetails().phone; as phone) {
+                    <span class="text-default">{{ phone }}</span>
+                  } @else {
+                    <span class="text-faint">Not added</span>
+                  }
+                </dd>
+              </div>
+              <div class="min-w-0">
+                <dt class="text-[11px] font-medium text-faint">Email</dt>
+                <dd class="mt-0.5 truncate text-sm">
+                  @if (contactDetails().email; as email) {
+                    <span class="text-default">{{ email }}</span>
+                  } @else {
+                    <span class="text-faint">Not added</span>
+                  }
+                </dd>
+              </div>
+              <div class="min-w-0">
+                <dt class="text-[11px] font-medium text-faint">Source</dt>
+                <dd class="mt-0.5 truncate text-sm text-default">{{ sourceLabel() }}</dd>
+              </div>
+              <div class="min-w-0 sm:col-span-2">
+                <dt class="text-[11px] font-medium text-faint">Tags</dt>
+                <dd class="mt-1 flex flex-wrap gap-1.5">
+                  @for (tag of contactDetails().tags; track tag) {
+                    <span
+                      class="rounded-full border border-subtle bg-surface px-2 py-0.5 text-xs text-default"
+                      >{{ tag }}</span
+                    >
+                  } @empty {
+                    <span class="text-sm text-faint">No tags</span>
+                  }
+                </dd>
+              </div>
+            </dl>
+          } @else {
+            <div id="us-contact-fields" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              @if (sharedContactCount(); as count) {
+                <p class="text-xs text-amber-500 sm:col-span-2">
+                  This customer is on {{ count }} leads. Edit contact details from the
+                  <a href="/user/contacts" class="underline hover:text-amber-400">contacts page</a>.
+                  Other fields on this form will still save.
+                </p>
+              }
+
+              <label class="field">
+                <span class="field-label">Name</span>
+                <input
+                  type="text"
+                  autocomplete="off"
+                  class="input"
+                  formControlName="contact_full_name"
+                />
+                @if (
+                  form.controls.contact_full_name.touched && form.controls.contact_full_name.invalid
+                ) {
+                  <p class="field-error">
+                    @if (form.controls.contact_full_name.errors?.['nameInvalid']; as msg) {
+                      {{ msg }}
+                    } @else if (form.controls.contact_full_name.errors?.['maxlength']) {
+                      Must be 255 characters or fewer.
+                    } @else {
+                      Enter a valid name.
+                    }
+                  </p>
+                }
+              </label>
+
+              <label class="field">
+                <span class="field-label">WhatsApp number</span>
+                <input
+                  type="tel"
+                  inputmode="tel"
+                  pattern="\+[1-9][0-9]{7,14}"
+                  maxlength="16"
+                  autocomplete="off"
+                  placeholder="+919876543210"
+                  class="input"
+                  formControlName="contact_phone"
+                />
+                @if (form.controls.contact_phone.touched && form.controls.contact_phone.invalid) {
+                  <p class="field-error">
+                    @if (form.controls.contact_phone.errors?.['phoneInvalid']; as msg) {
+                      {{ msg }}
+                    } @else if (form.controls.contact_phone.errors?.['maxlength']) {
+                      Must be 32 characters or fewer.
+                    } @else {
+                      Enter a valid phone.
+                    }
+                  </p>
+                } @else {
+                  <p class="field-hint">
+                    Include the country code, e.g. <span class="font-mono">+91</span>.
+                  </p>
+                }
+              </label>
+
+              <label class="field sm:col-span-2">
+                <span class="field-label">Email</span>
+                <input
+                  type="email"
+                  autocomplete="off"
+                  class="input"
+                  formControlName="contact_email"
+                />
+                @if (form.controls.contact_email.touched && form.controls.contact_email.invalid) {
+                  <p class="field-error">Enter a valid email address.</p>
+                }
+              </label>
+
+              <div class="field sm:col-span-2">
+                <span class="field-label">Tags</span>
+                <crm-tag-input
+                  formControlName="contact_tags"
+                  [suggestions]="tagVocabulary.suggestions()"
+                  ariaLabel="Contact tags"
+                  placeholder="Add a tag…"
+                  (lookup)="tagVocabulary.search($event)"
+                />
+                @if (tagsError(); as msg) {
+                  <p class="field-error">{{ msg }}</p>
+                } @else if (!canEditTags()) {
+                  <p class="field-hint">
+                    @if (contact()?.anonymised_at) {
+                      This contact was anonymised, so its tags can't be changed.
+                    } @else {
+                      You need permission to edit contacts to change tags.
+                    }
+                  </p>
+                } @else {
+                  <p class="field-hint">
+                    Shared across this person's leads — used to target campaigns.
+                  </p>
+                }
+              </div>
+
+              <p class="flex items-center gap-1.5 text-xs text-muted sm:col-span-2">
+                <lucide-icon name="lock" size="12" class="shrink-0 text-faint" aria-hidden="true" />
+                Source: <span class="text-default">{{ sourceLabel() }}</span> — change it from
+                <strong>Edit lead</strong>.
+              </p>
+            </div>
+          }
+        </section>
+
+        <!-- Follow-up history, shared with the lead-detail Overview tab:
+             every open follow-up on this lead with Mark-done + Reschedule. -->
+        <div class="border-t border-subtle pt-6">
           <app-lead-follow-ups-panel [leadId]="lead().id" />
         </div>
       </div>
@@ -355,7 +454,7 @@
             ></lucide-icon>
             Saving…
           } @else {
-            Update Profile
+            Save update
           }
         </button>
       </footer>

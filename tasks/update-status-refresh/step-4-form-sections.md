@@ -8,7 +8,8 @@ The modal reads top to bottom in the order a rep works: status, next follow-up, 
 
 1. Sections **Status** (Status*, Lost reason + detail, Remarks) → **Next follow-up** (date/time,
    type, **Assigned to** = the existing owner control, auto-send panel) → **Contact** (name,
-   phone, email, tags; collapsed to a summary line with source; shared-contact note inside).
+   phone, email, tags; a read-only details card — name, number, email, source, tags as chips —
+   with Edit / Hide switching to the fields; shared-contact note inside).
 2. Contact auto-expands and focuses the first invalid field on submit.
 3. Header "Update status" + lead name; button "Save update"; AIXO `.field/.input/.textarea`
    classes; helper text trimmed to the mistake-preventing ones.

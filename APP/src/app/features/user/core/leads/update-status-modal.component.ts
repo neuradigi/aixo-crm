@@ -1,10 +1,12 @@
 /**
  * Update-Status modal. Opens from the "Update Status" button on the
- * lead-detail header (alongside Edit / Delete). Presents contact-basics
- * (name / phone / email) + Source + Category (pipeline stage) + Status
- * + Remarks + Next Follow-Up datetime + follow-up type in one compact
- * form; on submit calls `LeadsApiService.logUpdate()` which lands the
- * whole modal state atomically on the backend (see
+ * lead-detail header (alongside Edit / Delete). Three sections in the
+ * order a rep works (`tasks/update-status-refresh` Step 4): Status
+ * (pipeline stage, lost reason, remarks) → Next follow-up (when, type,
+ * assigned to, optional auto-message) → Contact (name / phone / email /
+ * tags, shown read-only until Edit). On submit calls
+ * `LeadsApiService.logUpdate()` which lands the whole modal state
+ * atomically on the backend (see
  * `tasks/leads-update-status-flow/step-1-backend-log-update-endpoint.md`).
  *
  * Emits:
@@ -22,6 +24,9 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -46,7 +51,7 @@ import { Contact } from '../contacts/contacts-api.service';
 import { PipelineStage } from '../pipelines/pipelines-api.service';
 import { FurnitureAuthService } from '../auth/auth.service';
 import { injectContactTagSuggestions } from '../contacts/contact-tag-suggestions';
-import { MobileDateTimeComponent } from '../shared/forms/mobile-datetime.component';
+import { DateTimePreset, MobileDateTimeComponent } from '../shared/forms/mobile-datetime.component';
 import { TagInputComponent } from '../shared/forms/tag-input.component';
 import { MobileSelectComponent, MobileSelectOption } from '../shared/forms/mobile-select.component';
 import { UserMini, UsersDirectoryService } from '../shared/services/users-directory.service';
@@ -105,14 +110,31 @@ const SOURCE_OPTIONS: ReadonlyArray<MobileSelectOption> = [
   { value: 'bulk_import', label: 'Bulk import' },
 ];
 
-const FOLLOWUP_TYPE_OPTIONS: ReadonlyArray<MobileSelectOption> = [
-  { value: 'call', label: 'Call' },
-  { value: 'whatsapp', label: 'WhatsApp' },
-  { value: 'email', label: 'Email' },
-  { value: 'meeting', label: 'Meeting' },
-  { value: 'document', label: 'Document' },
-  { value: 'other', label: 'Other' },
+const FOLLOWUP_TYPES: ReadonlyArray<{ value: FollowUpType; label: string; icon: string }> = [
+  { value: 'call', label: 'Call', icon: 'phone' },
+  { value: 'whatsapp', label: 'WhatsApp', icon: 'message-circle' },
+  { value: 'email', label: 'Email', icon: 'mail' },
+  { value: 'meeting', label: 'Meeting', icon: 'users' },
+  { value: 'document', label: 'Document', icon: 'file-text' },
+  { value: 'other', label: 'Other', icon: 'circle-dot' },
 ];
+
+/** Quick picks under the follow-up time — the usual "call me later". */
+const FOLLOW_UP_PRESETS: ReadonlyArray<DateTimePreset> = [
+  { label: 'In 2 h', at: (now) => new Date(now.getTime() + 2 * 3_600_000) },
+  {
+    label: 'Tomorrow 10:00',
+    at: (now) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 10, 0),
+  },
+  { label: 'In 3 days', at: (now) => addDays(now, 3) },
+  { label: 'Next week', at: (now) => addDays(now, 7) },
+];
+
+function addDays(from: Date, days: number): Date {
+  const d = new Date(from);
+  d.setDate(d.getDate() + days);
+  return d;
+}
 
 /** Matching backend validator bounds so users see the same error the
  *  server would return — no round-trip needed for the obvious cases. */
@@ -150,6 +172,8 @@ export class UpdateStatusModalComponent {
   private readonly api = inject(LeadsApiService);
   private readonly usersDir = inject(UsersDirectoryService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
   private readonly auth = inject(FurnitureAuthService);
   protected readonly tagVocabulary = injectContactTagSuggestions();
 
@@ -213,7 +237,8 @@ export class UpdateStatusModalComponent {
   protected readonly errorBanner = signal<string | null>(null);
 
   protected readonly sourceOptions = SOURCE_OPTIONS;
-  protected readonly followupTypeOptions = FOLLOWUP_TYPE_OPTIONS;
+  protected readonly followUpTypes = FOLLOWUP_TYPES;
+  protected readonly followUpPresets = FOLLOW_UP_PRESETS;
   protected readonly lostReasonOptions = LOST_REASON_OPTIONS;
 
   /** Human label for the current `source` form value — used to render the
@@ -317,9 +342,10 @@ export class UpdateStatusModalComponent {
     void this.formValue();
     return this.form.controls.contact_email.value;
   });
+  protected readonly followUpType = computed(() => this.formValue()?.next_follow_up_type);
   /** The follow-up channel when it can carry an auto-message. */
   protected readonly autoSendChannel = computed<AutoSendChannel | null>(() => {
-    const type = this.formValue()?.next_follow_up_type;
+    const type = this.followUpType();
     return type === 'whatsapp' || type === 'email' ? type : null;
   });
   protected readonly showAutoSend = computed(
@@ -328,16 +354,43 @@ export class UpdateStatusModalComponent {
       this.autoSendChannel() !== null &&
       !!this.formValue()?.next_follow_up_at,
   );
+  /** Won / Lost picked: the lead closes on save, so the auto-send panel
+   *  is hidden (its pick kept for a return to an open stage) and left
+   *  out of the payload — the server refuses one on a closing lead. */
+  protected readonly closedLead = computed(() => this.stageIsWon() || this.stageIsLost());
+  private readonly autoSendActive = computed(() => this.showAutoSend() && !this.closedLead());
 
   protected readonly submitDisabled = computed(
     () =>
       this.submitting() ||
       !this.isFormValid() ||
       // Picking a template is a change even when no form field moved.
-      !(this.isFormDirty() || !!this.autoSendChoice()) ||
+      !(this.isFormDirty() || (this.autoSendActive() && !!this.autoSendChoice())) ||
       this.stageDriftedTo() !== null ||
-      (this.showAutoSend() && !!this.autoSendChoice()?.needsInput),
+      (this.autoSendActive() && !!this.autoSendChoice()?.needsInput),
   );
+
+  /** The Contact section (name / phone / email / tags — shared across
+   *  the person's leads) starts read-only (`contactDetails`); Edit opens the fields. */
+  protected readonly contactOpen = signal(false);
+  private readonly contactInvalid = computed(() => {
+    void this.formStatus();
+    void this.formValue();
+    const c = this.form.controls;
+    return [c.contact_full_name, c.contact_phone, c.contact_email].some((ctrl) => ctrl.invalid);
+  });
+  /** The contact as the form holds it — shown read-only while the
+   *  Contact fields are hidden, so it follows edits. */
+  protected readonly contactDetails = computed(() => {
+    void this.formValue();
+    const raw = this.form.getRawValue();
+    return {
+      name: raw.contact_full_name.trim(),
+      phone: raw.contact_phone.trim(),
+      email: raw.contact_email.trim(),
+      tags: raw.contact_tags,
+    };
+  });
 
   /** Captured on open. Sent as ``if_current_stage`` so the backend
    *  rejects submissions where a colleague moved the lead in the
@@ -404,12 +457,26 @@ export class UpdateStatusModalComponent {
       this.tagsError.set(null);
       this.autoSendChoice.set(null);
       this.autoSendError.set(null);
+      this.contactOpen.set(false);
       this.autoRemarksSeed = '';
       // Clear per-submit error state whenever the modal re-opens with
       // a different lead.
       this.stageDriftedTo.set(null);
       this.sharedContactCount.set(null);
       this.errorBanner.set(null);
+    });
+
+    // An invalid contact field keeps Save disabled — typed that way, or
+    // loaded from an older record. Open the section and show why.
+    effect(() => {
+      if (!this.contactInvalid()) return;
+      untracked(() => {
+        this.contactOpen.set(true);
+        const c = this.form.controls;
+        for (const ctrl of [c.contact_full_name, c.contact_phone, c.contact_email]) {
+          ctrl.markAsTouched();
+        }
+      });
     });
 
     // Toggle lost-reason validators when the stage moves in/out of Lost.
@@ -478,6 +545,29 @@ export class UpdateStatusModalComponent {
     this.form.controls.remarks.setValue(joined);
     this.form.controls.remarks.markAsDirty();
     this.form.controls.remarks.markAsTouched();
+  }
+
+  protected toggleContact(): void {
+    this.contactOpen.update((open) => !open);
+  }
+
+  protected setFollowUpType(type: FollowUpType): void {
+    const control = this.form.controls.next_follow_up_type;
+    control.setValue(type);
+    control.markAsDirty();
+  }
+
+  /** "Add a phone number / email" from the auto-send panel: open the
+   *  Contact section and put the cursor in that field. */
+  protected focusContactField(field: 'phone' | 'email'): void {
+    this.contactOpen.set(true);
+    afterNextRender(
+      () =>
+        this.host.nativeElement
+          .querySelector<HTMLInputElement>(`input[formcontrolname="contact_${field}"]`)
+          ?.focus(),
+      { injector: this.injector },
+    );
   }
 
   cancel(): void {
@@ -556,7 +646,7 @@ export class UpdateStatusModalComponent {
         followup_type: raw.next_follow_up_type,
       };
       const autoSend = this.autoSendChoice();
-      if (this.showAutoSend() && autoSend) {
+      if (this.autoSendActive() && autoSend) {
         payload.next_follow_up.auto_send_template_id = autoSend.templateId;
         payload.next_follow_up.replace_existing_auto_send = autoSend.replace;
         payload.next_follow_up.auto_send_at = autoSend.sendAt;
@@ -605,6 +695,7 @@ export class UpdateStatusModalComponent {
           ) {
             const count = (err.error.detail.lead_count as number | undefined) ?? 2;
             this.sharedContactCount.set(count);
+            this.contactOpen.set(true);
             this.form.controls.contact_full_name.disable({ emitEvent: false });
             this.form.controls.contact_phone.disable({ emitEvent: false });
             this.form.controls.contact_email.disable({ emitEvent: false });

@@ -12,6 +12,16 @@
     <lucide-icon name="calendar" class="ml-1 h-3.5 w-3.5 shrink-0 text-faint" />
   </button>
 
+  @if (presets().length > 0) {
+    <div class="mt-2 flex flex-wrap gap-1.5">
+      @for (preset of presets(); track preset.label) {
+        <button type="button" class="chip" [disabled]="disabled()" (click)="applyPreset(preset)">
+          {{ preset.label }}
+        </button>
+      }
+    </div>
+  }
+
   @if (open()) {
     <div #backdrop class="fixed inset-0 z-40" (click)="close()" aria-hidden="true"></div>
     <div

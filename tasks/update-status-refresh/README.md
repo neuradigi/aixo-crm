@@ -81,8 +81,14 @@ numbered slots (`{{1}}`); templates authored in our editor use named CRM variabl
    2. **Next follow-up** — date/time (+ quick picks), type as icon chips, **Assigned to** (the
       lead owner, moved here because it decides who does the follow-up and who the
       auto-message is sent from; same control, same `leads.reassign` rule), auto-send panel.
-   3. **Contact** — name, phone, email, tags; collapsed to a summary line (name · phone · email ·
-      N tags · source). Auto-expands when a field in it is invalid on submit.
+   3. **Contact** — name, phone, email, tags; shown as a read-only details card (name, number,
+      email, source, tags as chips) with **Edit / Hide** switching to the fields. Auto-expands
+      when a field in it is invalid. *(Revised 2026-11-30 on owner review: a one-line summary
+      was too cramped.)*
+
+   In Next follow-up the fields stack one per row (When with its quick picks, Type chips,
+   Assigned to) so the four quick picks sit on one line. The follow-up history card is set apart
+   by a divider.
 
    History panel unchanged at the bottom. Header "Update status" + lead name. Button
    **"Save update"**. AIXO `.field/.input/.textarea` classes. Helper text only where it prevents

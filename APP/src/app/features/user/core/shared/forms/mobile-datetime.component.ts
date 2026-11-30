@@ -17,6 +17,12 @@ import {
 import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
 import { LucideAngularModule } from 'lucide-angular';
 
+/** A one-click value offered under the field: `at(now)` is the moment. */
+export interface DateTimePreset {
+  readonly label: string;
+  readonly at: (now: Date) => Date;
+}
+
 /**
  * In-viewport date + time picker. Same idea as `<crm-mobile-select>`:
  * a trigger button plus a panel constrained to its own parent width,
@@ -53,6 +59,9 @@ export class MobileDateTimeComponent implements ControlValueAccessor {
   /** `'datetime'` (default) — calendar + time inputs, emits
    *  `YYYY-MM-DDTHH:mm`. `'date'` — calendar only, emits `YYYY-MM-DD`. */
   readonly mode = input<'datetime' | 'date'>('datetime');
+  /** Optional quick picks rendered as chips under the field ("Tomorrow
+   *  10:00"…). A pick earlier than `min` is clamped to `min`. */
+  readonly presets = input<ReadonlyArray<DateTimePreset>>([]);
   readonly valueChange = output<string>();
 
   private readonly host = inject(ElementRef<HTMLElement>);
@@ -362,6 +371,14 @@ export class MobileDateTimeComponent implements ControlValueAccessor {
     }
     this.emit(n);
     this.viewMonth.set(new Date(n.getFullYear(), n.getMonth(), 1));
+  }
+
+  protected applyPreset(preset: DateTimePreset): void {
+    if (this.disabled()) return;
+    const at = preset.at(new Date());
+    const min = this.parseValue(this.min());
+    this.emit(min && at < min ? min : at);
+    this.onTouchedFn();
   }
 
   protected clear(): void {

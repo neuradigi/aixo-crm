@@ -7,6 +7,7 @@ import {
   inject,
   input,
   model,
+  output,
   signal,
   untracked,
 } from '@angular/core';
@@ -86,6 +87,21 @@ function describeTemplate(t: TemplateRead): string {
 
       @if (blockedReason(); as reason) {
         <p class="mt-2 text-xs text-muted">{{ reason }}</p>
+        @if (missingAddress(); as field) {
+          @if (addressLocked()) {
+            <a href="/user/contacts" class="mt-2 inline-block text-xs text-accent underline">
+              Edit the contact on the contacts page
+            </a>
+          } @else {
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm mt-2"
+              (click)="addAddress.emit(field)"
+            >
+              {{ field === 'phone' ? 'Add a phone number' : 'Add an email address' }}
+            </button>
+          }
+        }
       } @else if (allHidden()) {
         <p class="mt-2 text-xs text-muted">
           None of your {{ channelLabel() }} templates can be sent automatically — each has fields
@@ -224,6 +240,11 @@ export class FollowUpAutoSendPickerComponent {
    *  there is an address. `null` falls back to the saved contact. */
   readonly phone = input<string | null>(null);
   readonly email = input<string | null>(null);
+  /** The contact's fields can't be edited here (shared with other
+   *  leads) — offer the contacts page instead of `addAddress`. */
+  readonly addressLocked = input(false);
+  /** "Add a phone number / email" — the modal opens its Contact fields. */
+  readonly addAddress = output<'phone' | 'email'>();
   readonly channel = input<AutoSendChannel | null>(null);
   /** The follow-up time as the date picker emits it (local, no zone). */
   readonly dueAt = input<string>('');
@@ -322,6 +343,16 @@ export class FollowUpAutoSendPickerComponent {
     () => this.filled()?.body_text ?? this.selected()?.body_text ?? '',
   );
 
+  /** The address this channel needs that the contact (as in the form)
+   *  doesn't have. */
+  protected readonly missingAddress = computed<'phone' | 'email' | null>(() => {
+    const c = this.contact();
+    const ch = this.channel();
+    if (!c || !ch || c.anonymised_at) return null;
+    if (ch === 'whatsapp') return (this.phone() ?? c.phone)?.trim() ? null : 'phone';
+    return (this.email() ?? c.email)?.trim() ? null : 'email';
+  });
+
   /** Why nothing can be auto-sent to this contact on this channel. */
   protected readonly blockedReason = computed<string | null>(() => {
     const c = this.contact();
@@ -329,14 +360,14 @@ export class FollowUpAutoSendPickerComponent {
     if (!c || !ch) return null;
     if (c.anonymised_at) return 'This contact was anonymised and can no longer be messaged.';
     if (ch === 'whatsapp') {
-      if (!(this.phone() ?? c.phone)?.trim()) {
+      if (this.missingAddress() === 'phone') {
         return 'Add a phone number to the contact to send WhatsApp automatically.';
       }
       if (c.whatsapp_opt_in_status === 'opted_out') {
         return 'This contact has opted out of WhatsApp.';
       }
     } else {
-      if (!(this.email() ?? c.email)?.trim()) {
+      if (this.missingAddress() === 'email') {
         return 'Add an email address to the contact to send email automatically.';
       }
       if (c.email_opt_in_status === 'opted_out') return 'This contact has opted out of email.';

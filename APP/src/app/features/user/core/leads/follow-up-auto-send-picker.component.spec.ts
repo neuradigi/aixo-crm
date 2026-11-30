@@ -130,6 +130,23 @@ describe('FollowUpAutoSendPickerComponent', () => {
     expect(fixture.nativeElement.querySelector('crm-mobile-select')).toBeNull();
   });
 
+  it('offers "Add a phone number", or the contacts page when the contact is locked', () => {
+    setup({ phone: null, whatsapp_opt_in_status: 'implicit' });
+    const asked: string[] = [];
+    fixture.componentInstance.addAddress.subscribe((field) => asked.push(field));
+    const addButton = (): HTMLButtonElement | undefined =>
+      Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Add a phone number'),
+      );
+    addButton()?.click();
+    expect(asked).toEqual(['phone']);
+
+    fixture.componentRef.setInput('addressLocked', true);
+    fixture.detectChanges();
+    expect(text()).toContain('Edit the contact on the contacts page');
+    expect(addButton()).toBeUndefined();
+  });
+
   it("judges the address on the form's live phone, not the saved contact", () => {
     setup({ phone: null, whatsapp_opt_in_status: 'implicit' });
     expect(text()).toContain('Add a phone number');
