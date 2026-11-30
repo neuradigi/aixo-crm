@@ -283,53 +283,10 @@
       </div>
     </div>
 
-    <!-- Attribution metadata bar — shows author, last edit, and latest
-         reviewer so the reviewing operator knows at a glance who to talk
-         to. Only rendered once the template has been saved (draft
-         onwards); the `/new` route has no ids to attribute yet. -->
+    <!-- Attribution bar — version, author, last update, latest reviewer.
+         Only once the template has been saved; `/new` has no ids yet. -->
     @if (template(); as t) {
-      <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
-        <span class="inline-flex items-center gap-1">
-          <lucide-icon name="user" size="10" class="text-faint" />
-          Created by
-          <strong class="text-default">{{ staffName(t.created_by_user_id) }}</strong>
-          <span class="text-faint">·</span>
-          <span [title]="t.created_at">{{ t.created_at | date: 'mediumDate' }}</span>
-        </span>
-        @if (t.updated_by_user_id && t.updated_by_user_id !== t.created_by_user_id) {
-          <span class="inline-flex items-center gap-1">
-            <lucide-icon name="edit-3" size="10" class="text-faint" />
-            Last edited by
-            <strong class="text-default">{{ staffName(t.updated_by_user_id) }}</strong>
-            <span class="text-faint">·</span>
-            <span [title]="t.updated_at">{{ t.updated_at | date: 'mediumDate' }}</span>
-          </span>
-        }
-        @if (
-          t.last_reviewed_by_user_id &&
-          (t.last_reviewed_action === 'approve' ||
-            t.last_reviewed_action === 'publish' ||
-            t.last_reviewed_action === 'reject')
-        ) {
-          @let approvedAction = t.last_reviewed_action === 'reject' ? 'Rejected' : 'Approved';
-          <span class="inline-flex items-center gap-1">
-            <lucide-icon
-              [name]="t.last_reviewed_action === 'reject' ? 'x-circle' : 'check-circle-2'"
-              size="10"
-              [class.text-red-500]="t.last_reviewed_action === 'reject'"
-              [class.text-emerald-500]="t.last_reviewed_action !== 'reject'"
-            />
-            {{ approvedAction }} by
-            <strong class="text-default">{{ staffName(t.last_reviewed_by_user_id) }}</strong>
-            @if (t.last_reviewed_at) {
-              <span class="text-faint">·</span>
-              <span [title]="t.last_reviewed_at">
-                {{ t.last_reviewed_at | date: 'mediumDate' }}
-              </span>
-            }
-          </span>
-        }
-      </div>
+      <app-template-attribution [template]="t" [staffById]="staffById()" />
     }
 
     @if (lockKind() === 'meta_approved') {

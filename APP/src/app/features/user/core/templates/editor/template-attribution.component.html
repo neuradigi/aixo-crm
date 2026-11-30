@@ -1,0 +1,39 @@
+@let t = template();
+<div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+  <span class="inline-flex items-center gap-1" title="Current version">
+    <lucide-icon name="history" size="10" class="text-faint" />
+    Version <strong class="font-mono text-default">v{{ t.current_version }}</strong>
+  </span>
+  <span class="inline-flex items-center gap-1">
+    <lucide-icon name="user" size="10" class="text-faint" />
+    Created by
+    <strong class="text-default">{{ name(t.created_by_user_id) }}</strong>
+    <span class="text-faint">·</span>
+    <span [title]="t.created_at">{{ t.created_at | date: 'mediumDate' }}</span>
+  </span>
+  <span class="inline-flex items-center gap-1">
+    <lucide-icon name="edit-3" size="10" class="text-faint" />
+    Updated
+    @if (editedBySomeoneElse()) {
+      by <strong class="text-default">{{ name(t.updated_by_user_id) }}</strong>
+    }
+    <span class="text-faint">·</span>
+    <span [title]="t.updated_at">{{ t.updated_at | date: 'mediumDate' }}</span>
+  </span>
+  @if (review(); as r) {
+    <span class="inline-flex items-center gap-1">
+      <lucide-icon
+        [name]="r.rejected ? 'x-circle' : 'check-circle-2'"
+        size="10"
+        [class.text-red-500]="r.rejected"
+        [class.text-emerald-500]="!r.rejected"
+      />
+      {{ r.label }} by
+      <strong class="text-default">{{ name(t.last_reviewed_by_user_id) }}</strong>
+      @if (t.last_reviewed_at) {
+        <span class="text-faint">·</span>
+        <span [title]="t.last_reviewed_at">{{ t.last_reviewed_at | date: 'mediumDate' }}</span>
+      }
+    </span>
+  }
+</div>

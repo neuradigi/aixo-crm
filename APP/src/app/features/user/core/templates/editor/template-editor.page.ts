@@ -52,6 +52,7 @@ import { VersionsDrawerComponent } from '../versions/versions-drawer.component';
 import { EmailFormComponent, EmailFormGroup } from './email-form.component';
 import { FbFormComponent, FbFormGroup } from './fb-form.component';
 import { PreviewPaneComponent } from './preview-pane.component';
+import { TemplateAttributionComponent } from './template-attribution.component';
 import { PushFormComponent, PushFormGroup } from './push-form.component';
 import { SmsFormComponent, SmsFormGroup } from './sms-form.component';
 import { VariablePickerComponent } from './variable-picker.component';
@@ -163,6 +164,7 @@ function waNameValidator(control: AbstractControl): { waName: true } | null {
     RouterLink,
     LucideAngularModule,
     ChannelChipComponent,
+    TemplateAttributionComponent,
     TemplateStatusBadgeComponent,
     VariablePickerComponent,
     PreviewPaneComponent,
