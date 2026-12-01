@@ -28,13 +28,17 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { LucideAngularModule } from 'lucide-angular';
 
 import { extractApiError } from '@core/services/api-error.util';
+import {
+  MobileSelectComponent,
+  MobileSelectOption,
+} from '../../shared/forms/mobile-select.component';
 import { AiProviderKey, AiProvidersApiService } from './ai-providers-api.service';
 
 @Component({
   selector: 'app-ai-providers-reassign-modal',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ReactiveFormsModule, LucideAngularModule],
+  imports: [ReactiveFormsModule, LucideAngularModule, MobileSelectComponent],
   templateUrl: './ai-providers-reassign-modal.component.html',
 })
 export class AiProvidersReassignModalComponent {
@@ -48,6 +52,10 @@ export class AiProvidersReassignModalComponent {
   readonly referenceCount = input.required<number>();
   /** Every other key the caller could reassign to. */
   readonly candidates = input.required<AiProviderKey[]>();
+
+  protected readonly candidateOptions = computed<MobileSelectOption[]>(() =>
+    this.candidates().map((c) => ({ value: c.id, label: c.label, description: `sk-…${c.last4}` })),
+  );
 
   readonly reassigned = output<void>();
   readonly closed = output<void>();

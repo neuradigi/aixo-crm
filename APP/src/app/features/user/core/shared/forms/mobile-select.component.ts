@@ -50,6 +50,9 @@ export interface MobileSelectOption {
    *  context that helps choose, e.g. a template's category and opening
    *  words. Rendered as plain text. Search still matches the label. */
   readonly description?: string;
+  /** Optional — renders the option greyed out and unpickable, like a
+   *  native `<option disabled>` (e.g. "Coming soon" entries). */
+  readonly disabled?: boolean;
 }
 
 @Component({
@@ -117,11 +120,13 @@ export interface MobileSelectOption {
                 type="button"
                 role="option"
                 [attr.aria-selected]="opt.value === currentValue()"
-                class="flex w-full items-center rounded px-2 py-1.5 text-left text-xs transition"
+                class="flex w-full items-center rounded px-2 py-1.5 text-left text-xs transition disabled:cursor-not-allowed disabled:opacity-50"
                 [class.bg-accent-soft]="opt.value === currentValue()"
                 [class.text-accent]="opt.value === currentValue()"
                 [class.text-default]="opt.value !== currentValue()"
-                [class.hover:bg-surface-2]="opt.value !== currentValue()"
+                [class.hover:bg-surface-2]="opt.value !== currentValue() && !opt.disabled"
+                [disabled]="opt.disabled ?? false"
+                [attr.aria-disabled]="opt.disabled ? true : null"
                 (click)="pick(opt.value)"
               >
                 @if (opt.description) {

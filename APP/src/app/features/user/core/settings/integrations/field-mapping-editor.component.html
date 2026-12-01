@@ -61,20 +61,15 @@
         }
 
         <div class="mb-4">
-          <label class="mb-1 block text-xs font-medium text-default" for="pipeline-stage-select">
+          <span class="mb-1 block text-xs font-medium text-default">
             Pipeline stage for new leads
-          </label>
-          <select
-            id="pipeline-stage-select"
-            class="w-full rounded-lg border border-subtle bg-surface px-2 py-1.5 text-sm"
+          </span>
+          <crm-mobile-select
+            [options]="stageOptions()"
             [value]="pipelineStage()"
-            (change)="setPipelineStage($any($event.target).value)"
-          >
-            <option value="">(Org default — first stage)</option>
-            @for (stage of pipelineStages(); track stage.key) {
-              <option [value]="stage.key">{{ stage.name }}</option>
-            }
-          </select>
+            (valueChange)="setPipelineStage($event)"
+            ariaLabel="Pipeline stage for new leads"
+          />
           <p class="mt-1 text-xs text-muted">
             Leads ingested through this form land in this stage. Leave on default to use the org's
             first leads-pipeline stage.
@@ -101,29 +96,14 @@
                       {{ field }}
                     </td>
                     <td class="px-2 py-2 align-middle">
-                      <select
-                        class="w-full rounded-lg border border-subtle bg-surface px-2 py-1 text-sm"
+                      <crm-mobile-select
+                        [options]="targetOptions()"
                         [value]="mapping()[field] || IGNORE"
-                        (change)="setTarget(field, $any($event.target).value)"
-                      >
-                        <option [value]="IGNORE">(Ignore)</option>
-                        @if (groupedTargets().standard.length > 0) {
-                          <optgroup label="Standard">
-                            @for (t of groupedTargets().standard; track t.key) {
-                              <option [value]="t.key">
-                                {{ t.label }}{{ t.required ? ' *' : '' }}
-                              </option>
-                            }
-                          </optgroup>
-                        }
-                        @if (groupedTargets().custom.length > 0) {
-                          <optgroup label="Custom fields">
-                            @for (t of groupedTargets().custom; track t.key) {
-                              <option [value]="t.key">{{ t.label }}</option>
-                            }
-                          </optgroup>
-                        }
-                      </select>
+                        (valueChange)="setTarget(field, $event)"
+                        [searchable]="true"
+                        searchPlaceholder="Search CRM fields…"
+                        [ariaLabel]="'CRM target for ' + field"
+                      />
                     </td>
                   </tr>
                 }

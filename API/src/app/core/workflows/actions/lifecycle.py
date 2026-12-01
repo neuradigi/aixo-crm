@@ -7,10 +7,6 @@ Eight handlers register against the action registry:
     won + lost are the terminal positive/negative states).
   * ``lifecycle.mark_unsubscribed``  — flips
     ``contact.email_opt_out=True`` via the contacts service.
-  * ``lifecycle.block_contact``      — placeholder (no tbl_block_list
-    in the current schema).
-  * ``lifecycle.archive_contact``    — placeholder (Contact has no
-    archived_at column yet).
   * ``lifecycle.enroll_in_workflow`` — looks up the target workflow
     + calls :func:`core.workflows.engine.start_run` with the
     current run's contact + a shallow-copied trigger payload.
@@ -37,7 +33,6 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from src.app.core.workflows.actions import register_action
-from src.app.core.workflows.exceptions import ActionNotImplemented
 
 logger = logging.getLogger(__name__)
 
@@ -190,21 +185,9 @@ async def _mark_unsubscribed(session, *, run, step_run, node, context):
     )
 
 
-# --- Placeholders -------------------------------------------------------
-
-
-async def _block_contact(session, *, run, step_run, node, context):
-    raise ActionNotImplemented(
-        "lifecycle.block_contact",
-        "tbl_block_list / DND module has not shipped yet",
-    )
-
-
-async def _archive_contact(session, *, run, step_run, node, context):
-    raise ActionNotImplemented(
-        "lifecycle.archive_contact",
-        "tbl_contacts.archived_at column has not been added yet",
-    )
+_SEQUENCE_STEP_REASON = (
+    "Email sequences are workflows now — use “Enroll in workflow” / “Remove from workflow” instead."
+)
 
 
 # --- lifecycle.enroll_in_workflow / remove_from_workflow ----------------
@@ -423,12 +406,22 @@ async def _remove_from_sequence(session, *, run, step_run, node, context):
 def register() -> None:
     register_action("lifecycle.mark_converted", lambda: _mark_converted)
     register_action("lifecycle.mark_unsubscribed", lambda: _mark_unsubscribed)
-    register_action("lifecycle.block_contact", lambda: _block_contact)
-    register_action("lifecycle.archive_contact", lambda: _archive_contact)
     register_action("lifecycle.enroll_in_workflow", lambda: _enroll_in_workflow)
-    register_action("lifecycle.enroll_in_sequence", lambda: _enroll_in_sequence)
+    # Sequences are workflows now; saved steps keep running, new live
+    # workflows can't add them.
+    register_action(
+        "lifecycle.enroll_in_sequence",
+        lambda: _enroll_in_sequence,
+        available=False,
+        unavailable_reason=_SEQUENCE_STEP_REASON,
+    )
     register_action("lifecycle.remove_from_workflow", lambda: _remove_from_workflow)
-    register_action("lifecycle.remove_from_sequence", lambda: _remove_from_sequence)
+    register_action(
+        "lifecycle.remove_from_sequence",
+        lambda: _remove_from_sequence,
+        available=False,
+        unavailable_reason=_SEQUENCE_STEP_REASON,
+    )
 
 
 register()

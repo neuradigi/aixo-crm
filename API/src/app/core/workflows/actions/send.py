@@ -652,19 +652,34 @@ def register() -> None:
         "send.sms",
         lambda: _make_adapter_send("sms", ConversationChannel.sms),
     )
+    # Saved steps keep running; new live workflows can't add these until
+    # a contact can be addressed on the channel / Slack is connected at
+    # org level (``tasks/workflow-builder-contract`` D8).
+    no_resolver = "There's no way yet to reach a contact on this channel from a workflow."
     register_action(
         "send.facebook",
         lambda: _make_adapter_send("facebook", ConversationChannel.facebook),
+        available=False,
+        unavailable_reason=no_resolver,
     )
     register_action(
         "send.instagram",
         lambda: _make_adapter_send("instagram", ConversationChannel.instagram),
+        available=False,
+        unavailable_reason=no_resolver,
     )
     register_action(
         "send.push",
         lambda: _make_adapter_send("push", ConversationChannel.push),
+        available=False,
+        unavailable_reason=no_resolver,
     )
-    register_action("send.slack", lambda: _send_slack)
+    register_action(
+        "send.slack",
+        lambda: _send_slack,
+        available=False,
+        unavailable_reason="Slack messages need a company-level Slack connection first.",
+    )
 
 
 # Side-effect registration on import. The workflows package init

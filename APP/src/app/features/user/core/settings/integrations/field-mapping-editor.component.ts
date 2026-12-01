@@ -39,6 +39,10 @@ import { forkJoin } from 'rxjs';
 import { LucideAngularModule } from 'lucide-angular';
 
 import { extractApiError } from '@core/services/api-error.util';
+import {
+  MobileSelectComponent,
+  MobileSelectOption,
+} from '../../shared/forms/mobile-select.component';
 import { PipelineStage, PipelinesApiService } from '../../pipelines/pipelines-api.service';
 import {
   IntegrationSubscription,
@@ -64,7 +68,7 @@ const DEFAULT_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   selector: 'app-field-mapping-editor',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [LucideAngularModule],
+  imports: [LucideAngularModule, MobileSelectComponent],
   templateUrl: './field-mapping-editor.component.html',
 })
 export class FieldMappingEditorComponent {
@@ -205,13 +209,29 @@ export class FieldMappingEditorComponent {
 
   // --- view helpers ------------------------------------------------
 
-  protected groupedTargets = computed(() => {
-    const standard: MappingTarget[] = [];
-    const custom: MappingTarget[] = [];
+  /** "Pipeline stage for new leads" options — `''` is the org default. */
+  protected readonly stageOptions = computed<MobileSelectOption[]>(() => [
+    { value: '', label: '(Org default — first stage)' },
+    ...this.pipelineStages().map((s) => ({ value: s.key, label: s.name })),
+  ]);
+
+  /** CRM target options: Ignore first, then Standard targets, then
+   *  Custom fields — each block under its own group heading. */
+  protected readonly targetOptions = computed<MobileSelectOption[]>(() => {
+    const standard: MobileSelectOption[] = [];
+    const custom: MobileSelectOption[] = [];
     for (const t of this.targets()) {
-      (t.custom ? custom : standard).push(t);
+      if (t.custom) {
+        custom.push({ value: t.key, label: t.label, group: 'Custom fields' });
+      } else {
+        standard.push({
+          value: t.key,
+          label: `${t.label}${t.required ? ' *' : ''}`,
+          group: 'Standard',
+        });
+      }
     }
-    return { standard, custom };
+    return [{ value: this.IGNORE, label: '(Ignore)' }, ...standard, ...custom];
   });
 
   // --- internals ---------------------------------------------------

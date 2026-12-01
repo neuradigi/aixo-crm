@@ -33,7 +33,6 @@ from src.app.core.workflows.actions import records as records_module
 from src.app.core.workflows.actions import (
     resolve as resolve_action,
 )
-from src.app.core.workflows.exceptions import ActionNotImplemented
 from src.app.shared.context import RequestContext, reset_context, set_context
 from tests.test_leads_crud import _seed_leads_pipeline
 
@@ -512,38 +511,6 @@ async def test_create_note_happy(test_db, org_id):
 
     assert result.skip_reason is None
     assert "Asha Mehta" in result.output["note_body"]
-
-
-# ---------------------------------------------------------------------------
-# Placeholders raising ActionNotImplemented
-# ---------------------------------------------------------------------------
-
-
-async def test_create_quote_raises_action_not_implemented(test_db, org_id):
-    run = _run_for(org_id)
-    handler = resolve_action("record.create_quote")
-    with pytest.raises(ActionNotImplemented) as exc:
-        await handler(
-            test_db,
-            run=run,
-            step_run=_FakeStepRun(),
-            node={"id": "q", "type": "record.create_quote", "config": {}},
-            context={"contact": None, "trigger_payload": {}, "run_state": {}},
-        )
-    assert exc.value.action_type == "record.create_quote"
-
-
-async def test_create_order_raises_action_not_implemented(test_db, org_id):
-    run = _run_for(org_id)
-    handler = resolve_action("record.create_order")
-    with pytest.raises(ActionNotImplemented):
-        await handler(
-            test_db,
-            run=run,
-            step_run=_FakeStepRun(),
-            node={"id": "o", "type": "record.create_order", "config": {}},
-            context={"contact": None, "trigger_payload": {}, "run_state": {}},
-        )
 
 
 # ---------------------------------------------------------------------------

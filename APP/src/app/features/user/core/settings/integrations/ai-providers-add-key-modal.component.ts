@@ -4,8 +4,9 @@
  *
  * Adds a new BYOK OpenAI API key. v1 supports OpenAI only; the
  * other three provider options render disabled with a "Coming soon"
- * chip so the user understands the shape of the future feature
- * without being able to submit an unsupported provider.
+ * line in the provider dropdown so the user understands the shape of
+ * the future feature without being able to submit an unsupported
+ * provider.
  *
  * Save-then-test flow: POST creates the row; on success we
  * immediately POST the ``/test`` endpoint (Step 2's real probe)
@@ -36,19 +37,17 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { LucideAngularModule } from 'lucide-angular';
 
 import { extractApiError } from '@core/services/api-error.util';
+import {
+  MobileSelectComponent,
+  MobileSelectOption,
+} from '../../shared/forms/mobile-select.component';
 import { AiProvider, AiProviderKey, AiProvidersApiService } from './ai-providers-api.service';
-
-interface ProviderOption {
-  value: AiProvider;
-  label: string;
-  disabled: boolean;
-}
 
 @Component({
   selector: 'app-ai-providers-add-key-modal',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ReactiveFormsModule, TextFieldModule, LucideAngularModule],
+  imports: [ReactiveFormsModule, TextFieldModule, LucideAngularModule, MobileSelectComponent],
   templateUrl: './ai-providers-add-key-modal.component.html',
 })
 export class AiProvidersAddKeyModalComponent {
@@ -62,11 +61,11 @@ export class AiProvidersAddKeyModalComponent {
   /** Emitted when the user dismisses without saving. */
   readonly closed = output<void>();
 
-  protected readonly providers: ProviderOption[] = [
-    { value: 'openai', label: 'OpenAI', disabled: false },
-    { value: 'anthropic', label: 'Anthropic (Coming soon)', disabled: true },
-    { value: 'google', label: 'Google (Coming soon)', disabled: true },
-    { value: 'openrouter', label: 'OpenRouter (Coming soon)', disabled: true },
+  protected readonly providers: ReadonlyArray<MobileSelectOption & { value: AiProvider }> = [
+    { value: 'openai', label: 'OpenAI' },
+    { value: 'anthropic', label: 'Anthropic', description: 'Coming soon', disabled: true },
+    { value: 'google', label: 'Google', description: 'Coming soon', disabled: true },
+    { value: 'openrouter', label: 'OpenRouter', description: 'Coming soon', disabled: true },
   ];
 
   protected readonly form = this.fb.nonNullable.group({

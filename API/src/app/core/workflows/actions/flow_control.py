@@ -527,7 +527,12 @@ def register() -> None:
     register_action("flow_control.wait_for_event", lambda: _wait_for_event_handler)
     register_action("flow_control.call_webhook", lambda: _call_webhook_handler)
     register_action("flow_control.notify_user", lambda: _notify_user_handler)
-    register_action("flow_control.log_internal_note", lambda: _log_internal_note_handler)
+    register_action(
+        "flow_control.log_internal_note",
+        lambda: _log_internal_note_handler,
+        available=False,
+        unavailable_reason="Use “Create note” instead.",
+    )
 
 
 # Side-effect registration on import so the engine resolves

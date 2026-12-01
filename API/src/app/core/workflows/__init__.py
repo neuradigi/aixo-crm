@@ -50,12 +50,10 @@ register_subscribers()
 # tasks/workflows Step 7 — side-effect: register the seven Send
 # action handlers (email / WhatsApp / SMS / Facebook / Instagram /
 # push / Slack). Same import-only pattern as flow_control.
-# tasks/workflows Step 8 — side-effect: register the nine Record
+# tasks/workflows Step 8 — side-effect: register the seven Record
 # action handlers (update_contact_field / update_lead_field /
 # update_lead_stage / create_task / create_note / create_appointment /
-# create_quote / create_invoice / create_order). The quote + order
-# handlers are placeholders that raise ActionNotImplemented until
-# core/quotes + core/orders ship.
+# create_invoice).
 # tasks/workflows Step 9 — side-effect: register the five Routing
 # action handlers (round_robin / least_loaded / territory / skill /
 # specific_user). Round-robin pointer state lives on
@@ -63,12 +61,11 @@ register_subscribers()
 # 0138_org_settings_routing_state).
 # tasks/workflows Step 10 — side-effect: register the five tagging
 # handlers (add_tag / remove_tag / add_to_list / remove_from_list /
-# set_lead_score) and the eight lifecycle handlers (mark_converted /
-# mark_unsubscribed / block_contact / archive_contact /
-# enroll_in_workflow / enroll_in_sequence / remove_from_workflow /
-# remove_from_sequence). add_to_list / remove_from_list /
-# block_contact / archive_contact are placeholders that raise
-# ActionNotImplemented until the underlying CRM modules ship.
+# set_lead_score) and the six lifecycle handlers (mark_converted /
+# mark_unsubscribed / enroll_in_workflow / enroll_in_sequence /
+# remove_from_workflow / remove_from_sequence). add_to_list /
+# remove_from_list raise ActionNotImplemented and are registered
+# unavailable until contact-group membership is wired.
 from src.app.core.workflows.actions import (  # noqa: E402
     flow_control,  # noqa: F401
     lifecycle,  # noqa: F401

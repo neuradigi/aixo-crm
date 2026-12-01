@@ -290,9 +290,28 @@ async def _remove_from_list(session, *, run, step_run, node, context):
 def register() -> None:
     register_action("tagging.add_tag", lambda: _add_tag)
     register_action("tagging.remove_tag", lambda: _remove_tag)
-    register_action("tagging.add_to_list", lambda: _add_to_list)
-    register_action("tagging.remove_from_list", lambda: _remove_from_list)
-    register_action("tagging.set_lead_score", lambda: _set_lead_score)
+    group_reason = "Adding to and removing from contact groups isn't available yet."
+    register_action(
+        "tagging.add_to_list",
+        lambda: _add_to_list,
+        available=False,
+        unavailable_reason=group_reason,
+    )
+    register_action(
+        "tagging.remove_from_list",
+        lambda: _remove_from_list,
+        available=False,
+        unavailable_reason=group_reason,
+    )
+    register_action(
+        "tagging.set_lead_score",
+        lambda: _set_lead_score,
+        available=False,
+        unavailable_reason=(
+            "Lead scores are recalculated from your scoring rules every hour, "
+            "so a score set here would be overwritten."
+        ),
+    )
 
 
 register()

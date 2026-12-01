@@ -21,7 +21,6 @@ from src.app.core.workflows.actions import lifecycle as lifecycle_module
 from src.app.core.workflows.actions import (
     resolve as resolve_action,
 )
-from src.app.core.workflows.exceptions import ActionNotImplemented
 from src.app.core.workflows.models import (
     Workflow,
     WorkflowReEnrollmentRule,
@@ -380,32 +379,3 @@ async def test_remove_from_workflow_cancels_active_runs(test_db, org_id):
         .all()
     )
     assert len(canceled_rows) == 2
-
-
-# ---------------------------------------------------------------------------
-# Placeholders
-# ---------------------------------------------------------------------------
-
-
-async def test_block_contact_raises_action_not_implemented(test_db, org_id):
-    handler = resolve_action("lifecycle.block_contact")
-    with pytest.raises(ActionNotImplemented):
-        await handler(
-            test_db,
-            run=_FakeRun(org_id=org_id, workflow_id=uuid.uuid4()),
-            step_run=_FakeStepRun(),
-            node={"id": "b", "type": "lifecycle.block_contact", "config": {}},
-            context={"trigger_payload": {}, "run_state": {}, "contact": None},
-        )
-
-
-async def test_archive_contact_raises_action_not_implemented(test_db, org_id):
-    handler = resolve_action("lifecycle.archive_contact")
-    with pytest.raises(ActionNotImplemented):
-        await handler(
-            test_db,
-            run=_FakeRun(org_id=org_id, workflow_id=uuid.uuid4()),
-            step_run=_FakeStepRun(),
-            node={"id": "a", "type": "lifecycle.archive_contact", "config": {}},
-            context={"trigger_payload": {}, "run_state": {}, "contact": None},
-        )

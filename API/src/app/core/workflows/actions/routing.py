@@ -650,8 +650,19 @@ async def _fallback_route(session, *, run, step_run, node, context):
 def register() -> None:
     register_action("routing.round_robin", lambda: _round_robin)
     register_action("routing.least_loaded", lambda: _least_loaded)
-    register_action("routing.territory", lambda: _territory)
-    register_action("routing.skill", lambda: _skill)
+    map_reason = "Needs a per-person territory / skill map, which can't be set up yet."
+    register_action(
+        "routing.territory",
+        lambda: _territory,
+        available=False,
+        unavailable_reason=map_reason,
+    )
+    register_action(
+        "routing.skill",
+        lambda: _skill,
+        available=False,
+        unavailable_reason=map_reason,
+    )
     register_action("routing.specific_user", lambda: _specific_user)
 
 

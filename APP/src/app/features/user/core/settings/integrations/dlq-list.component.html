@@ -16,17 +16,15 @@
       }
     </div>
     <div class="flex items-center gap-2">
-      <label for="dlq-source-filter" class="text-xs text-muted">Source</label>
-      <select
-        id="dlq-source-filter"
-        class="rounded-lg border border-subtle bg-surface px-2 py-1 text-xs"
-        [value]="providerFilter()"
-        (change)="setProvider($any($event.target).value)"
-      >
-        <option value="">All</option>
-        <option value="google_ads">Google Ads</option>
-        <option value="meta_ads">Meta Ads</option>
-      </select>
+      <span class="text-xs text-muted">Source</span>
+      <div class="w-32">
+        <crm-mobile-select
+          [options]="sourceOptions"
+          [value]="providerFilter()"
+          (valueChange)="setProvider($any($event))"
+          ariaLabel="Filter by source"
+        />
+      </div>
     </div>
   </header>
 

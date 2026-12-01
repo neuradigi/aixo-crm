@@ -32,25 +32,18 @@
 
     <form class="mt-5 space-y-4" [formGroup]="form" (ngSubmit)="reassignAndDelete()">
       <div>
-        <label
-          for="reassign-target"
-          class="block text-xs font-medium uppercase tracking-wide text-muted"
-        >
+        <span class="block text-xs font-medium uppercase tracking-wide text-muted">
           Move all assistants to
-        </label>
+        </span>
         @if (candidates().length > 0) {
-          <select
-            id="reassign-target"
-            formControlName="to_key_id"
-            class="mt-1 block w-full rounded-lg border border-subtle bg-surface px-3 py-1.5 text-sm text-default focus:border-muted focus:outline-none focus:ring-1 focus:ring-accent"
-          >
-            <option value="" disabled>Pick another key…</option>
-            @for (candidate of candidates(); track candidate.id) {
-              <option [value]="candidate.id">
-                {{ candidate.label }} — sk-…{{ candidate.last4 }}
-              </option>
-            }
-          </select>
+          <div class="mt-1">
+            <crm-mobile-select
+              [options]="candidateOptions()"
+              formControlName="to_key_id"
+              placeholder="Pick another key…"
+              ariaLabel="Move all assistants to"
+            />
+          </div>
         } @else {
           <div
             class="mt-1 rounded-md border border-amber-500/20 bg-amber-500/10 p-3 text-xs text-amber-400"

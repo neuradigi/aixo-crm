@@ -40,6 +40,10 @@ import { LucideAngularModule } from 'lucide-angular';
 import { extractApiError } from '@core/services/api-error.util';
 import { ConfirmDialogService } from '../../shared/confirm-dialog/confirm-dialog.service';
 import {
+  MobileSelectComponent,
+  MobileSelectOption,
+} from '../../shared/forms/mobile-select.component';
+import {
   IntegrationDLQRow,
   IntegrationProvider,
   IntegrationsApiService,
@@ -48,11 +52,17 @@ import {
 
 const PAGE_SIZE = 20;
 
+const SOURCE_OPTIONS: ReadonlyArray<MobileSelectOption> = [
+  { value: '', label: 'All' },
+  { value: 'google_ads', label: 'Google Ads' },
+  { value: 'meta_ads', label: 'Meta Ads' },
+];
+
 @Component({
   selector: 'app-dlq-list',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [DatePipe, LucideAngularModule],
+  imports: [DatePipe, LucideAngularModule, MobileSelectComponent],
   templateUrl: './dlq-list.component.html',
 })
 export class DlqListComponent {
@@ -81,6 +91,7 @@ export class DlqListComponent {
   /** dlq-id of an in-flight Replay/Discard so we can disable both
    *  buttons on that row while the request resolves. */
   protected readonly actionInFlight = signal<string | null>(null);
+  protected readonly sourceOptions = SOURCE_OPTIONS;
   /** dlq-id whose Details row is expanded — one at a time. */
   protected readonly expandedId = signal<string | null>(null);
 

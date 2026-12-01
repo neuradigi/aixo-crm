@@ -17,12 +17,8 @@ shipped yet):
     ``activities.service.log``.
   * ``record.create_appointment``   — schedules an appointment via
     ``appointments.service.create_appointment``.
-  * ``record.create_quote``         — registered as a placeholder;
-    raises :class:`ActionNotImplemented` until ``core/quotes/`` ships.
   * ``record.create_invoice``       — creates a draft invoice via
     ``billing.service.create_draft``.
-  * ``record.create_order``         — registered as a placeholder;
-    raises :class:`ActionNotImplemented` until ``core/orders/`` ships.
 
 Cross-module discipline (per CLAUDE.md): every handler imports the
 origin module's ``service.py`` — NEVER its ``data_access.py`` — so
@@ -41,11 +37,6 @@ Error policy: origin-service exceptions are caught + mapped to
   * Permission denials (currently mostly 403 from the router layer
     — services raise these too if they enforce ownership) →
     ``permission_denied``
-
-The :class:`ActionNotImplemented` exception is intentionally NOT
-caught here — the engine's outer except-handler maps it to
-``run.status='errored'`` so the operator sees it on the
-run-history view as a hard failure rather than a quiet skip.
 """
 
 from __future__ import annotations
@@ -59,7 +50,6 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 
 from src.app.core.workflows.actions import register_action
-from src.app.core.workflows.exceptions import ActionNotImplemented
 
 logger = logging.getLogger(__name__)
 
@@ -549,38 +539,18 @@ async def _create_invoice(session, *, run, step_run, node, context):
     )
 
 
-async def _create_quote(session, *, run, step_run, node, context):
-    """Placeholder — the quotes module hasn't shipped yet. Raises
-    :class:`ActionNotImplemented` so the run lands as errored with
-    a clear reason."""
-    raise ActionNotImplemented(
-        "record.create_quote",
-        "core/quotes/ has not shipped yet",
-    )
-
-
-async def _create_order(session, *, run, step_run, node, context):
-    """Placeholder — the orders module hasn't shipped yet."""
-    raise ActionNotImplemented(
-        "record.create_order",
-        "core/orders/ has not shipped yet",
-    )
-
-
 # --- Registration -------------------------------------------------------
 
 
 def register() -> None:
-    """Register the 9 record handlers. Idempotent."""
+    """Register the 7 record handlers. Idempotent."""
     register_action("record.update_contact_field", lambda: _update_contact_field)
     register_action("record.update_lead_field", lambda: _update_lead_field)
     register_action("record.update_lead_stage", lambda: _update_lead_stage)
     register_action("record.create_task", lambda: _create_task)
     register_action("record.create_note", lambda: _create_note)
     register_action("record.create_appointment", lambda: _create_appointment)
-    register_action("record.create_quote", lambda: _create_quote)
     register_action("record.create_invoice", lambda: _create_invoice)
-    register_action("record.create_order", lambda: _create_order)
 
 
 # Side-effect registration on import.
