@@ -110,10 +110,13 @@ recorded as stopped (visible in run history). Enroll cycles among the org's acti
 refused at activation / live save, under a per-org lock; self-enroll is refused at run time.
 Recorded limit: loops through outside systems (webhook -> external -> CRM API) restart at 0.
 
-**D7. Placeholders are deleted, not hidden:** create quote, create order, block / archive contact,
-the sequence steps (sequences are workflows; `enroll_in_workflow` replaces them) and Log internal
-note (duplicate of Create note). **Add / remove contact group is implemented** for static groups
-through the groups service (`is_dynamic = False`).
+**D7. Placeholders are deleted; working duplicates are retired, not deleted** (as built, step 2).
+Create quote, create order, block / archive contact only ever raised `ActionNotImplemented` —
+deleted. The sequence steps (sequences are workflows; `enroll_in_workflow` replaces them) and Log
+internal note (duplicate of Create note) still do something for workflows that already use them,
+so they stay registered with `available=False`: saved ones keep running, new live workflows can't
+add them. **Add / remove contact group is implemented** for static groups through the groups
+service (`is_dynamic = False`) in step 10; until then it is unavailable.
 
 **D8. Unavailable until they can work** (`available=False`, reason shown): Slack (needs an
 org-level Slack connection), Send Facebook / Instagram / Push (no contact resolver), Change lead
@@ -226,8 +229,8 @@ migrated; goal as an end-of-path marker.
 | # | Step | Main files |
 |---|---|---|
 | 1 | `ActionSpec` registry; two-tier `validate_graph` (all node types, no exemptions); per-step permission check on live saves; caller role passed through every entry point; `GET /workflows/action-types`; node `label` | `actions/__init__.py`, `graph.py`, `service.py`, `router.py`, `schemas.py`, tests |
-| 2 | Delete placeholders + sequence steps + log note; mark unavailable steps; gallery passes draft tier; issues cache + "Needs attention" in the list API | `actions/*.py`, `action_contact_requirements.py`, `service.py`, `models.py` + migration, tests |
-| 3 | Canvas driven by action-types; canonical names; one "can't run" editor; `label` out of config; badge on the list | `node-type-registry.ts`, `node-palette`, `node-editor`, workflows list page, new editor |
+| 2 | Delete placeholders; mark unavailable steps (with reasons); every gallery / preset graph passes the draft tier | `actions/*.py`, `action_contact_requirements.py`, `workflows/__init__.py`, tests |
+| 3 | "Needs attention" in the list API (live-tier issues); canvas driven by action-types; canonical names; one "can't run" editor; `label` out of config; badge on the list | `service.py`, `schemas.py`, `node-type-registry.ts`, `node-palette`, `node-editor`, workflows list page, new editor |
 | 4 | Id-kind annotations + org checks in `graph_service.py`; run-time org scoping; import clears foreign ids | `graph_service.py` (new), `graph.py`, `send.py`, `recipients.py`, tests |
 | 5 | Loop guard (`chain_depth` + migration) + enroll cycle check under org lock | `engine.py`, `models.py` + migration, `service.py`, tests |
 | 6 | Version token on update / activate / rollback; write-schema hardening; server-derived `goal_node_id` + backfill; `re_enrollment_rule` home; Wait display | `router.py`, `service.py`, `schemas.py`, `graph.py`, canvas page / state, `wait-editor`, `trigger-editor` |

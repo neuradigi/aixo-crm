@@ -79,8 +79,11 @@ def test_working_steps_stay_available(action_type):
 
 @pytest.mark.parametrize("entry", templates_gallery.CATALOG, ids=lambda e: e.id)
 def test_every_gallery_graph_passes_the_draft_tier(entry):
+    # The installer reads goal_node_id off the preview, then stores the
+    # graph without it (``seeds._build_seed_workflow``).
+    graph = {k: v for k, v in entry.graph_preview.items() if k != "goal_node_id"}
     validate_graph(
-        WorkflowGraph.model_validate(entry.graph_preview),
+        WorkflowGraph.model_validate(graph),
         goal_node_id=entry.graph_preview.get("goal_node_id"),
     )
 
