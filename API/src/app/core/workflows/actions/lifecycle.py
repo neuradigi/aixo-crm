@@ -277,12 +277,9 @@ async def _enroll_in_workflow(session, *, run, step_run, node, context):
 
 
 async def _remove_from_workflow(session, *, run, step_run, node, context):
-    """Cancel the contact's active runs in a target workflow."""
-    from src.app.core.workflows.models import (
-        WorkflowRun,
-        WorkflowRunOutcome,
-        WorkflowRunStatus,
-    )
+    """Cancel the contact's runs in a target workflow that are still in
+    progress or held by a pause (one statement)."""
+    from src.app.core.workflows import data_access as workflows_da
 
     cfg = node.get("config") or {}
     target_workflow_id = _coerce_uuid(cfg.get("workflow_id"))
@@ -293,31 +290,14 @@ async def _remove_from_workflow(session, *, run, step_run, node, context):
     if contact_id is None:
         return _result_skipped("target_not_found", reason="no_contact_id")
 
-    active_states = (
-        WorkflowRunStatus.pending,
-        WorkflowRunStatus.running,
+    canceled = await workflows_da.end_active_runs(
+        session,
+        org_id=run.org_id,
+        workflow_id=target_workflow_id,
+        contact_id=contact_id,
+        end_reason="removed_by_workflow",
+        now=datetime.now(UTC),
     )
-    rows = (
-        (
-            await session.execute(
-                select(WorkflowRun).where(
-                    WorkflowRun.org_id == run.org_id,
-                    WorkflowRun.workflow_id == target_workflow_id,
-                    WorkflowRun.contact_id == contact_id,
-                    WorkflowRun.status.in_(active_states),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    canceled = 0
-    for row in rows:
-        row.status = WorkflowRunStatus.canceled
-        row.outcome = WorkflowRunOutcome.canceled
-        row.current_node_id = None
-        row.completed_at = datetime.now(UTC)
-        canceled += 1
     if canceled > 0:
         await session.commit()
 

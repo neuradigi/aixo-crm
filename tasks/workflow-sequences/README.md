@@ -341,8 +341,7 @@ Welcome D7/D30), Team Onboarding, Daily Digest. Existing orgs: per **O2**.
 | 4 | E + G — wait validator + shared type names + editor default; schedule modal | backend + frontend |
 | 5 + 6 | F — wait modes: `local_time` + `wait_timing` (shared with quiet hours / the validator), engine park, editor mode picker — done together (owner, 2026-12-01) | backend + frontend |
 | 7 | D — data: `stop_rules`, run entity + `end_reason`, indexes, guarded backfill, allowlist, enrolment key (O1) | backend |
-| 8 | D — `transition_run` / `cancel_active_runs`, stop on event with outcomes, archive, remove-from-workflow | backend |
-| 9 | D — live record in context, pre-send checks, `duplicate_today` (O1), pause holds / resume / sweep release | backend |
+| 8 + 9 | D — stop on event with outcomes, row-lock against resurrection, archive / remove-from-workflow, live record in context, pre-step checks, `duplicate_today` (O1), pause holds / resume / sweep release — done together (owner, 2026-12-01) | backend |
 | 10 | D — "Stop when" picker, run-history reasons, pause copy, removed-step warning | frontend + small backend |
 | 11 | C — template `seed_key` + seed list, 4 sequence graphs, gallery cleanup + clone, sender warning | backend |
 | 12 | C — existing orgs (O2) | backend |

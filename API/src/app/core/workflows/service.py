@@ -588,7 +588,19 @@ async def _transition_status_in_session(
         )
         await _ensure_step_permissions(session, graph=graph, caller_role_id=caller_role_id)
 
+    previous = workflow.status
     workflow.status = new_status
+    await session.flush()
+    # workflow-sequences Step 9 — archive ends every run still in
+    # progress or held; resuming a paused workflow lets its held runs
+    # carry on from where they stopped.
+    now = datetime.now(UTC)
+    if new_status == WorkflowStatus.archived:
+        await _da.end_active_runs(
+            session, org_id=org_id, workflow_id=workflow.id, end_reason="archived", now=now
+        )
+    elif new_status == WorkflowStatus.active and previous == WorkflowStatus.paused:
+        await _da.release_held_runs(session, now=now, org_id=org_id, workflow_id=workflow.id)
 
 
 async def archive_workflow(
@@ -598,8 +610,9 @@ async def archive_workflow(
     user_id: uuid.UUID | None,
     workflow_id: uuid.UUID,
 ) -> Workflow:
-    """Soft archive — flips status to ``archived`` so outstanding
-    runs continue under the archived version (immutable history).
+    """Soft archive — flips status to ``archived`` and ends every run
+    still in progress or held (``end_reason='archived'``); the history
+    stays.
 
     Rows installed as system defaults by the older seeder (Lead
     Auto-Triage, Deal Won Slack, Daily Digest, before

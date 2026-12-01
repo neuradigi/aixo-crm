@@ -75,7 +75,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.workflows import data_access as _da
-from src.app.core.workflows import local_time, wait_timing
+from src.app.core.workflows import local_time, stop_rules, wait_timing
 from src.app.core.workflows.actions import (
     ActionNotRegistered,
     is_registered,
@@ -345,12 +345,21 @@ async def _execute_current_node(session: AsyncSession, run: WorkflowRun) -> dict
     # If the operator archived the workflow mid-run, terminate the
     # run as canceled rather than continuing under the old graph.
     if workflow.status == WorkflowStatus.archived:
-        run.status = WorkflowRunStatus.canceled
-        run.outcome = WorkflowRunOutcome.canceled
-        run.current_node_id = None
-        run.completed_at = datetime.now(UTC)
+        _end_run(
+            run,
+            status=WorkflowRunStatus.canceled,
+            outcome=WorkflowRunOutcome.canceled,
+            end_reason="archived",
+        )
         await session.commit()
         return {"status": "canceled", "reason": "workflow_archived"}
+
+    # Paused workflow: hold the run where it is (node + due time kept)
+    # until it is resumed — nothing runs, nothing is lost.
+    if workflow.status == WorkflowStatus.paused:
+        run.status = WorkflowRunStatus.paused
+        await session.commit()
+        return {"status": "paused", "reason": "workflow_paused"}
 
     nodes_by_id = workflow.graph_nodes_by_id
     if run.current_node_id is None or run.current_node_id not in nodes_by_id:
@@ -370,6 +379,17 @@ async def _execute_current_node(session: AsyncSession, run: WorkflowRun) -> dict
         _mark_run_errored(run, error=limit_error)
         await session.commit()
         return {"status": "errored", "reason": "run_limit"}
+
+    # Stop rules checked against the run's live lead / invoice before
+    # every step — catches a close whose event was missed or raced the
+    # enrolment.
+    record = await _load_run_entity(session, run)
+    stop = _entity_stop(run, workflow, record)
+    if stop is not None:
+        _end_run(run, status=stop[0], outcome=stop[1], end_reason=stop[2])
+        await session.commit()
+        return {"status": run.status.value, "reason": stop[2]}
+
     step_run = WorkflowStepRun(
         org_id=run.org_id,
         run_id=run.id,
@@ -386,7 +406,7 @@ async def _execute_current_node(session: AsyncSession, run: WorkflowRun) -> dict
     # publishes, enrolments) inherit this run's chain depth + 1.
     try:
         handler = _resolve_handler_for_node(node)
-        context = await _build_handler_context(session, run)
+        context = await _build_handler_context(session, run, record=record)
         depth_token = _running_chain_depth.set(run.chain_depth)
         try:
             result = await handler(
@@ -403,6 +423,14 @@ async def _execute_current_node(session: AsyncSession, run: WorkflowRun) -> dict
     except Exception as exc:
         return await _finalize_step_error(session, run=run, step_run=step_run, error=str(exc))
 
+    # A stop rule / archive may have ended the run while the step ran.
+    # Lock the row and keep that ending (wait-for-event handlers park
+    # the run themselves and are skipped).
+    if node.get("type") not in _WAIT_FOR_EVENT_TYPES and await _ended_meanwhile(session, run):
+        _record_step(step_run, result)
+        await session.commit()
+        return {"status": "ended", "reason": "ended_while_running"}
+
     # Quiet hours: hold the run on this step and try again later.
     if result.defer_until is not None:
         result = await _hold_on_step(session, run=run, step_run=step_run, result=result)
@@ -410,13 +438,7 @@ async def _execute_current_node(session: AsyncSession, run: WorkflowRun) -> dict
             return {"status": run.status.value}
 
     # Persist step outcome.
-    if result.skip_reason:
-        step_run.status = WorkflowStepRunStatus.skipped
-        step_run.skip_reason = result.skip_reason
-    else:
-        step_run.status = WorkflowStepRunStatus.completed
-    step_run.output_edge_label = result.next_edge_label
-    step_run.completed_at = datetime.now(UTC)
+    _record_step(step_run, result)
 
     # Merge handler output into run.state for downstream variable
     # resolution.
@@ -452,11 +474,12 @@ async def _finalize_step_error(
     error: str,
 ) -> dict[str, Any]:
     """Common error-path: write the failure to both rows + terminate
-    the run."""
+    the run — unless a stop rule / archive already ended it."""
     step_run.status = WorkflowStepRunStatus.errored
     step_run.error = error
     step_run.completed_at = datetime.now(UTC)
-    _mark_run_errored(run, error=error)
+    if not await _ended_meanwhile(session, run):
+        _mark_run_errored(run, error=error)
     await session.commit()
     logger.warning(
         "workflows.engine step_errored run=%s node=%s error=%s",
@@ -532,6 +555,95 @@ def _run_limit_error(run: WorkflowRun, *, step_index: int) -> str | None:
     return None
 
 
+def _record_step(step_run: WorkflowStepRun, result: ActionResult) -> None:
+    if result.skip_reason:
+        step_run.status = WorkflowStepRunStatus.skipped
+        step_run.skip_reason = result.skip_reason
+    else:
+        step_run.status = WorkflowStepRunStatus.completed
+    step_run.output_edge_label = result.next_edge_label
+    step_run.completed_at = datetime.now(UTC)
+
+
+async def _ended_meanwhile(session: AsyncSession, run: WorkflowRun) -> bool:
+    """Lock the run row; True when it is no longer ``running`` (a stop
+    rule or archive ended it while its step executed). The lock is held
+    until the caller commits, so an ending arriving now waits."""
+    status = await _da.lock_run_status(session, run_id=run.id)
+    return status != WorkflowRunStatus.running
+
+
+def _end_run(
+    run: WorkflowRun,
+    *,
+    status: WorkflowRunStatus,
+    outcome: WorkflowRunOutcome,
+    end_reason: str,
+) -> None:
+    run.status = status
+    run.outcome = outcome
+    run.end_reason = end_reason
+    run.current_node_id = None
+    run.next_step_at = None
+    run.completed_at = datetime.now(UTC)
+
+
+async def _load_run_entity(session: AsyncSession, run: WorkflowRun) -> Any | None:
+    """The run's live lead / invoice (``None`` when it has none, or the
+    record is gone / in another org)."""
+    if run.entity_id is None:
+        return None
+    if run.entity_type == stop_rules.ENTITY_LEAD:
+        from src.app.core.leads import data_access as leads_da
+
+        record = await leads_da.get_lead_by_id(session, run.entity_id)
+    elif run.entity_type == stop_rules.ENTITY_INVOICE:
+        from src.app.core.billing import data_access as billing_da
+
+        record = await billing_da.get_invoice_by_id(session, run.entity_id)
+    else:
+        return None
+    return record if record is not None and record.org_id == run.org_id else None
+
+
+def _status_value(record: Any) -> str:
+    status = getattr(record, "status", None)
+    return str(getattr(status, "value", status) or "")
+
+
+def _entity_stop(
+    run: WorkflowRun, workflow: Workflow, record: Any | None
+) -> tuple[WorkflowRunStatus, WorkflowRunOutcome, str] | None:
+    """``(status, outcome, end_reason)`` when the workflow's stop rules
+    say this run should end given its record's live state, else None.
+    Runs without a lead / invoice skip the check."""
+    rules = set(workflow.stop_rules or [])
+    goal = (WorkflowRunStatus.completed, WorkflowRunOutcome.goal_reached)
+    stopped = (WorkflowRunStatus.canceled, WorkflowRunOutcome.canceled)
+    prefix = stop_rules.STOP_REASON_PREFIX
+    lead_rules = {"lead_won", "lead_lost", "lead_worked"}
+    if run.entity_type == stop_rules.ENTITY_LEAD and rules & lead_rules:
+        if record is None:
+            return (*stopped, "lead_missing")
+        status = _status_value(record)
+        if status == "won" and "lead_won" in rules:
+            return (*goal, f"{prefix}lead_won")
+        if status == "lost" and "lead_lost" in rules:
+            return (*stopped, f"{prefix}lead_lost")
+        worked_at = getattr(record, "last_activity_at", None)
+        if "lead_worked" in rules and worked_at is not None and worked_at > run.started_at:
+            return (*stopped, f"{prefix}lead_worked")
+    if run.entity_type == stop_rules.ENTITY_INVOICE and "invoice_paid" in rules:
+        if record is None:
+            return (*stopped, "invoice_missing")
+        status = _status_value(record)
+        if status == "paid":
+            return (*goal, f"{prefix}invoice_paid")
+        if status == "void":
+            return (*stopped, "invoice_void")
+    return None
+
+
 def _mark_run_errored(run: WorkflowRun, *, error: str) -> None:
     run.status = WorkflowRunStatus.errored
     run.outcome = WorkflowRunOutcome.errored
@@ -558,7 +670,9 @@ def _resolve_handler_for_node(node: dict[str, Any]) -> ActionHandler:
     return resolve_action(node_type)
 
 
-async def _build_handler_context(session: AsyncSession, run: WorkflowRun) -> dict[str, Any]:
+async def _build_handler_context(
+    session: AsyncSession, run: WorkflowRun, *, record: Any | None = None
+) -> dict[str, Any]:
     """Context dict passed to every action handler. Steps 7-11 read
     ``contact`` / ``trigger_payload`` / ``run_state`` from here to
     render variables.
@@ -571,6 +685,10 @@ async def _build_handler_context(session: AsyncSession, run: WorkflowRun) -> dic
     (never overwrites ``contact`` / ``trigger_payload`` / ``run_state``)
     and only shallow, so callers relying on the original
     ``trigger_payload.*`` path still work.
+
+    ``record`` is the run's live lead / invoice: its current status
+    (and, for a lead, stage and owner) overlay the enrolment-time
+    snapshot, so an If/else on ``lead.status`` sees a later close.
     """
     contact_dict: dict[str, Any] | None = None
     if run.contact_id is not None:
@@ -606,6 +724,17 @@ async def _build_handler_context(session: AsyncSession, run: WorkflowRun) -> dic
             continue
         if isinstance(v, dict) and k not in context:
             context[k] = v
+    if record is not None and run.entity_type in (
+        stop_rules.ENTITY_LEAD,
+        stop_rules.ENTITY_INVOICE,
+    ):
+        live: dict[str, Any] = {"id": str(record.id), "status": _status_value(record)}
+        if run.entity_type == stop_rules.ENTITY_LEAD:
+            live["pipeline_stage"] = getattr(record, "pipeline_stage", None)
+            owner = getattr(record, "assigned_to_id", None)
+            live["assigned_to_id"] = str(owner) if owner else None
+        snapshot = context.get(run.entity_type)
+        context[run.entity_type] = {**(snapshot if isinstance(snapshot, dict) else {}), **live}
     return context
 
 
@@ -864,6 +993,9 @@ async def resume_after_wait(now: datetime | None = None) -> dict[str, int]:
     dispatched = 0
 
     async with async_session() as session:
+        # Runs held by a pause whose workflow is active again (a resume
+        # racing the hold) go back to waiting first.
+        await _da.release_held_runs(session, now=now)
         rows = await _da.list_runs_due_for_resume(
             session,
             now=now,
@@ -1101,6 +1233,9 @@ async def resume_run(
                 completed_at=datetime.now(UTC),
             )
             _da.insert_step_run(session, step_run)
+            if await _ended_meanwhile(session, run):
+                await session.commit()
+                return {"status": "ended", "reason": "ended_while_running"}
             await session.commit()
             await session.refresh(run)
 

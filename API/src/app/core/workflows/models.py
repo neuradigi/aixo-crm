@@ -47,9 +47,11 @@ class WorkflowStatus(str, enum.Enum):
                    engine never enrols against a draft.
     ``active``   — published + enrolling; the matcher fires for
                    incoming events.
-    ``paused``   — temporarily off; existing runs continue but no
-                   new enrolments.
-    ``archived`` — terminal; the operator can clone but not edit.
+    ``paused``   — temporarily off; no new enrolments, and runs in
+                   progress are held where they are until it is
+                   resumed (workflow-sequences Step 9).
+    ``archived`` — terminal; runs still in progress are ended. The
+                   operator can clone but not edit.
     """
 
     draft = "draft"
@@ -562,12 +564,8 @@ class WorkflowRun(Base, TenantScoped):
             "entity_id",
             postgresql_where=sql_text("status IN ('pending', 'running', 'paused')"),
         ),
-        Index(
-            "ix_workflow_runs_active_contact",
-            "org_id",
-            "contact_id",
-            postgresql_where=sql_text("status IN ('pending', 'running', 'paused')"),
-        ),
+        # A contact's runs (stop rules; "same email, same day").
+        Index("ix_workflow_runs_org_contact", "org_id", "contact_id"),
         CheckConstraint(
             "status <> 'pending' OR next_step_at IS NOT NULL",
             name="ck_workflow_runs_pending_has_due_time",

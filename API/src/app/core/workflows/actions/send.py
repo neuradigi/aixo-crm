@@ -84,6 +84,32 @@ def _effective_category(template, node: dict[str, Any]) -> str:
     return TemplateCategory.marketing.value
 
 
+async def _already_sent_today(session, *, run, template) -> bool:
+    """The person already got this template today (org time) from any
+    workflow step — the same email never goes twice in one day (two
+    leads in one sequence, merged contacts, repeated form fills;
+    workflow-sequences O1)."""
+    contact_id = getattr(run, "contact_id", None)
+    if contact_id is None:
+        return False
+    from datetime import UTC, datetime, time
+
+    from src.app.core.tenants import data_access as tenants_da
+    from src.app.core.workflows import data_access as workflows_da
+    from src.app.core.workflows.local_time import at_local, zone
+
+    org = await tenants_da.get_organization_by_id(session, run.org_id)
+    tz = zone(org.timezone if org is not None else None)
+    today = datetime.now(UTC).astimezone(tz).date()
+    return await workflows_da.sent_template_since(
+        session,
+        org_id=run.org_id,
+        contact_id=contact_id,
+        template_id=str(template.id),
+        since=at_local(today, time(0), tz),
+    )
+
+
 async def _gate_or_skip(
     *,
     session,
@@ -331,6 +357,8 @@ async def _send_email(session, *, run, step_run, node, context):
     template, skip = await _load_template(session, run=run, template_id_raw=cfg.get("template_id"))
     if skip is not None:
         return _result_skipped(skip)
+    if await _already_sent_today(session, run=run, template=template):
+        return _result_skipped("duplicate_today")
 
     category = _effective_category(template, node)
     gated = await _gate_or_skip(
@@ -423,6 +451,8 @@ async def _send_whatsapp(session, *, run, step_run, node, context):
         return _result_skipped("template_not_approved")
     if not template.is_active:
         return _result_skipped("template_inactive")
+    if await _already_sent_today(session, run=run, template=template):
+        return _result_skipped("duplicate_today")
 
     gated = await _gate_or_skip(
         session=session,
@@ -523,6 +553,8 @@ def _make_adapter_send(channel_name: str, channel_enum):
         )
         if skip is not None:
             return _result_skipped(skip)
+        if await _already_sent_today(session, run=run, template=template):
+            return _result_skipped("duplicate_today")
 
         gated = await _gate_or_skip(
             session=session,

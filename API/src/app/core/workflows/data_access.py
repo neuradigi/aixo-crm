@@ -26,6 +26,7 @@ from src.app.core.workflows.models import (
     WorkflowEventWait,
     WorkflowFolder,
     WorkflowRun,
+    WorkflowRunOutcome,
     WorkflowRunStatus,
     WorkflowSchedule,
     WorkflowStatus,
@@ -621,6 +622,171 @@ async def lock_run_for_reap(
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
+#: Statuses of a run that hasn't finished (waiting, executing, held).
+ACTIVE_RUN_STATUSES = (
+    WorkflowRunStatus.pending,
+    WorkflowRunStatus.running,
+    WorkflowRunStatus.paused,
+)
+
+
+def _end_values(
+    *, status: WorkflowRunStatus, outcome: WorkflowRunOutcome, end_reason: str, now: datetime
+) -> dict:
+    return {
+        "status": status,
+        "outcome": outcome,
+        "end_reason": end_reason,
+        "current_node_id": None,
+        "next_step_at": None,
+        "completed_at": now,
+    }
+
+
+async def lock_run_status(session: AsyncSession, *, run_id: uuid.UUID) -> WorkflowRunStatus | None:
+    """Row-lock the run (``FOR UPDATE``) and return its committed status.
+    The engine takes it before writing a step's result, so a stop rule
+    or archive that ended the run meanwhile is never overwritten — and
+    one arriving now waits for the write, then re-checks."""
+    stmt = (
+        select(WorkflowRun.status)
+        .where(WorkflowRun.id == run_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def end_runs_for_stop_rule(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    rule_key: str,
+    entity: tuple[str, uuid.UUID] | None,
+    contact_id: uuid.UUID | None,
+    status: WorkflowRunStatus,
+    outcome: WorkflowRunOutcome,
+    now: datetime,
+) -> list[uuid.UUID]:
+    """End the org's active runs of workflows listing ``rule_key`` that
+    are about ``entity`` (record rules) or ``contact_id`` (contact rules).
+    One statement; returns the ended run ids. Caller commits."""
+    matches = (
+        and_(WorkflowRun.entity_type == entity[0], WorkflowRun.entity_id == entity[1])
+        if entity is not None
+        else WorkflowRun.contact_id == contact_id
+    )
+    stmt = (
+        update(WorkflowRun)
+        .where(
+            WorkflowRun.org_id == org_id,
+            WorkflowRun.status.in_(ACTIVE_RUN_STATUSES),
+            matches,
+            WorkflowRun.workflow_id == Workflow.id,
+            Workflow.org_id == org_id,
+            Workflow.stop_rules.contains([rule_key]),
+        )
+        .values(
+            **_end_values(
+                status=status,
+                outcome=outcome,
+                end_reason=f"{STOP_REASON_PREFIX}{rule_key}",
+                now=now,
+            )
+        )
+        .returning(WorkflowRun.id)
+        .execution_options(synchronize_session=False)
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def end_active_runs(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+    end_reason: str,
+    now: datetime,
+    contact_id: uuid.UUID | None = None,
+) -> int:
+    """Cancel a workflow's active and held runs (archive; "Remove from
+    workflow" when ``contact_id`` is given). One statement; caller commits."""
+    stmt = update(WorkflowRun).where(
+        WorkflowRun.org_id == org_id,
+        WorkflowRun.workflow_id == workflow_id,
+        WorkflowRun.status.in_(ACTIVE_RUN_STATUSES),
+    )
+    if contact_id is not None:
+        stmt = stmt.where(WorkflowRun.contact_id == contact_id)
+    result = await session.execute(
+        stmt.values(
+            **_end_values(
+                status=WorkflowRunStatus.canceled,
+                outcome=WorkflowRunOutcome.canceled,
+                end_reason=end_reason,
+                now=now,
+            )
+        ).execution_options(synchronize_session=False)
+    )
+    return int(result.rowcount or 0)
+
+
+async def release_held_runs(
+    session: AsyncSession,
+    *,
+    now: datetime,
+    org_id: uuid.UUID | None = None,
+    workflow_id: uuid.UUID | None = None,
+) -> int:
+    """``paused`` runs of **active** workflows back to ``pending`` (due no
+    earlier than now) — one workflow on resume, or every org from the
+    sweep (which also catches a run held by a pause racing a resume).
+    Caller commits."""
+    stmt = update(WorkflowRun).where(
+        WorkflowRun.status == WorkflowRunStatus.paused,
+        WorkflowRun.workflow_id == Workflow.id,
+        Workflow.status == WorkflowStatus.active,
+    )
+    if org_id is not None:
+        stmt = stmt.where(WorkflowRun.org_id == org_id)
+    if workflow_id is not None:
+        stmt = stmt.where(WorkflowRun.workflow_id == workflow_id)
+    result = await session.execute(
+        stmt.values(
+            status=WorkflowRunStatus.pending,
+            next_step_at=func.greatest(WorkflowRun.next_step_at, now),
+            dispatched_at=None,
+        ).execution_options(synchronize_session=False)
+    )
+    return int(result.rowcount or 0)
+
+
+async def sent_template_since(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    contact_id: uuid.UUID,
+    template_id: str,
+    since: datetime,
+) -> bool:
+    """Has any workflow step sent template ``template_id`` to this contact
+    since ``since``? (A sent step is ``completed``; skips and failures
+    aren't.)"""
+    stmt = (
+        select(WorkflowStepRun.id)
+        .join(WorkflowRun, WorkflowRun.id == WorkflowStepRun.run_id)
+        .where(
+            WorkflowRun.org_id == org_id,
+            WorkflowRun.contact_id == contact_id,
+            WorkflowStepRun.status == WorkflowStepRunStatus.completed,
+            WorkflowStepRun.completed_at >= since,
+            WorkflowStepRun.payload["template_id"].astext == template_id,
+        )
+        .limit(1)
+    )
+    return (await session.execute(stmt)).first() is not None
+
+
 async def mark_open_steps_interrupted(
     session: AsyncSession, *, run_id: uuid.UUID, now: datetime
 ) -> None:
@@ -1036,8 +1202,9 @@ async def aggregate_runs_in_window(
         func.count(WorkflowRun.id)
         .filter(WorkflowRun.status == WorkflowRunStatus.errored)
         .label("errored"),
+        # "In progress" — waiting, executing or held by a pause.
         func.count(WorkflowRun.id)
-        .filter(WorkflowRun.status == WorkflowRunStatus.running)
+        .filter(WorkflowRun.status.in_(ACTIVE_RUN_STATUSES))
         .label("running"),
         func.avg(
             func.extract("epoch", WorkflowRun.completed_at)
@@ -1239,7 +1406,8 @@ async def refresh_cached_counters(
     today_midnight_utc: datetime,
 ) -> int:
     """Cross-tenant 5-minute beat refresh. Recomputes
-    ``cached_running_count`` (live count of running runs) +
+    ``cached_running_count`` (runs still in progress — waiting, executing
+    or held) +
     ``cached_completed_today_count`` (completed runs since UTC
     midnight) for every workflow in one UPDATE-FROM-AGGREGATE.
 
@@ -1254,7 +1422,7 @@ async def refresh_cached_counters(
             WorkflowRun.workflow_id.label("workflow_id"),
             func.count(WorkflowRun.id).label("running_count"),
         )
-        .where(WorkflowRun.status == WorkflowRunStatus.running)
+        .where(WorkflowRun.status.in_(ACTIVE_RUN_STATUSES))
         .group_by(WorkflowRun.workflow_id)
         .subquery()
     )
@@ -1622,9 +1790,12 @@ __all__ = [
     "count_versions",
     "count_workflows_in_folder",
     "CLAIM_SKEW_ALLOWANCE",
+    "ACTIVE_RUN_STATUSES",
     "claim_due_run",
     "claim_parked_run",
     "delete_event_wait_by_id",
+    "end_runs_for_stop_rule",
+    "end_active_runs",
     "delete_folder",
     "delete_schedule",
     "find_existing_run",
@@ -1667,4 +1838,7 @@ __all__ = [
     "select_due_schedules_for_update_skip_locked",
     "set_current_org_context",
     "update_schedule_fields",
+    "lock_run_status",
+    "release_held_runs",
+    "sent_template_since",
 ]

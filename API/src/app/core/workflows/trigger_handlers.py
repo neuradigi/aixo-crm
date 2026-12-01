@@ -122,6 +122,15 @@ async def _on_event(envelope: dict[str, Any]) -> None:
     async with async_session() as session:
         token = set_context(RequestContext(org_id=org_id, user_id=None))
         try:
+            # workflow-sequences Step 8 — first end the runs this event
+            # stops (lead won / lost, reply, invoice paid, …).
+            await _end_runs_for_stop_event(
+                session,
+                org_id=org_id,
+                event_type=event_type,
+                contact_id=contact_id,
+                envelope=envelope,
+            )
             workflows = await _da.list_active_workflows_for_event(
                 session, org_id=org_id, event_type=event_type
             )
@@ -280,6 +289,50 @@ async def _maybe_start_run(
         trigger_payload=trigger_payload,
         entity=entity,
     )
+
+
+async def _end_runs_for_stop_event(
+    session,
+    *,
+    org_id: uuid.UUID,
+    event_type: str,
+    contact_id: uuid.UUID | None,
+    envelope: dict[str, Any],
+) -> None:
+    """End active runs whose workflow stops on ``event_type``: record
+    rules (lead won / lost, invoice paid) match runs about the event's
+    lead / invoice; contact rules (replied, bounced, meeting booked)
+    match the event's contact. One statement per matching rule, scoped
+    to the server-resolved ``org_id``; commits."""
+    from src.app.core.workflows.models import WorkflowRunOutcome, WorkflowRunStatus
+
+    now = datetime.now(UTC)
+    for rule in stop_rules.RULES.values():
+        if event_type not in rule.events:
+            continue
+        entity = stop_rules.entity_ref(event_type, envelope) if rule.entity else None
+        if (rule.entity and entity is None) or (not rule.entity and contact_id is None):
+            continue
+        goal = rule.outcome == "goal_reached"
+        ended = await _da.end_runs_for_stop_rule(
+            session,
+            org_id=org_id,
+            rule_key=rule.key,
+            entity=entity,
+            contact_id=contact_id,
+            status=WorkflowRunStatus.completed if goal else WorkflowRunStatus.canceled,
+            outcome=WorkflowRunOutcome.goal_reached if goal else WorkflowRunOutcome.canceled,
+            now=now,
+        )
+        await session.commit()
+        if ended:
+            logger.info(
+                "workflows.stop_rule ended org=%s rule=%s event=%s runs=%d",
+                org_id,
+                rule.key,
+                event_type,
+                len(ended),
+            )
 
 
 async def _resolve_entity(
