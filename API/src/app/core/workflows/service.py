@@ -52,7 +52,7 @@ from src.app.core.workflows.exceptions import (
     WorkflowLocked,
     WorkflowNotFound,
 )
-from src.app.core.workflows.graph import validate_graph_with_db
+from src.app.core.workflows.graph import validate_graph, validate_graph_with_db
 from src.app.core.workflows.models import (
     ConcurrencyPolicy,
     DeactivationReason,
@@ -235,6 +235,23 @@ async def list_workflows_with_schedule_summary(
         limit=limit,
         offset=offset,
     )
+
+
+def live_issue(workflow: Workflow) -> str | None:
+    """First reason ``workflow``'s graph couldn't run live, or ``None``.
+    In-memory (the live tier of :func:`validate_graph`, no DB reads), so
+    the list page can show "Needs attention" for every row it renders."""
+    try:
+        validate_graph(
+            WorkflowGraph.model_validate(workflow.graph),
+            goal_node_id=workflow.goal_node_id,
+            live=True,
+        )
+    except InvalidGraph as exc:
+        return exc.reason
+    except ValueError:
+        return "The workflow's steps couldn't be read."
+    return None
 
 
 async def _ensure_step_permissions(

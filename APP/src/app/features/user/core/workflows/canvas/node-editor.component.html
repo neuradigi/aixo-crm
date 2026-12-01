@@ -52,195 +52,219 @@
 
   <!-- Body — typed editor per node type -->
   <div class="flex-1 overflow-y-auto px-4 py-4">
-    @switch (editorKey()) {
-      @case ('trigger') {
-        <app-trigger-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('send_email') {
-        <app-send-email-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('send_whatsapp') {
-        <app-send-whatsapp-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('send_sms') {
-        <app-send-sms-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('send_fb') {
-        <app-send-fb-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('send_ig') {
-        <app-send-ig-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('send_push') {
-        <app-send-push-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('send_slack') {
-        <app-send-slack-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('update_field') {
-        <app-update-field-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('create_task') {
-        <app-create-task-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('create_note') {
-        <app-create-note-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('create_appointment') {
-        <app-create-appointment-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('create_quote') {
-        <app-create-quote-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('create_invoice') {
-        <app-create-invoice-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('routing') {
-        <app-routing-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('tagging') {
-        <app-tagging-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('lifecycle') {
-        <app-lifecycle-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('enroll') {
-        <app-enroll-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('wait') {
-        <app-wait-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('branch') {
-        <app-branch-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('switch') {
-        <app-switch-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('ab_split') {
-        <app-ab-split-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('goal') {
-        <app-goal-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('wait_for_event') {
-        <app-wait-for-event-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('webhook') {
-        <app-webhook-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @case ('notify_user') {
-        <app-notify-user-editor
-          [node]="node()"
-          (configChange)="onConfigChange($event)"
-          (validityChange)="onValidityChange($event)"
-        />
-      }
-      @default {
-        <p class="text-xs text-muted italic">
-          No editor registered for node type
-          <code>{{ node().type }}</code
-          >.
+    @if (notPermitted()) {
+      <p
+        class="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+      >
+        You don't have permission to use this step in a live workflow. Someone who does will need to
+        turn this workflow on.
+      </p>
+    }
+    @if (cantRunReason(); as reason) {
+      <div
+        class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-3 text-xs text-amber-700 dark:text-amber-300"
+      >
+        <p class="flex items-center gap-1.5 font-semibold">
+          <lucide-icon name="alert-triangle" size="14" />
+          This step can't run
         </p>
+        <p class="mt-1">{{ reason }}</p>
+        <p class="mt-2 text-muted">
+          Use <span class="font-medium">Delete</span> above to remove it. The workflow can't be
+          turned on while it's here.
+        </p>
+      </div>
+    } @else {
+      @switch (editorKey()) {
+        @case ('trigger') {
+          <app-trigger-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('send_email') {
+          <app-send-email-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('send_whatsapp') {
+          <app-send-whatsapp-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('send_sms') {
+          <app-send-sms-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('send_fb') {
+          <app-send-fb-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('send_ig') {
+          <app-send-ig-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('send_push') {
+          <app-send-push-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('send_slack') {
+          <app-send-slack-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('update_field') {
+          <app-update-field-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('create_task') {
+          <app-create-task-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('create_note') {
+          <app-create-note-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('create_appointment') {
+          <app-create-appointment-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('create_quote') {
+          <app-create-quote-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('create_invoice') {
+          <app-create-invoice-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('routing') {
+          <app-routing-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('tagging') {
+          <app-tagging-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('lifecycle') {
+          <app-lifecycle-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('enroll') {
+          <app-enroll-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('wait') {
+          <app-wait-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('branch') {
+          <app-branch-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('switch') {
+          <app-switch-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('ab_split') {
+          <app-ab-split-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('goal') {
+          <app-goal-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('wait_for_event') {
+          <app-wait-for-event-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('webhook') {
+          <app-webhook-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @case ('notify_user') {
+          <app-notify-user-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
+        @default {
+          <p class="text-xs text-muted italic">
+            No editor registered for node type
+            <code>{{ node().type }}</code
+            >.
+          </p>
+        }
       }
     }
   </div>

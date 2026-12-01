@@ -5,6 +5,7 @@ permissions, and the `action-types` list the canvas is driven by."""
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
@@ -166,3 +167,18 @@ async def test_action_types_report_availability_permission_and_defaults(monkeypa
     assert rows["test.unavailable"]["unavailable_reason"] == "needs a connection first"
     assert rows["test.gated"]["permitted"] is False
     assert "trigger" in rows
+
+
+# --- "Needs attention" -------------------------------------------------------------
+
+
+def test_live_issue_names_what_blocks_going_live():
+    ok = SimpleNamespace(
+        graph=_graph("test.modelled", {"target": "a"}).model_dump(), goal_node_id=None
+    )
+    blocked = SimpleNamespace(graph=_graph("test.unavailable").model_dump(), goal_node_id=None)
+    unreadable = SimpleNamespace(graph={"nodes": "nope"}, goal_node_id=None)
+
+    assert workflows_service.live_issue(ok) is None
+    assert "needs a connection first" in workflows_service.live_issue(blocked)
+    assert workflows_service.live_issue(unreadable) == "The workflow's steps couldn't be read."

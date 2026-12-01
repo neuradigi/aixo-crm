@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { LucideAngularModule } from 'lucide-angular';
 
 import { ConfirmDialogService } from '../../shared/confirm-dialog/confirm-dialog.service';
+import { ActionTypesStore } from './action-types.store';
 import { CanvasNode, CanvasStateService } from './canvas-state.service';
 import { getNodeType } from './node-type-registry';
 
@@ -90,8 +91,20 @@ export class NodeEditorComponent {
 
   private readonly state = inject(CanvasStateService);
   private readonly confirmDialog = inject(ConfirmDialogService);
+  private readonly actionTypes = inject(ActionTypesStore);
 
   readonly nodeType = computed(() => getNodeType(this.node().type));
+
+  /** Why the engine can't run this saved step (old / removed type, or
+   *  not available yet) — shown instead of an editor. */
+  readonly cantRunReason = computed(() => this.actionTypes.cantRunReason(this.node().type));
+
+  /** The step runs, but this user may not put it in a live workflow. */
+  readonly notPermitted = computed(() => this.actionTypes.notPermitted(this.node().type));
+
+  constructor() {
+    this.actionTypes.load();
+  }
 
   readonly displayLabel = computed<string>(() => {
     const cfg = this.node().config as Record<string, unknown> | undefined;

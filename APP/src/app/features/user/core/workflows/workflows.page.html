@@ -430,6 +430,17 @@
                         @if (row.is_marketing) {
                           <span class="rounded bg-surface-2 px-1.5 py-0.5">marketing</span>
                         }
+                        @if (
+                          row.live_issue && row.status !== 'draft' && row.status !== 'archived'
+                        ) {
+                          <span
+                            class="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 font-medium text-amber-600"
+                            [title]="row.live_issue"
+                          >
+                            <lucide-icon name="alert-triangle" size="10" />
+                            Needs attention
+                          </span>
+                        }
                         @if (row.is_system_default) {
                           <span
                             class="rounded bg-indigo-500/10 px-1.5 py-0.5 font-medium text-indigo-400"
@@ -583,6 +594,15 @@
               <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
                 <app-workflow-status-badge [status]="row.status" />
                 <ng-container *ngTemplateOutlet="statusToggle; context: { $implicit: row }" />
+                @if (row.live_issue && row.status !== 'draft' && row.status !== 'archived') {
+                  <span
+                    class="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 font-medium text-amber-600"
+                    [title]="row.live_issue"
+                  >
+                    <lucide-icon name="alert-triangle" size="10" />
+                    Needs attention
+                  </span>
+                }
                 <span
                   class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-surface-2 px-2 py-0.5 text-[11px] text-default ring-1 ring-inset ring-subtle"
                 >

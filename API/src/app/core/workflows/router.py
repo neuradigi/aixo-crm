@@ -480,7 +480,13 @@ async def list_workflows_endpoint(
     items: list[WorkflowRead] = []
     for wf, count, nxt in rows:
         item = WorkflowRead.model_validate(wf)
-        item = item.model_copy(update={"active_schedule_count": count, "next_scheduled_at": nxt})
+        item = item.model_copy(
+            update={
+                "active_schedule_count": count,
+                "next_scheduled_at": nxt,
+                "live_issue": workflows_service.live_issue(wf),
+            }
+        )
         items.append(item)
     return WorkflowListOut(items=items, total=total)
 
@@ -522,7 +528,9 @@ async def get_workflow_endpoint(
         workflow = await workflows_service.get_workflow(db, org_id=org_id, workflow_id=workflow_id)
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
-    return WorkflowRead.model_validate(workflow)
+    return WorkflowRead.model_validate(workflow).model_copy(
+        update={"live_issue": workflows_service.live_issue(workflow)}
+    )
 
 
 @router.get(

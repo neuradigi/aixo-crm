@@ -228,6 +228,10 @@ class WorkflowRead(ORMModel):
     # don't have to compute the summary they won't render).
     active_schedule_count: int = 0
     next_scheduled_at: datetime | None = None
+    # ``tasks/workflow-builder-contract`` — first reason this graph can't
+    # run live (unknown / unavailable step, incomplete config), or
+    # ``None``. Drives the list page's "Needs attention" badge.
+    live_issue: str | None = None
 
     @field_validator("status", "re_enrollment_rule", mode="before")
     @classmethod

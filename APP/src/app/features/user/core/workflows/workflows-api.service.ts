@@ -75,6 +75,9 @@ export interface WorkflowRead {
   // from archive. List page renders a "System" badge + hides the
   // archive affordance on these rows.
   is_system_default?: boolean;
+  /** First reason this graph can't run live (unknown / unavailable step,
+   *  incomplete config) or null — drives the "Needs attention" badge. */
+  live_issue?: string | null;
   created_at: string;
   updated_at: string;
   // tasks/workflow-scheduling Step 5 — populated by the list endpoint
@@ -500,6 +503,17 @@ export interface ABStatsResponse {
 /** One org-defined event returned by `GET /workflows/custom-event-types`.
  *  Merged with the frontend's static built-in list at render time
  *  (grouped under "Custom events" in the trigger picker). */
+/** One step type from `GET /workflows/action-types` — the engine's
+ *  contract the canvas palette is driven by. */
+export interface ActionTypeOption {
+  type: string;
+  available: boolean;
+  unavailable_reason: string | null;
+  /** May the current user put this step in a live workflow? */
+  permitted: boolean;
+  default_config: Record<string, unknown>;
+}
+
 export interface CustomEventTypeOption {
   event_type: string;
   label: string;
@@ -563,6 +577,10 @@ export class WorkflowsApiService {
   }
 
   // --- Custom events (trigger picker merge) ------------------------
+
+  listActionTypes(): Observable<ActionTypeOption[]> {
+    return this.http.get<ActionTypeOption[]>(`${this.base}/action-types`);
+  }
 
   listCustomEventTypes(): Observable<CustomEventTypeOption[]> {
     return this.http.get<CustomEventTypeOption[]>(`${this.base}/custom-event-types`);

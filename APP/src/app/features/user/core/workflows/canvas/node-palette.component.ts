@@ -1,8 +1,16 @@
 import { CommonModule } from '@angular/common';
-import { ChangeDetectionStrategy, Component, computed, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  output,
+  signal,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { LucideAngularModule } from 'lucide-angular';
 
+import { ActionTypesStore } from './action-types.store';
 import {
   NODE_TYPES,
   PALETTE_SECTIONS,
@@ -83,7 +91,13 @@ const CATEGORY_ACCENT: Record<WorkflowNodeCategory, CategoryAccent> = {
   templateUrl: './node-palette.component.html',
 })
 export class NodePaletteComponent {
+  private readonly actionTypes = inject(ActionTypesStore);
+
   readonly query = signal('');
+
+  constructor() {
+    this.actionTypes.load();
+  }
 
   readonly sections = PALETTE_SECTIONS;
 
@@ -99,14 +113,19 @@ export class NodePaletteComponent {
 
   readonly itemsByCategory = computed<Record<WorkflowNodeCategory, WorkflowNodeType[]>>(() => {
     const q = this.query().trim().toLowerCase();
+    // Only steps the engine can run and this user may use — nothing
+    // until the engine's list arrives (`ActionTypesStore`).
+    const addable = this.actionTypes.ready()
+      ? NODE_TYPES.filter((n) => this.actionTypes.canAdd(n.type))
+      : [];
     const filtered = q
-      ? NODE_TYPES.filter(
+      ? addable.filter(
           (n) =>
             n.label.toLowerCase().includes(q) ||
             n.type.toLowerCase().includes(q) ||
             n.description.toLowerCase().includes(q),
         )
-      : NODE_TYPES;
+      : addable;
     const out = {
       trigger: [],
       send: [],
