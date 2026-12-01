@@ -34,6 +34,8 @@ from typing import Any
 
 from src.app.core.events.conditions import evaluate_safe
 from src.app.core.workflows.actions import register_action
+from src.app.shared.http.safe_request import UnsafeUrl
+from src.app.shared.http.safe_request import request as safe_request
 
 logger = logging.getLogger(__name__)
 
@@ -252,11 +254,47 @@ async def _wait_for_event_handler(session, *, run, step_run, node, context):
     )
 
 
+_DEFAULT_WEBHOOK_STATUSES: tuple[int, ...] = (200, 201, 202, 204)
+# Routing / framing headers a node may not set: they would let a
+# workflow author re-target or smuggle the request.
+_FORBIDDEN_WEBHOOK_HEADERS: frozenset[str] = frozenset(
+    {"host", "content-length", "transfer-encoding", "connection"}
+)
+
+
+def _clean_webhook_headers(raw: Any) -> dict[str, str] | None:
+    """The node's static headers, or ``None`` when they can't be sent
+    safely: not a ``{str: str}`` dict, a routing / framing / ``Proxy-*``
+    header, or CR / LF anywhere (header injection)."""
+    if not isinstance(raw, dict):
+        return None
+    cleaned: dict[str, str] = {}
+    for name, value in raw.items():
+        if not isinstance(name, str) or not isinstance(value, str):
+            return None
+        lowered = name.strip().lower()
+        if (
+            not lowered
+            or lowered in _FORBIDDEN_WEBHOOK_HEADERS
+            or lowered.startswith("proxy-")
+            or any(ch in name or ch in value for ch in "\r\n")
+        ):
+            return None
+        cleaned[name.strip()] = value
+    return cleaned
+
+
 async def _call_webhook_handler(session, *, run, step_run, node, context):
     """POST a rendered body to an external URL. Per-config behaviour
     on failure: ``on_failure='skip'`` (default) yields a
     ``skip_reason='webhook_failed'``; ``on_failure='error'`` raises
     so the engine's outer except marks the run errored.
+
+    The request goes through ``shared.http.safe_request``: a target that
+    resolves to a private / loopback / link-local / reserved address, or
+    redirects to one, is refused before any I/O reaches it. Only the
+    reply's status code is kept — never its body, so run history can't
+    be used to read an internal service.
 
     Config keys:
       * ``url``                — https-only target.
@@ -275,10 +313,15 @@ async def _call_webhook_handler(session, *, run, step_run, node, context):
     cfg = node.get("config") or {}
     url = cfg.get("url")
     method = (cfg.get("method") or "POST").upper()
-    expected = cfg.get("expected_status_codes") or [200, 201, 202, 204]
+    raw_expected = cfg.get("expected_status_codes")
+    expected = (
+        [code for code in raw_expected if isinstance(code, int)]
+        if isinstance(raw_expected, list)
+        else []
+    ) or list(_DEFAULT_WEBHOOK_STATUSES)
     on_failure = cfg.get("on_failure", "skip")
     body_template = cfg.get("body_template") or ""
-    headers = cfg.get("headers") or {}
+    headers = _clean_webhook_headers(cfg.get("headers") or {})
 
     if not isinstance(url, str) or not url.startswith("https://"):
         return ActionResult(
@@ -290,6 +333,11 @@ async def _call_webhook_handler(session, *, run, step_run, node, context):
             skip_reason="validation_failed",
             output={"skip_reason": "only_POST_supported"},
         )
+    if headers is None:
+        return ActionResult(
+            skip_reason="validation_failed",
+            output={"skip_reason": "invalid_headers"},
+        )
 
     # Render the body against the engine context.
     from src.app.core.templates.variables import resolve as render_resolve
@@ -300,46 +348,44 @@ async def _call_webhook_handler(session, *, run, step_run, node, context):
         else str(body_template)
     )
 
-    try:
-        import httpx
-    except ImportError:  # pragma: no cover — pinned dep in prod
-        return ActionResult(
-            skip_reason="channel_error",
-            output={"skip_reason": "httpx_not_installed"},
-        )
-
     request_headers = dict(headers)
     request_headers.setdefault("Content-Type", "application/json")
     request_headers.setdefault("X-Idempotency-Key", str(getattr(step_run, "id", "")) or "")
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            response = await client.post(url, content=rendered_body, headers=request_headers)
+        response = await safe_request(
+            method="POST",
+            url=url,
+            headers=request_headers,
+            content=rendered_body,
+            timeout_seconds=15.0,
+            # Only the status is kept, and a redirect would re-send the
+            # body + headers to another origin: neither is followed nor read.
+            max_response_bytes=0,
+            follow_redirects=False,
+        )
+    except UnsafeUrl:
+        return ActionResult(
+            skip_reason="validation_failed",
+            output={"skip_reason": "unsafe_webhook_url"},
+        )
     except Exception as exc:
         if on_failure == "error":
             raise
         return ActionResult(
             skip_reason="webhook_failed",
-            output={"skip_reason": "request_error", "error": str(exc)},
+            output={"skip_reason": "request_error", "error": type(exc).__name__},
         )
 
     if response.status_code not in expected:
         if on_failure == "error":
-            raise RuntimeError(f"webhook returned {response.status_code}: {response.text[:200]}")
+            raise RuntimeError(f"webhook returned {response.status_code}")
         return ActionResult(
             skip_reason="webhook_failed",
-            output={
-                "skip_reason": f"unexpected_status:{response.status_code}",
-                "response_body": response.text[:500],
-            },
+            output={"skip_reason": f"unexpected_status:{response.status_code}"},
         )
 
-    return ActionResult(
-        output={
-            "webhook_status": response.status_code,
-            "response_snippet": response.text[:200],
-        }
-    )
+    return ActionResult(output={"webhook_status": response.status_code})
 
 
 async def _notify_user_handler(session, *, run, step_run, node, context):

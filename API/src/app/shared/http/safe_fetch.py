@@ -24,6 +24,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from src.app.shared.http.safe_request import is_disallowed_ip
+
 
 class UnsafeUrlError(Exception):
     """Raised when a URL fails one of the SSRF-defence checks.
@@ -56,21 +58,14 @@ _DEFAULT_TIMEOUT: float = 30.0
 
 
 def _is_private_ip(ip_str: str) -> bool:
-    """Return True for RFC1918, loopback, link-local, multicast,
-    reserved, and unspecified addresses. Anything an internal
-    service could sit behind."""
+    """True unless ``ip_str`` is a globally routable address — the same
+    rule as :func:`shared.http.safe_request.is_disallowed_ip`, so the
+    two clients can't disagree on what is internal."""
     try:
         ip = ipaddress.ip_address(ip_str)
     except ValueError:
         return True  # unparseable — refuse defensively
-    return (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    return is_disallowed_ip(ip)
 
 
 def _resolve_host(host: str) -> list[str]:

@@ -4,10 +4,12 @@ goal / call_webhook / notify_user / log_internal_note."""
 
 from __future__ import annotations
 
+import socket
 import uuid
 from dataclasses import dataclass, field
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import text as sql_text
@@ -21,6 +23,8 @@ from src.app.core.workflows.actions import (
     resolve as resolve_action,
 )
 from src.app.shared.context import RequestContext, reset_context, set_context
+from src.app.shared.http import safe_request as safe_request_module
+from src.app.shared.http.safe_request import SafeResponse
 
 pytestmark = pytest.mark.asyncio
 
@@ -185,93 +189,59 @@ async def test_goal_handler_returns_terminal(test_db, org_id):
 # ---------------------------------------------------------------------------
 
 
-async def test_call_webhook_happy_2xx(test_db, org_id):
-    handler = resolve_action("flow_control.call_webhook")
-    run = _FakeRun(org_id=org_id, workflow_id=uuid.uuid4())
-    node = {
+def _webhook_node(**config) -> dict:
+    return {
         "id": "wh",
         "type": "flow_control.call_webhook",
-        "config": {
-            "url": "https://example.com/hook",
-            "body_template": '{"contact_id": "{{ contact.id }}"}',
-        },
-    }
-    context = {
-        "contact": {"id": "abc"},
-        "trigger_payload": {},
-        "run_state": {},
+        "config": {"url": "https://example.com/hook", "body_template": "{}", **config},
     }
 
-    class _FakeResponse:
-        status_code = 200
-        text = '{"ok": true}'
 
-    class _FakeClient:
-        def __init__(self, *a, **kw):
-            pass
+_WEBHOOK_CONTEXT = {"trigger_payload": {}, "run_state": {}, "contact": None}
 
-        async def __aenter__(self):
-            return self
 
-        async def __aexit__(self, *a):
-            return False
+def _fake_safe_request(status_code: int, calls: list[dict] | None = None):
+    """Stand-in for ``shared.http.safe_request.request`` returning a
+    response with ``status_code`` and recording each call."""
 
-        async def post(self, url, content, headers):
-            return _FakeResponse()
+    async def _request(**kwargs):
+        if calls is not None:
+            calls.append(kwargs)
+        return SafeResponse(status_code=status_code, headers={}, text="internal secret")
 
-    with patch("httpx.AsyncClient", _FakeClient):
-        result = await handler(
-            test_db,
-            run=run,
-            step_run=_FakeStepRun(),
-            node=node,
-            context=context,
-        )
+    return _request
+
+
+async def _run_webhook(test_db, org_id, node, context=_WEBHOOK_CONTEXT):
+    handler = resolve_action("flow_control.call_webhook")
+    run = _FakeRun(org_id=org_id, workflow_id=uuid.uuid4())
+    return await handler(test_db, run=run, step_run=_FakeStepRun(), node=node, context=context)
+
+
+async def test_call_webhook_happy_2xx(test_db, org_id, monkeypatch):
+    calls: list[dict] = []
+    monkeypatch.setattr(flow_module, "safe_request", _fake_safe_request(200, calls))
+    node = _webhook_node(body_template='{"contact_id": "{{ contact.id }}"}')
+
+    result = await _run_webhook(
+        test_db, org_id, node, {"contact": {"id": "abc"}, "trigger_payload": {}, "run_state": {}}
+    )
 
     assert result.skip_reason is None
-    assert result.output["webhook_status"] == 200
+    # Only the status is kept — never the reply text.
+    assert result.output == {"webhook_status": 200}
+    assert calls[0]["method"] == "POST"
+    assert calls[0]["url"] == "https://example.com/hook"
+    assert "abc" in calls[0]["content"]
 
 
-async def test_call_webhook_5xx_skips_by_default(test_db, org_id):
-    handler = resolve_action("flow_control.call_webhook")
-    run = _FakeRun(org_id=org_id, workflow_id=uuid.uuid4())
-    node = {
-        "id": "wh",
-        "type": "flow_control.call_webhook",
-        "config": {
-            "url": "https://example.com/hook",
-            "body_template": "{}",
-        },
-    }
+async def test_call_webhook_5xx_skips_by_default(test_db, org_id, monkeypatch):
+    monkeypatch.setattr(flow_module, "safe_request", _fake_safe_request(503))
 
-    class _FakeResponse:
-        status_code = 503
-        text = "service unavailable"
-
-    class _FakeClient:
-        def __init__(self, *a, **kw):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *a):
-            return False
-
-        async def post(self, url, content, headers):
-            return _FakeResponse()
-
-    with patch("httpx.AsyncClient", _FakeClient):
-        result = await handler(
-            test_db,
-            run=run,
-            step_run=_FakeStepRun(),
-            node=node,
-            context={"trigger_payload": {}, "run_state": {}, "contact": None},
-        )
+    result = await _run_webhook(test_db, org_id, _webhook_node())
 
     assert result.skip_reason == "webhook_failed"
-    assert "503" in result.output["skip_reason"]
+    assert result.output == {"skip_reason": "unexpected_status:503"}
 
 
 async def test_call_webhook_invalid_url_rejected(test_db, org_id):
@@ -290,6 +260,103 @@ async def test_call_webhook_invalid_url_rejected(test_db, org_id):
         context={"trigger_payload": {}, "run_state": {}, "contact": None},
     )
     assert result.skip_reason == "validation_failed"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://127.0.0.1/admin",
+        "https://10.0.0.5/admin",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://[::1]/",
+        "https://[::ffff:127.0.0.1]/",
+    ],
+)
+async def test_call_webhook_refuses_private_address_literals(test_db, org_id, url):
+    result = await _run_webhook(test_db, org_id, _webhook_node(url=url))
+
+    assert result.skip_reason == "validation_failed"
+    assert result.output == {"skip_reason": "unsafe_webhook_url"}
+
+
+async def test_call_webhook_refuses_host_resolving_to_private_address(test_db, org_id, monkeypatch):
+    monkeypatch.setattr(
+        safe_request_module.socket,
+        "getaddrinfo",
+        lambda *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.1.2.3", 443))],
+    )
+
+    result = await _run_webhook(test_db, org_id, _webhook_node(url="https://internal.example/"))
+
+    assert result.output == {"skip_reason": "unsafe_webhook_url"}
+
+
+async def test_call_webhook_does_not_follow_redirects(test_db, org_id, monkeypatch):
+    monkeypatch.setattr(
+        safe_request_module.socket,
+        "getaddrinfo",
+        lambda *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    seen: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(302, headers={"location": "https://169.254.169.254/latest/"})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        safe_request_module.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(_handler), **kw),
+    )
+
+    result = await _run_webhook(test_db, org_id, _webhook_node())
+
+    assert result.output == {"skip_reason": "unexpected_status:302"}
+    # Sent once, to the vetted address, with the original Host.
+    assert [str(r.url) for r in seen] == ["https://93.184.216.34/hook"]
+    assert seen[0].headers["host"] == "example.com"
+
+
+async def test_call_webhook_sends_with_empty_headers(test_db, org_id, monkeypatch):
+    calls: list[dict] = []
+    monkeypatch.setattr(flow_module, "safe_request", _fake_safe_request(200, calls))
+
+    result = await _run_webhook(test_db, org_id, _webhook_node(headers=""))
+
+    assert result.output == {"webhook_status": 200}
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        "X-Api-Key: abc",
+        {"Host": "internal.local"},
+        {"Transfer-Encoding": "chunked"},
+        {"Proxy-Authorization": "x"},
+        {"X-Api-Key": "abc\r\nX-Evil: 1"},
+        {"X-Count": 3},
+    ],
+)
+async def test_call_webhook_rejects_unsafe_headers(test_db, org_id, monkeypatch, headers):
+    calls: list[dict] = []
+    monkeypatch.setattr(flow_module, "safe_request", _fake_safe_request(200, calls))
+
+    result = await _run_webhook(test_db, org_id, _webhook_node(headers=headers))
+
+    assert result.skip_reason == "validation_failed"
+    assert result.output == {"skip_reason": "invalid_headers"}
+    assert calls == []
+
+
+async def test_call_webhook_ignores_malformed_expected_statuses(test_db, org_id, monkeypatch):
+    monkeypatch.setattr(flow_module, "safe_request", _fake_safe_request(201))
+
+    result = await _run_webhook(test_db, org_id, _webhook_node(expected_status_codes="200,201"))
+
+    assert result.skip_reason is None
+    assert result.output == {"webhook_status": 201}
 
 
 # ---------------------------------------------------------------------------

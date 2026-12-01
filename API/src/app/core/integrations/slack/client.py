@@ -12,6 +12,10 @@ template. When operators ask for rich-format Slack messages, we'll
 extend the contract to accept ``blocks: list[dict]`` too without
 breaking call sites.
 
+Only ``https://hooks.slack.com/...`` URLs are accepted: the URL comes
+from workflow config a user typed, so any other host would turn this
+into a request to an arbitrary (possibly internal) address.
+
 Timeout: 10 seconds. Workflow Send actions are queued via Celery
 so a slow Slack endpoint won't block a request thread; the
 timeout exists just to bound the worker hold-time when Slack is
@@ -21,10 +25,12 @@ flat-out down.
 from __future__ import annotations
 
 import logging
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
 
+_SLACK_WEBHOOK_HOST = "hooks.slack.com"
 _DEFAULT_TIMEOUT_SECONDS = 10.0
 _MAX_TEXT_LEN = 40000  # Slack's hard cap is ~40k chars.
 
@@ -57,6 +63,10 @@ async def post_message(
     """
     if not isinstance(webhook_url, str) or not webhook_url.startswith("https://"):
         raise SlackError("webhook_url must be an https:// URL")
+    if urlparse(webhook_url).hostname != _SLACK_WEBHOOK_HOST:
+        raise SlackError(
+            f"webhook_url must be a Slack incoming webhook (https://{_SLACK_WEBHOOK_HOST}/...)"
+        )
     if not isinstance(text, str) or not text.strip():
         raise SlackError("text must be a non-empty string")
     if len(text) > _MAX_TEXT_LEN:

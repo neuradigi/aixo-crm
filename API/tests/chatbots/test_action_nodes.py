@@ -16,16 +16,15 @@ from types import SimpleNamespace
 import pytest
 
 from src.app.core.chatbots.engine import NODE_REGISTRY
-from src.app.core.chatbots.http_client_safe import (
-    UnsafeUrl,
-    _is_private_or_reserved_ip,
-    _validate_url,
-)
 from src.app.core.chatbots.nodes.api_request import (
     _apply_captures,
     _redact_headers,
 )
-
+from src.app.shared.http.safe_request import (
+    UnsafeUrl,
+    _validate_url,
+    is_disallowed_ip,
+)
 
 # --- Registry side-effect --------------------------------------------------
 
@@ -45,33 +44,37 @@ def test_all_step9_nodes_registered() -> None:
         "10.0.0.1",
         "172.16.0.1",
         "192.168.1.1",
-        "169.254.169.254",   # AWS/GCP metadata
+        "169.254.169.254",  # AWS/GCP metadata
         "0.0.0.0",
-        "224.0.0.1",         # multicast
+        "224.0.0.1",  # multicast
         "::1",
         "fe80::1",
-        "fd00::1",           # IPv6 ULA
+        "fd00::1",  # IPv6 ULA
         "::ffff:127.0.0.1",  # IPv4-mapped IPv6 loopback
+        "100.100.100.200",  # CGNAT range — Alibaba Cloud metadata
+        "192.0.2.10",  # documentation range
+        "64:ff9b::7f00:1",  # NAT64 → 127.0.0.1
+        "2002:7f00:1::1",  # 6to4 → 127.0.0.1
     ],
 )
 def test_private_and_reserved_ips_rejected(ip_str: str) -> None:
     ip = ipaddress.ip_address(ip_str)
-    assert _is_private_or_reserved_ip(ip) is True, f"{ip_str} should be blocked"
+    assert is_disallowed_ip(ip) is True, f"{ip_str} should be blocked"
 
 
 @pytest.mark.parametrize(
     "ip_str",
     [
-        "8.8.8.8",           # Google DNS
-        "1.1.1.1",           # Cloudflare DNS
-        "104.16.132.229",    # Cloudflare edge
-        "140.82.113.4",      # GitHub
-        "2606:4700::1111",   # Cloudflare IPv6
+        "8.8.8.8",  # Google DNS
+        "1.1.1.1",  # Cloudflare DNS
+        "104.16.132.229",  # Cloudflare edge
+        "140.82.113.4",  # GitHub
+        "2606:4700::1111",  # Cloudflare IPv6
     ],
 )
 def test_public_ips_allowed(ip_str: str) -> None:
     ip = ipaddress.ip_address(ip_str)
-    assert _is_private_or_reserved_ip(ip) is False, f"{ip_str} should be allowed"
+    assert is_disallowed_ip(ip) is False, f"{ip_str} should be allowed"
 
 
 def test_http_scheme_rejected() -> None:
@@ -149,8 +152,11 @@ async def test_condition_rejects_missing_ast() -> None:
     fake_ctx = SimpleNamespace(
         session=None,
         run=SimpleNamespace(
-            id=uuid.uuid4(), org_id=uuid.uuid4(),
-            conversation_id=None, contact_id=None, lead_id=None,
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            conversation_id=None,
+            contact_id=None,
+            lead_id=None,
         ),
         bot=SimpleNamespace(id=uuid.uuid4()),
         node_id="c1",
@@ -171,8 +177,11 @@ async def test_delay_rejects_missing_duration() -> None:
     fake_ctx = SimpleNamespace(
         session=None,
         run=SimpleNamespace(
-            id=uuid.uuid4(), org_id=uuid.uuid4(),
-            conversation_id=None, contact_id=None, lead_id=None,
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            conversation_id=None,
+            contact_id=None,
+            lead_id=None,
             next_step_at=None,
         ),
         bot=SimpleNamespace(id=uuid.uuid4()),
@@ -194,8 +203,11 @@ async def test_delay_rejects_over_30_days() -> None:
     fake_ctx = SimpleNamespace(
         session=None,
         run=SimpleNamespace(
-            id=uuid.uuid4(), org_id=uuid.uuid4(),
-            conversation_id=None, contact_id=None, lead_id=None,
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            conversation_id=None,
+            contact_id=None,
+            lead_id=None,
             next_step_at=None,
         ),
         bot=SimpleNamespace(id=uuid.uuid4()),
@@ -217,8 +229,11 @@ async def test_delay_parks_with_correct_key() -> None:
     fake_ctx = SimpleNamespace(
         session=None,
         run=SimpleNamespace(
-            id=uuid.uuid4(), org_id=uuid.uuid4(),
-            conversation_id=None, contact_id=None, lead_id=None,
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            conversation_id=None,
+            contact_id=None,
+            lead_id=None,
             next_step_at=None,
         ),
         bot=SimpleNamespace(id=uuid.uuid4()),
@@ -242,8 +257,11 @@ async def test_delay_resumed_advances_via_default_edge() -> None:
     fake_ctx = SimpleNamespace(
         session=None,
         run=SimpleNamespace(
-            id=uuid.uuid4(), org_id=uuid.uuid4(),
-            conversation_id=None, contact_id=None, lead_id=None,
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            conversation_id=None,
+            contact_id=None,
+            lead_id=None,
             next_step_at=None,
         ),
         bot=SimpleNamespace(id=uuid.uuid4()),
@@ -267,8 +285,11 @@ async def test_add_tag_rejects_lead_entity() -> None:
     fake_ctx = SimpleNamespace(
         session=None,
         run=SimpleNamespace(
-            id=uuid.uuid4(), org_id=uuid.uuid4(),
-            conversation_id=None, contact_id=uuid.uuid4(), lead_id=None,
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            conversation_id=None,
+            contact_id=uuid.uuid4(),
+            lead_id=None,
         ),
         bot=SimpleNamespace(id=uuid.uuid4()),
         node_id="t1",
@@ -289,8 +310,11 @@ async def test_add_tag_rejects_invalid_operation() -> None:
     fake_ctx = SimpleNamespace(
         session=None,
         run=SimpleNamespace(
-            id=uuid.uuid4(), org_id=uuid.uuid4(),
-            conversation_id=None, contact_id=uuid.uuid4(), lead_id=None,
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            conversation_id=None,
+            contact_id=uuid.uuid4(),
+            lead_id=None,
         ),
         bot=SimpleNamespace(id=uuid.uuid4()),
         node_id="t1",
@@ -311,8 +335,11 @@ async def test_api_request_rejects_bad_method() -> None:
     fake_ctx = SimpleNamespace(
         session=None,
         run=SimpleNamespace(
-            id=uuid.uuid4(), org_id=uuid.uuid4(),
-            conversation_id=None, contact_id=None, lead_id=None,
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            conversation_id=None,
+            contact_id=None,
+            lead_id=None,
         ),
         bot=SimpleNamespace(id=uuid.uuid4()),
         node_id="a1",
@@ -333,8 +360,11 @@ async def test_api_request_rejects_missing_url() -> None:
     fake_ctx = SimpleNamespace(
         session=None,
         run=SimpleNamespace(
-            id=uuid.uuid4(), org_id=uuid.uuid4(),
-            conversation_id=None, contact_id=None, lead_id=None,
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            conversation_id=None,
+            contact_id=None,
+            lead_id=None,
         ),
         bot=SimpleNamespace(id=uuid.uuid4()),
         node_id="a1",
@@ -355,8 +385,11 @@ async def test_set_custom_field_rejects_missing_target() -> None:
     fake_ctx = SimpleNamespace(
         session=None,
         run=SimpleNamespace(
-            id=uuid.uuid4(), org_id=uuid.uuid4(),
-            conversation_id=None, contact_id=None, lead_id=None,
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            conversation_id=None,
+            contact_id=None,
+            lead_id=None,
         ),
         bot=SimpleNamespace(id=uuid.uuid4()),
         node_id="s1",

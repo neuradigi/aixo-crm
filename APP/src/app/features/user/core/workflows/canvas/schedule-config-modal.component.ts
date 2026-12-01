@@ -17,6 +17,7 @@ import { LucideAngularModule } from 'lucide-angular';
 
 import { extractApiError } from '@core/services/api-error.util';
 
+import { MobileDateTimeComponent } from '../../shared/forms/mobile-datetime.component';
 import {
   MobileSelectComponent,
   MobileSelectOption,
@@ -89,7 +90,7 @@ const CONCURRENCY_OPTIONS: ReadonlyArray<MobileSelectOption> = [
 ];
 
 function localIsoNowPlus(minutes: number): string {
-  // <input type="datetime-local"> is naive-local time (no tz). Build
+  // <crm-mobile-datetime> values are naive-local time (no tz). Build
   // in local time so the display matches the operator's wall clock —
   // `.toISOString()` would emit UTC and pre-shift the value by the
   // browser's tz offset.
@@ -112,7 +113,7 @@ function toIsoUtc(dateTimeLocal: string): string {
 function fromIsoToLocalInput(iso: string | null): string {
   if (!iso) return '';
   const d = new Date(iso);
-  // Round to nearest minute to fit the datetime-local input.
+  // Round to nearest minute to fit the date-time picker's value shape.
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
@@ -126,6 +127,7 @@ function fromIsoToLocalInput(iso: string | null): string {
     LucideAngularModule,
     ScheduleCronPreviewComponent,
     MobileSelectComponent,
+    MobileDateTimeComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './schedule-config-modal.component.html',
@@ -271,7 +273,7 @@ export class ScheduleConfigModalComponent {
       max_runs: s.max_runs,
       on_missed: s.on_missed,
       concurrency_policy: s.concurrency_policy,
-      once_at: (cfg['at'] as string) ?? '',
+      once_at: fromIsoToLocalInput((cfg['at'] as string | undefined) ?? null),
       daily_time: (cfg['time'] as string) ?? '09:00',
       weekly_days: (cfg['days'] as string[]) ?? [],
       weekly_time: (cfg['time'] as string) ?? '09:00',

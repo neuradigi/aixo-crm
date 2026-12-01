@@ -65,14 +65,10 @@
         <!-- Kind-conditional fields -->
         @switch (form.controls.schedule_kind.value) {
           @case ('once') {
-            <label class="block">
+            <div>
               <span class="mb-1 block text-[11px] font-medium text-muted">Fire once at</span>
-              <input
-                type="datetime-local"
-                formControlName="once_at"
-                class="w-full rounded border border-subtle bg-surface px-2 py-1.5 text-sm text-default"
-              />
-            </label>
+              <crm-mobile-datetime formControlName="once_at" placeholder="Pick date & time" />
+            </div>
           }
           @case ('daily') {
             <label class="block">
@@ -215,22 +211,18 @@
               Any IANA timezone. Type to filter.
             </span>
           </label>
-          <label class="block">
+          <div>
             <span class="mb-1 block text-[11px] font-medium text-muted">Starts at</span>
-            <input
-              type="datetime-local"
-              formControlName="starts_at"
-              class="w-full rounded border border-subtle bg-surface px-2 py-1.5 text-sm text-default"
-            />
-          </label>
-          <label class="block">
+            <crm-mobile-datetime formControlName="starts_at" placeholder="Pick date & time" />
+          </div>
+          <div>
             <span class="mb-1 block text-[11px] font-medium text-muted">Ends at (optional)</span>
-            <input
-              type="datetime-local"
+            <crm-mobile-datetime
               formControlName="end_at"
-              class="w-full rounded border border-subtle bg-surface px-2 py-1.5 text-sm text-default"
+              [min]="formValue().starts_at ?? ''"
+              placeholder="No end date"
             />
-          </label>
+          </div>
           <label class="block col-span-2">
             <span class="mb-1 block text-[11px] font-medium text-muted">
               Max runs (optional — schedule ends after N fires)

@@ -1,6 +1,6 @@
 """API Request node (``tasks/chatbot-builder`` Step 9 / Decision §16).
 
-Sends one HTTP request through :mod:`core.chatbots.http_client_safe`
+Sends one HTTP request through :mod:`shared.http.safe_request`
 (SSRF-hardened) and captures a fragment of the response into the
 run's ``context.api[node_id]`` so downstream nodes can reference
 ``{{api.<node_id>.field}}``.
@@ -25,7 +25,6 @@ of ``{alias: jsonpath}`` — v1 supports simple ``$.a.b.c`` shapes
 
 from __future__ import annotations
 
-import json as _json
 import logging
 from typing import Any
 
@@ -37,12 +36,14 @@ from src.app.core.chatbots.engine import (
     NodeResult,
     register_node,
 )
-from src.app.core.chatbots.http_client_safe import (
+from src.app.core.chatbots.nodes import _shared
+from src.app.shared.http.safe_request import (
     SafeResponse,
     UnsafeUrl,
+)
+from src.app.shared.http.safe_request import (
     request as safe_http_request,
 )
-from src.app.core.chatbots.nodes import _shared
 
 _NODE_TYPE = "api_request"
 _ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
@@ -67,9 +68,7 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
     # Interpolate {{variables}} in URL + headers + body before any
     # send. Same escape rules as the message nodes (control-strip
     # for JSON transport).
-    contact_data = await _shared.load_contact_data(
-        ctx.session, contact_id=ctx.run.contact_id
-    )
+    contact_data = await _shared.load_contact_data(ctx.session, contact_id=ctx.run.contact_id)
     channel = _shared.channel_of(ctx)
 
     url = channel_bridge.render_variables(
@@ -210,9 +209,7 @@ def _render_body_template(
         )
     if isinstance(template, dict):
         return {
-            k: _render_body_template(
-                v, ctx=ctx, contact_data=contact_data, channel=channel
-            )
+            k: _render_body_template(v, ctx=ctx, contact_data=contact_data, channel=channel)
             for k, v in template.items()
         }
     if isinstance(template, list):
