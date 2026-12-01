@@ -7,14 +7,16 @@ the live tier — every id a step holds must belong to the organization.
 ids come from the config models' annotations
 (:func:`actions.iter_org_refs`) and are read with one query per kind.
 A draft may still hold an id that's gone (a person who left, a deleted
-template); it can't go live until the step is fixed.
+template); it can't go live until the step is fixed. The live tier also
+refuses "Enroll in workflow" links that would make active workflows
+enroll each other in a circle (D6).
 """
 
 from __future__ import annotations
 
 import uuid
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -114,6 +116,62 @@ async def _foreign_refs(
     return foreign
 
 
+_ENROLL_TYPE = "lifecycle.enroll_in_workflow"
+
+
+def _enroll_targets(nodes: Iterable[dict]) -> set[uuid.UUID]:
+    targets: set[uuid.UUID] = set()
+    for node in nodes:
+        if node.get("type") != _ENROLL_TYPE:
+            continue
+        try:
+            targets.add(uuid.UUID(str((node.get("config") or {}).get("workflow_id"))))
+        except (ValueError, TypeError):
+            continue
+    return targets
+
+
+def _loop_from(links: dict[uuid.UUID, set[uuid.UUID]], start: uuid.UUID) -> list[uuid.UUID]:
+    """A path ``start -> ... -> start`` along enrol links, or ``[]``."""
+    stack = [[start, target] for target in links.get(start, ())]
+    seen: set[uuid.UUID] = set()
+    while stack:
+        path = stack.pop()
+        if path[-1] == start:
+            return path
+        if path[-1] in seen:
+            continue
+        seen.add(path[-1])
+        stack.extend([*path, target] for target in links.get(path[-1], ()))
+    return []
+
+
+async def _ensure_no_enroll_loop(
+    session: AsyncSession, *, org_id: uuid.UUID, workflow_id: uuid.UUID, graph: WorkflowGraph
+) -> None:
+    """Refuse a live graph whose "Enroll in workflow" steps would close
+    a circle among the org's active workflows. Holds a per-org lock
+    until the save commits, so two saves can't each add half a loop."""
+    own_targets = _enroll_targets(graph.model_dump()["nodes"])
+    if not own_targets:
+        return
+    await _da.lock_org_enroll_links(session, org_id=org_id)
+    active = await _da.list_active_workflow_graphs(session, org_id=org_id)
+    links = {wf_id: _enroll_targets(g.get("nodes") or []) for wf_id, _, g in active}
+    links[workflow_id] = own_targets
+    loop = _loop_from(links, workflow_id)
+    if not loop:
+        return
+    if len(loop) == 2:
+        raise InvalidGraph("This workflow enrolls contacts into itself, so it would never end.")
+    names = {wf_id: f"'{name}'" for wf_id, name, _ in active}
+    names[workflow_id] = "this workflow"
+    raise InvalidGraph(
+        "Turning this on would make workflows enroll each other in a loop: "
+        + " -> ".join(names[wf_id] for wf_id in loop)
+    )
+
+
 async def validate_graph_with_db(
     session: AsyncSession,
     *,
@@ -121,23 +179,26 @@ async def validate_graph_with_db(
     graph: WorkflowGraph,
     goal_node_id: str | None = None,
     live: bool = False,
+    workflow_id: uuid.UUID | None = None,
 ) -> None:
     """Pure checks in both tiers; in the live tier also the org check
-    on every id the graph holds. Raises :class:`InvalidGraph` naming
-    the node and field."""
+    on every id the graph holds and, given the ``workflow_id`` being
+    saved, the enrolment-loop check. Raises :class:`InvalidGraph`
+    naming what's wrong."""
     validate_graph(graph, goal_node_id=goal_node_id, live=live)
     if not live:
         return
     refs = _org_refs(graph, live=True)
-    if not refs:
-        return
-    foreign = await _foreign_refs(session, org_id=org_id, refs=refs)
-    if foreign:
-        first = foreign[0]
-        raise InvalidGraph(
-            f"node '{first.node.id}' ('{first.node.type}') {first.field}: "
-            "not found in this organization"
-        )
+    if refs:
+        foreign = await _foreign_refs(session, org_id=org_id, refs=refs)
+        if foreign:
+            first = foreign[0]
+            raise InvalidGraph(
+                f"node '{first.node.id}' ('{first.node.type}') {first.field}: "
+                "not found in this organization"
+            )
+    if workflow_id is not None:
+        await _ensure_no_enroll_loop(session, org_id=org_id, workflow_id=workflow_id, graph=graph)
 
 
 def _remove(config: dict, path: ConfigPath) -> None:

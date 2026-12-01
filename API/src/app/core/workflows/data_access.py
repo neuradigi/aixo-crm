@@ -53,6 +53,29 @@ async def get_workflow(
     return result.scalar_one_or_none()
 
 
+async def lock_org_enroll_links(session: AsyncSession, *, org_id: uuid.UUID) -> None:
+    """Transaction-scoped advisory lock on one org's workflow-to-workflow
+    enrolments: two saves that each add a link run one after the other,
+    so the second sees the first and a loop can't slip in between.
+    Released when the caller commits or rolls back."""
+    await session.execute(
+        sql_text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+        {"lock_key": f"workflow_enroll_links:{org_id}"},
+    )
+
+
+async def list_active_workflow_graphs(
+    session: AsyncSession, *, org_id: uuid.UUID
+) -> list[tuple[uuid.UUID, str, dict]]:
+    """``(id, name, graph)`` of every active workflow in ``org_id``."""
+    result = await session.execute(
+        select(Workflow.id, Workflow.name, Workflow.graph).where(
+            Workflow.org_id == org_id, Workflow.status == WorkflowStatus.active
+        )
+    )
+    return [(row.id, row.name, row.graph or {}) for row in result]
+
+
 async def filter_workflow_ids_in_org(
     session: AsyncSession, *, org_id: uuid.UUID, workflow_ids: list[uuid.UUID]
 ) -> list[uuid.UUID]:

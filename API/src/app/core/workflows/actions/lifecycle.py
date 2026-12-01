@@ -212,6 +212,8 @@ async def _enroll_in_workflow(session, *, run, step_run, node, context):
     target_workflow_id = _coerce_uuid(cfg.get("workflow_id"))
     if target_workflow_id is None:
         return _result_skipped("validation_failed", reason="missing_workflow_id")
+    if target_workflow_id == run.workflow_id:
+        return _result_skipped("validation_failed", reason="self_enroll")
 
     target = await workflows_da.get_workflow(
         session, org_id=run.org_id, workflow_id=target_workflow_id

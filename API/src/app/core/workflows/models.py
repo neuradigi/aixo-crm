@@ -577,6 +577,12 @@ class WorkflowRun(Base, TenantScoped):
     )
     next_step_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # tasks/workflow-builder-contract D6 — workflow hops that led to this
+    # run (0 = started by a person, a schedule or an outside event).
+    # Server-set by ``engine.start_run``; past the limit a run is stopped.
+    chain_depth: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=sql_text("0")
+    )
     # workflow-scheduling Step 1 — audit dimension answering
     # "what caused this run?" Event dispatch, schedule fire, or
     # operator "Run now" click. Backfilled to 'event' for pre-

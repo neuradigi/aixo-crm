@@ -74,14 +74,21 @@ async def _make_workflow(
     goal_node_id: str | None = "g1",
     name: str | None = None,
 ) -> Workflow:
-    """Insert a workflow row directly. Bypasses validate_graph_with_db
-    so A/B test fixtures can compose minimal rows."""
+    """Insert a workflow row directly with the smallest graph that can
+    go live (trigger -> goal) — pairing activates both through the
+    normal go-live checks."""
     wf = Workflow(
         org_id=org_id,
         name=name or f"WF-{uuid.uuid4().hex[:6]}",
         status=status,
         current_version=1,
-        graph={"nodes": [], "edges": []},
+        graph={
+            "nodes": [
+                {"id": "t1", "type": "trigger", "config": {"event_type": "lead.created"}},
+                {"id": "g1", "type": "flow_control.goal", "config": {"name": "Won"}},
+            ],
+            "edges": [{"id": "e1", "source": "t1", "target": "g1", "label": None}],
+        },
         goal_node_id=goal_node_id,
         enabled_event_types=enabled_event_types or ["lead.created"],
     )

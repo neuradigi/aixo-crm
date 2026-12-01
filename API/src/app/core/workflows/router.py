@@ -1119,6 +1119,7 @@ async def pair_workflow_ab_endpoint(
             holdback_seconds=payload.holdback_seconds,
             metric=payload.metric,
             min_runs_per_variant=payload.min_runs_per_variant,
+            caller_role_id=user.role_id,
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc

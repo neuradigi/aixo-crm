@@ -388,6 +388,7 @@ async def update_workflow(
             graph=new_graph_obj,
             goal_node_id=goal,
             live=live,
+            workflow_id=workflow.id,
         )
         if live:
             await _ensure_step_permissions(
@@ -529,6 +530,7 @@ async def _transition_status_in_session(
             graph=graph,
             goal_node_id=workflow.goal_node_id,
             live=True,
+            workflow_id=workflow.id,
         )
         await _ensure_step_permissions(session, graph=graph, caller_role_id=caller_role_id)
 
@@ -774,6 +776,7 @@ async def rollback_workflow(
         graph=graph_obj,
         goal_node_id=workflow.goal_node_id,
         live=live,
+        workflow_id=workflow.id,
     )
     if live:
         await _ensure_step_permissions(session, graph=graph_obj, caller_role_id=caller_role_id)
@@ -881,8 +884,10 @@ async def pair_for_ab(
     holdback_seconds: int,
     metric: str,
     min_runs_per_variant: int,
+    caller_role_id: uuid.UUID | None = None,
 ) -> tuple[Workflow, Workflow]:
-    """Pair two drafts as an A/B test + flip both to active.
+    """Pair two drafts as an A/B test + flip both to active (through
+    the same go-live checks as activating each one).
 
     Refuses (via :class:`InvalidGraph`) when:
 
@@ -939,8 +944,14 @@ async def pair_for_ab(
         wf.ab_test_min_runs_per_variant = min_runs_per_variant
         wf.ab_test_winner_workflow_id = None
         wf.ab_test_decided_at = None
-        wf.status = WorkflowStatus.active
         wf.updated_by_user_id = user_id
+        await _transition_status_in_session(
+            session,
+            workflow=wf,
+            org_id=org_id,
+            new_status=WorkflowStatus.active,
+            caller_role_id=caller_role_id,
+        )
 
     await session.commit()
     await session.refresh(primary)

@@ -61,6 +61,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -86,6 +87,24 @@ from src.app.core.workflows.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+#: Loop guard (``tasks/workflow-builder-contract`` D6). A run started
+#: while another run's step executes — by an event that step published,
+#: or by "Enroll in workflow" — is one hop deeper than that run. A run
+#: deeper than this is recorded as stopped instead of running.
+MAX_CHAIN_DEPTH = 5
+_LOOP_STOPPED = (
+    f"Stopped: workflows started each other more than {MAX_CHAIN_DEPTH} times "
+    "in a row (loop guard)."
+)
+
+#: Chain depth of the run whose step is executing, ``None`` outside a
+#: step. The event bus delivers in-process, so a run started by an
+#: event that step published reads its parent's depth here. Loops
+#: through outside systems (webhook → external app → CRM API) start
+#: again at 0.
+_running_chain_depth: ContextVar[int | None] = ContextVar("workflow_chain_depth", default=None)
 
 
 # Node-type prefixes the engine recognises for routing.
@@ -214,6 +233,7 @@ async def start_run(
         # uses this to preview what a real fire would do.
         return _dry_walk(workflow=workflow, start_node_id=trigger_node["id"])
 
+    parent_depth = _running_chain_depth.get()
     run = WorkflowRun(
         org_id=workflow.org_id,
         workflow_id=workflow.id,
@@ -224,10 +244,27 @@ async def start_run(
         status=WorkflowRunStatus.pending,
         current_node_id=trigger_node["id"],
         state={},
+        chain_depth=0 if parent_depth is None else parent_depth + 1,
     )
+    if run.chain_depth > MAX_CHAIN_DEPTH:
+        # Recorded, so the stop shows in run history; never scheduled.
+        run.status = WorkflowRunStatus.canceled
+        run.outcome = WorkflowRunOutcome.canceled
+        run.current_node_id = None
+        run.error = _LOOP_STOPPED
+        run.completed_at = datetime.now(UTC)
     _da.insert_run(session, run)
     await session.commit()
     await session.refresh(run)
+    if run.status == WorkflowRunStatus.canceled:
+        logger.warning(
+            "workflows.engine.start_run loop_guard org=%s workflow=%s run=%s depth=%s",
+            workflow.org_id,
+            workflow.id,
+            run.id,
+            run.chain_depth,
+        )
+        return run
 
     _schedule_process_step(run.id)
     logger.info(
@@ -331,17 +368,22 @@ async def _execute_current_node(session: AsyncSession, run: WorkflowRun) -> dict
     await session.commit()
     await session.refresh(step_run)
 
-    # Resolve + execute the action handler.
+    # Resolve + execute the action handler. Runs it starts (events it
+    # publishes, enrolments) inherit this run's chain depth + 1.
     try:
         handler = _resolve_handler_for_node(node)
         context = await _build_handler_context(session, run)
-        result = await handler(
-            session,
-            run=run,
-            step_run=step_run,
-            node=node,
-            context=context,
-        )
+        depth_token = _running_chain_depth.set(run.chain_depth)
+        try:
+            result = await handler(
+                session,
+                run=run,
+                step_run=step_run,
+                node=node,
+                context=context,
+            )
+        finally:
+            _running_chain_depth.reset(depth_token)
     except ActionNotRegistered as exc:
         return await _finalize_step_error(session, run=run, step_run=step_run, error=str(exc))
     except Exception as exc:
