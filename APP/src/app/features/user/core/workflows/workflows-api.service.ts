@@ -35,6 +35,8 @@ export interface WorkflowGraph {
     id: string;
     type: string;
     position?: { x: number; y: number };
+    /** Display name shown on the canvas card (not a step setting). */
+    label?: string | null;
     config?: Record<string, unknown>;
   }>;
   edges: Array<{

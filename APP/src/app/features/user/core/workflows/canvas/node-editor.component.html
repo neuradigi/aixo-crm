@@ -9,6 +9,7 @@
         type="text"
         [ngModel]="displayLabel()"
         (ngModelChange)="onLabelChange($event)"
+        maxlength="200"
         class="flex-1 min-w-0 text-sm font-medium text-default bg-transparent border-b border-transparent focus:border-subtle focus:outline-none px-1"
       />
       <button
@@ -155,13 +156,6 @@
         }
         @case ('create_appointment') {
           <app-create-appointment-editor
-            [node]="node()"
-            (configChange)="onConfigChange($event)"
-            (validityChange)="onValidityChange($event)"
-          />
-        }
-        @case ('create_quote') {
-          <app-create-quote-editor
             [node]="node()"
             (configChange)="onConfigChange($event)"
             (validityChange)="onValidityChange($event)"

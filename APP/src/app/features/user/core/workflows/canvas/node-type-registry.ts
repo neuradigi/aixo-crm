@@ -15,12 +15,11 @@
  * `Workflow`, `Mail`, `Send`, `Bell`, `Clock`, `Filter`, `Webhook`,
  * etc., so adding a new icon here requires registering it there too.
  *
- * Backend parity: every type listed here MUST be registered in
- * `core/workflows/actions/{send,record,routing,tag_lifecycle,
- * flow_control}.py` — the engine's `resolve_action` raises
- * `ActionNotRegistered` when a workflow references an unknown type.
- * The `trigger` type is special-cased and shares the single registered
- * `trigger` handler from `core/workflows/actions/trigger.py`.
+ * Backend parity: every `type` here is the engine's registered name
+ * (`register_action` in `core/workflows/actions/*.py`). Labels and
+ * icons live here; whether a step can be added comes from
+ * `GET /workflows/action-types` (`ActionTypesStore`). A saved node
+ * the engine doesn't register renders the editor's "can't run" panel.
  */
 export type WorkflowNodeCategory =
   | 'trigger'
@@ -150,11 +149,11 @@ const SEND_NODES: WorkflowNodeType[] = [
   },
 ];
 
-// --- Record actions (8) -------------------------------------------------
+// --- Record actions (6) -------------------------------------------------
 
 const RECORD_NODES: WorkflowNodeType[] = [
   {
-    type: 'record.update_contact',
+    type: 'record.update_contact_field',
     category: 'record',
     label: 'Update contact field',
     description: 'Set / clear a field on the contact (incl. custom_data).',
@@ -164,21 +163,11 @@ const RECORD_NODES: WorkflowNodeType[] = [
     outputs: [{ label: null, display: 'out' }],
   },
   {
-    type: 'record.update_lead',
+    type: 'record.update_lead_field',
     category: 'record',
     label: 'Update lead field',
     description: 'Set / clear a field on the lead (incl. pipeline_stage).',
     icon: 'PenSquare',
-    colorClass: 'bg-surface-2 border-subtle',
-    inputPorts: 1,
-    outputs: [{ label: null, display: 'out' }],
-  },
-  {
-    type: 'record.update_appointment',
-    category: 'record',
-    label: 'Update appointment field',
-    description: 'Patch fields on the appointment that triggered the run.',
-    icon: 'CalendarCog',
     colorClass: 'bg-surface-2 border-subtle',
     inputPorts: 1,
     outputs: [{ label: null, display: 'out' }],
@@ -209,16 +198,6 @@ const RECORD_NODES: WorkflowNodeType[] = [
     label: 'Create appointment',
     description: 'Book an appointment on the assigned rep’s calendar.',
     icon: 'CalendarPlus',
-    colorClass: 'bg-amber-500/10 border-amber-500/30',
-    inputPorts: 1,
-    outputs: [{ label: null, display: 'out' }],
-  },
-  {
-    type: 'record.create_quote',
-    category: 'record',
-    label: 'Create quote',
-    description: 'Generate a quote document and email it to the contact.',
-    icon: 'Receipt',
     colorClass: 'bg-amber-500/10 border-amber-500/30',
     inputPorts: 1,
     outputs: [{ label: null, display: 'out' }],
@@ -290,11 +269,11 @@ const ROUTING_NODES: WorkflowNodeType[] = [
   },
 ];
 
-// --- Tagging + lifecycle (13) -------------------------------------------
+// --- Tagging + lifecycle (11) -------------------------------------------
 
 const TAG_LIFECYCLE_NODES: WorkflowNodeType[] = [
   {
-    type: 'tag.add',
+    type: 'tagging.add_tag',
     category: 'tag_lifecycle',
     label: 'Add tag',
     description: 'Add a tag to the contact / lead.',
@@ -304,7 +283,7 @@ const TAG_LIFECYCLE_NODES: WorkflowNodeType[] = [
     outputs: [{ label: null, display: 'out' }],
   },
   {
-    type: 'tag.remove',
+    type: 'tagging.remove_tag',
     category: 'tag_lifecycle',
     label: 'Remove tag',
     description: 'Remove a tag from the contact / lead.',
@@ -314,7 +293,7 @@ const TAG_LIFECYCLE_NODES: WorkflowNodeType[] = [
     outputs: [{ label: null, display: 'out' }],
   },
   {
-    type: 'list.add',
+    type: 'tagging.add_to_list',
     category: 'tag_lifecycle',
     label: 'Add to list',
     description: 'Add the contact to a static contact group.',
@@ -324,7 +303,7 @@ const TAG_LIFECYCLE_NODES: WorkflowNodeType[] = [
     outputs: [{ label: null, display: 'out' }],
   },
   {
-    type: 'list.remove',
+    type: 'tagging.remove_from_list',
     category: 'tag_lifecycle',
     label: 'Remove from list',
     description: 'Remove the contact from a static contact group.',
@@ -334,7 +313,7 @@ const TAG_LIFECYCLE_NODES: WorkflowNodeType[] = [
     outputs: [{ label: null, display: 'out' }],
   },
   {
-    type: 'lifecycle.set_score',
+    type: 'tagging.set_lead_score',
     category: 'tag_lifecycle',
     label: 'Set lead score',
     description: 'Set the lead score to a literal value or delta.',
@@ -364,27 +343,7 @@ const TAG_LIFECYCLE_NODES: WorkflowNodeType[] = [
     outputs: [{ label: null, display: 'out' }],
   },
   {
-    type: 'lifecycle.block',
-    category: 'tag_lifecycle',
-    label: 'Block contact',
-    description: 'Add the contact’s number / email to the org block list.',
-    icon: 'Ban',
-    colorClass: 'bg-red-500/10 border-red-500/30',
-    inputPorts: 1,
-    outputs: [{ label: null, display: 'out' }],
-  },
-  {
-    type: 'lifecycle.archive',
-    category: 'tag_lifecycle',
-    label: 'Archive contact',
-    description: 'Hide the contact from active lists / search.',
-    icon: 'Archive',
-    colorClass: 'bg-surface-2 border-subtle',
-    inputPorts: 1,
-    outputs: [{ label: null, display: 'out' }],
-  },
-  {
-    type: 'lifecycle.enroll_workflow',
+    type: 'lifecycle.enroll_in_workflow',
     category: 'tag_lifecycle',
     label: 'Enrol in workflow',
     description: 'Enrol the contact in another workflow.',
@@ -394,7 +353,7 @@ const TAG_LIFECYCLE_NODES: WorkflowNodeType[] = [
     outputs: [{ label: null, display: 'out' }],
   },
   {
-    type: 'lifecycle.enroll_sequence',
+    type: 'lifecycle.enroll_in_sequence',
     category: 'tag_lifecycle',
     label: 'Enrol in sequence',
     description: 'Enrol the contact in an email drip sequence.',
@@ -404,7 +363,7 @@ const TAG_LIFECYCLE_NODES: WorkflowNodeType[] = [
     outputs: [{ label: null, display: 'out' }],
   },
   {
-    type: 'lifecycle.remove_workflow',
+    type: 'lifecycle.remove_from_workflow',
     category: 'tag_lifecycle',
     label: 'Remove from workflow',
     description: 'Cancel any active run of the chosen workflow for this contact.',
@@ -414,7 +373,7 @@ const TAG_LIFECYCLE_NODES: WorkflowNodeType[] = [
     outputs: [{ label: null, display: 'out' }],
   },
   {
-    type: 'lifecycle.remove_sequence',
+    type: 'lifecycle.remove_from_sequence',
     category: 'tag_lifecycle',
     label: 'Remove from sequence',
     description: 'Cancel the contact’s active drip-sequence enrolment.',
@@ -524,10 +483,8 @@ const FLOW_CONTROL_NODES: WorkflowNodeType[] = [
 
 // --- Internal-note flow control variant ---------------------------------
 //
-// Step 11 ships `flow_control.log_internal_note` as a 14th tag-lifecycle
-// action. Kept in flow_control here to match the spec's "13 tagging +
-// lifecycle, 8 flow control" split (13 + 8 = 21 + 5 + 8 + 1 = ... 7 =
-// 42 nodes total).
+// `flow_control.log_internal_note` sits with the tag / lifecycle steps
+// in the palette.
 const INTERNAL_NOTE_NODE: WorkflowNodeType = {
   type: 'flow_control.log_internal_note',
   category: 'tag_lifecycle',

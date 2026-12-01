@@ -320,15 +320,13 @@ export class WorkflowCanvasPageComponent {
 
   /** Nodes whose typed editor has flagged the config as invalid
    *  (missing required field, unresolvable template, etc.). Populated
-   *  by each editor via `onValidityChange` → `state.updateNodeConfig
-   *  ({__valid: false})`. Drives the toolbar's issue-chip so the
-   *  operator sees at a glance how many steps still need work. */
-  readonly invalidNodes = computed<CanvasNode[]>(() =>
-    this.state.nodes().filter((n) => {
-      const cfg = n.config as Record<string, unknown> | undefined;
-      return cfg?.['__valid'] === false;
-    }),
-  );
+   *  by each editor via `onValidityChange` → `state.setNodeValidity`.
+   *  Drives the toolbar's issue-chip so the operator sees at a glance
+   *  how many steps still need work. */
+  readonly invalidNodes = computed<CanvasNode[]>(() => {
+    const invalid = this.state.invalidNodeIds();
+    return this.state.nodes().filter((n) => invalid.has(n.id));
+  });
 
   /** Toolbar issue-chip click — jump the camera to the first invalid
    *  node and open its inspector. If the canvas is scrolled/zoomed
@@ -1019,10 +1017,12 @@ export class WorkflowCanvasPageComponent {
     canvas: CursorPoint;
   } | null>(null);
 
-  // Single-node clipboard (type + config) shared by Copy → Paste.
-  private readonly clipboard = signal<{ type: string; config: Record<string, unknown> } | null>(
-    null,
-  );
+  // Single-node clipboard (type + label + config) shared by Copy → Paste.
+  private readonly clipboard = signal<{
+    type: string;
+    label: string | null;
+    config: Record<string, unknown>;
+  } | null>(null);
 
   readonly contextMenuItems = computed<ContextMenuItem[]>(() => {
     const ctx = this.contextMenu();
@@ -1090,6 +1090,7 @@ export class WorkflowCanvasPageComponent {
           if (node) {
             this.clipboard.set({
               type: node.type,
+              label: node.label ?? null,
               config: { ...((node.config as Record<string, unknown>) ?? {}) },
             });
           }
@@ -1121,7 +1122,7 @@ export class WorkflowCanvasPageComponent {
           this.state.addNode(
             clip.type,
             { x: ctx.canvas.x - NODE_WIDTH / 2, y: ctx.canvas.y - NODE_HEIGHT / 2 },
-            { config: clip.config },
+            { label: clip.label ?? undefined, config: clip.config },
           );
         }
         break;

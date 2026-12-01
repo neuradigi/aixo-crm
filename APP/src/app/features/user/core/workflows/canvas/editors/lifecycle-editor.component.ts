@@ -15,10 +15,9 @@ const CONVERSION_REASON_OPTIONS: ReadonlyArray<MobileSelectOption> = [
 ];
 
 /**
- * Covers 4 lifecycle node types: `lifecycle.mark_converted`,
- * `lifecycle.mark_unsubscribed`, `lifecycle.block`,
- * `lifecycle.archive`. Each takes an optional reason note;
- * `mark_converted` additionally takes a `conversion_reason` enum.
+ * Covers `lifecycle.mark_converted` and `lifecycle.mark_unsubscribed`.
+ * Each takes an optional reason note; `mark_converted` additionally
+ * takes a `conversion_reason` enum.
  */
 
 @Component({

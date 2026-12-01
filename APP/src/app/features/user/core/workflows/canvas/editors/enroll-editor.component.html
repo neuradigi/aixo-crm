@@ -1,8 +1,7 @@
 <div class="space-y-3">
   <div>
     <label class="block text-[11px] font-medium text-muted mb-1">
-      {{ isEnroll() ? 'Enrol in' : 'Remove from' }}
-      {{ isWorkflow() ? 'workflow' : 'email sequence' }}
+      {{ isEnroll() ? 'Enrol in' : 'Remove from' }} workflow
     </label>
     <input
       type="text"
@@ -16,8 +15,7 @@
     } @else {
       <p class="text-[10px] text-muted mt-1">
         @if (isEnroll()) {
-          The contact will be enrolled in the
-          {{ isWorkflow() ? 'workflow' : 'sequence' }} with this UUID.
+          The contact will be enrolled in the workflow with this UUID.
         } @else {
           Any active enrolment of this contact in the target is cancelled.
         }

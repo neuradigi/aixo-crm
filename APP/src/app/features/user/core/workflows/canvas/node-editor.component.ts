@@ -13,7 +13,6 @@ import { BranchEditorComponent } from './editors/branch-editor.component';
 import { CreateAppointmentEditorComponent } from './editors/create-appointment-editor.component';
 import { CreateInvoiceEditorComponent } from './editors/create-invoice-editor.component';
 import { CreateNoteEditorComponent } from './editors/create-note-editor.component';
-import { CreateQuoteEditorComponent } from './editors/create-quote-editor.component';
 import { CreateTaskEditorComponent } from './editors/create-task-editor.component';
 import { EnrollEditorComponent } from './editors/enroll-editor.component';
 import { GoalEditorComponent } from './editors/goal-editor.component';
@@ -38,14 +37,14 @@ import { WebhookEditorComponent } from './editors/webhook-editor.component';
 /**
  * Right-drawer body — switches on `node.type` and renders the
  * matching typed sub-editor. Header collects the node label, the
- * "Disconnect" / "Delete" actions; body delegates to one of 27 sub-
- * editors covering all 42 node types.
+ * "Disconnect" / "Delete" actions; body delegates to the typed
+ * sub-editor for the node type.
  *
  * The component is the single bridge between the per-editor child IO
  * (`configChange`, `validityChange`) and the canvas state service —
  * children stay pure. Config patches merge via
- * `state.updateNodeConfig`; validity stamps `__valid` on the node's
- * config so the SVG node card can render the red validation dot.
+ * `state.updateNodeConfig`; validity goes to `state.setNodeValidity`
+ * (screen-only) so the SVG node card can render the red validation dot.
  */
 
 @Component({
@@ -60,7 +59,6 @@ import { WebhookEditorComponent } from './editors/webhook-editor.component';
     CreateAppointmentEditorComponent,
     CreateInvoiceEditorComponent,
     CreateNoteEditorComponent,
-    CreateQuoteEditorComponent,
     CreateTaskEditorComponent,
     EnrollEditorComponent,
     GoalEditorComponent,
@@ -107,15 +105,14 @@ export class NodeEditorComponent {
   }
 
   readonly displayLabel = computed<string>(() => {
-    const cfg = this.node().config as Record<string, unknown> | undefined;
-    return (cfg?.['label'] as string) ?? this.nodeType()?.label ?? this.node().type;
+    return this.node().label ?? this.nodeType()?.label ?? this.node().type;
   });
 
   /** Returns the right editor key for the `@switch` dispatch. Groups
-   *  related types (e.g. all `record.update_*` → 'update_field';
-   *  `tag.*` + `list.*` + `lifecycle.set_score` → 'tagging';
-   *  4 lifecycle marker types → 'lifecycle'; 4 enroll/remove types →
-   *  'enroll') so the dispatcher stays compact. */
+   *  related types (the two update-field types → 'update_field';
+   *  `tagging.*` → 'tagging'; the two lifecycle markers → 'lifecycle';
+   *  enroll in / remove from workflow → 'enroll') so the dispatcher
+   *  stays compact. Keys are the engine's registered type names. */
   readonly editorKey = computed<string>(() => {
     const t = this.node().type;
     if (t === 'trigger' || t.startsWith('trigger.')) return 'trigger';
@@ -126,38 +123,21 @@ export class NodeEditorComponent {
     if (t === 'send.instagram') return 'send_ig';
     if (t === 'send.push') return 'send_push';
     if (t === 'send.slack') return 'send_slack';
-    if (t.startsWith('record.update_')) return 'update_field';
+    if (t === 'record.update_contact_field' || t === 'record.update_lead_field') {
+      return 'update_field';
+    }
     if (t === 'record.create_task') return 'create_task';
     if (t === 'record.create_note' || t === 'flow_control.log_internal_note') {
       return 'create_note';
     }
     if (t === 'record.create_appointment') return 'create_appointment';
-    if (t === 'record.create_quote') return 'create_quote';
     if (t === 'record.create_invoice') return 'create_invoice';
     if (t.startsWith('routing.')) return 'routing';
-    if (
-      t === 'tag.add' ||
-      t === 'tag.remove' ||
-      t === 'list.add' ||
-      t === 'list.remove' ||
-      t === 'lifecycle.set_score'
-    ) {
-      return 'tagging';
-    }
-    if (
-      t === 'lifecycle.mark_converted' ||
-      t === 'lifecycle.mark_unsubscribed' ||
-      t === 'lifecycle.block' ||
-      t === 'lifecycle.archive'
-    ) {
+    if (t.startsWith('tagging.')) return 'tagging';
+    if (t === 'lifecycle.mark_converted' || t === 'lifecycle.mark_unsubscribed') {
       return 'lifecycle';
     }
-    if (
-      t === 'lifecycle.enroll_workflow' ||
-      t === 'lifecycle.enroll_sequence' ||
-      t === 'lifecycle.remove_workflow' ||
-      t === 'lifecycle.remove_sequence'
-    ) {
+    if (t === 'lifecycle.enroll_in_workflow' || t === 'lifecycle.remove_from_workflow') {
       return 'enroll';
     }
     if (t === 'flow_control.wait') return 'wait';
@@ -174,7 +154,7 @@ export class NodeEditorComponent {
   // --- header actions -------------------------------------------------
 
   onLabelChange(value: string): void {
-    this.state.updateNodeConfig(this.node().id, { label: value });
+    this.state.setNodeLabel(this.node().id, value);
   }
 
   onDuplicate(): void {
@@ -209,8 +189,6 @@ export class NodeEditorComponent {
   }
 
   onValidityChange(valid: boolean): void {
-    const current = this.node().config?.['__valid'];
-    if (current === valid) return;
-    this.state.updateNodeConfig(this.node().id, { __valid: valid });
+    this.state.setNodeValidity(this.node().id, valid);
   }
 }

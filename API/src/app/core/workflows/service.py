@@ -1152,7 +1152,13 @@ async def get_run_detail(
     for step in step_runs:
         node = nodes_by_id.get(step.node_id) or {}
         config = node.get("config") or {}
-        label = config.get("label") or config.get("name") or config.get("title") or step.node_id
+        label = (
+            node.get("label")
+            or config.get("label")
+            or config.get("name")
+            or config.get("title")
+            or step.node_id
+        )
         # Validate via the Pydantic schema so enum values coerce to
         # their string forms + the FastAPI encoder sees a plain dict
         # (not the SQLAlchemy ORM object).

@@ -342,7 +342,7 @@
       </div>
 
       <!-- Validation-issue chip — count of nodes whose typed editor
-           flagged `config.__valid === false`. Click to camera-focus +
+           flagged missing settings (`state.invalidNodeIds`). Click to camera-focus +
            select the first bad one so the operator lands on the
            problem instead of hunting for a small red dot on the
            canvas. Hidden when everything is clean. -->
@@ -606,6 +606,7 @@
                 appWorkflowNode
                 [node]="node"
                 [selected]="state.selectedNodeId() === node.id"
+                [invalid]="state.invalidNodeIds().has(node.id)"
                 (cardPointerDown)="onNodePointerDown($event)"
                 (selectNode)="onNodeSelect($event)"
                 (nodeContextMenu)="onNodeContextMenu($event)"

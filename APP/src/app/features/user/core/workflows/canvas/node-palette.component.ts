@@ -25,7 +25,7 @@ import {
  * `drop` handler can introspect what was dropped.
  *
  * A small search box at the top filters across all categories — the
- * 42-item list isn't huge but the filter helps once operators learn
+ * step list isn't huge but the filter helps once operators learn
  * the type names by heart.
  */
 

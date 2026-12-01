@@ -8,11 +8,11 @@
  *                      `node.config` via `CanvasStateService.updateNodeConfig`.
  *   `(validityChange)` — `true` when every required field is present /
  *                        valid; `false` when the node should show the red
- *                        validation dot. The parent stamps
- *                        `node.config.__valid` so the node card reflects.
+ *                        validation dot. The parent passes it to
+ *                        `CanvasStateService.setNodeValidity` (screen-only).
  *
- * The dispatcher (`node-editor.component`) maps `node.type` to one of
- * 27 sub-editors. Each sub-editor is purely presentational — no DB,
+ * The dispatcher (`node-editor.component`) maps `node.type` to its
+ * sub-editor. Each sub-editor is purely presentational — no DB,
  * no HTTP except read-side picker components.
  */
 

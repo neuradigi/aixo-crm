@@ -80,9 +80,9 @@ const DEFAULT_NODE_STYLE: CanvasNodeStyle = CANVAS_NODE_STYLE.flow_control;
  * edge, and on release hit-tests for a `[data-wf-node-id]` card (only
  * nodes with an input port carry the attribute).
  *
- * Validation marker: small red dot in the corner when
- * `node.config.__valid === false`. Step 15's node editor sets this
- * when required fields are missing.
+ * Validation marker: small red dot in the corner when `invalid` is
+ * set — the canvas page passes `state.invalidNodeIds()`, which the
+ * node editor fills when required fields are missing.
  */
 
 export const NODE_WIDTH = 220;
@@ -141,7 +141,7 @@ export const NODE_HEADER = 30;
         <div class="flex items-center gap-2 px-3 h-full text-xs font-semibold text-zinc-900">
           <lucide-icon [name]="icon()" [class]="'w-3.5 h-3.5 ' + style().iconColor"></lucide-icon>
           <span class="truncate flex-1">{{ displayName() }}</span>
-          @if (validationFailed()) {
+          @if (invalid()) {
             <span
               title="Configuration incomplete"
               class="inline-block w-2 h-2 rounded-full bg-red-500 shrink-0"
@@ -209,6 +209,7 @@ export class WorkflowNodeComponent {
 
   readonly node = input.required<CanvasNode>();
   readonly selected = input<boolean>(false);
+  readonly invalid = input<boolean>(false);
 
   readonly outputPortDown = output<{
     nodeId: string;
@@ -225,8 +226,7 @@ export class WorkflowNodeComponent {
   readonly hasInputPort = computed(() => (this.nodeType()?.inputPorts ?? 1) > 0);
   readonly icon = computed(() => this.nodeType()?.icon ?? 'Box');
   readonly displayName = computed(() => {
-    const cfg = this.node().config as Record<string, unknown> | undefined;
-    const label = cfg?.['label'];
+    const label = this.node().label;
     if (typeof label === 'string' && label.trim() !== '') {
       return label;
     }
@@ -300,11 +300,6 @@ export class WorkflowNodeComponent {
     const pos = this.node().position ?? { x: 0, y: 0 };
     return `translate(${pos.x}, ${pos.y})`;
   });
-  readonly validationFailed = computed(() => {
-    const cfg = this.node().config as Record<string, unknown> | undefined;
-    return cfg?.['__valid'] === false;
-  });
-
   outputPortX(index: number, total: number): number {
     if (total <= 1) return this.WIDTH / 2;
     const usable = this.WIDTH - 40;

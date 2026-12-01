@@ -8,9 +8,10 @@ import {
 } from '../../../shared/forms/mobile-select.component';
 import { CanvasNode } from '../canvas-state.service';
 
-/** Handles all three `record.update_contact` / `record.update_lead` /
- *  `record.update_appointment` types. The dispatcher passes the right
- *  node — entity is inferred from `node.type` and not editable here. */
+/** Handles `record.update_contact_field` and `record.update_lead_field`.
+ *  The dispatcher passes the right node — entity is inferred from
+ *  `node.type` and not editable here. Writes `field_path`, the key the
+ *  engine reads. */
 
 const VALUE_SOURCES = [
   { value: 'literal', label: 'Literal value' },
@@ -36,15 +37,11 @@ export class UpdateFieldEditorComponent {
     this.valueSources.map((s) => ({ value: s.value, label: s.label })),
   );
 
-  readonly entity = computed<string>(() => {
-    const type = this.node().type;
-    if (type === 'record.update_contact') return 'contact';
-    if (type === 'record.update_lead') return 'lead';
-    if (type === 'record.update_appointment') return 'appointment';
-    return 'contact';
-  });
+  readonly entity = computed<string>(() =>
+    this.node().type === 'record.update_lead_field' ? 'lead' : 'contact',
+  );
 
-  readonly fieldKey = computed<string>(() => (this.node().config?.['field_key'] as string) ?? '');
+  readonly fieldKey = computed<string>(() => (this.node().config?.['field_path'] as string) ?? '');
 
   readonly valueSource = computed<string>(
     () => (this.node().config?.['value_source'] as string) ?? 'literal',
@@ -59,7 +56,7 @@ export class UpdateFieldEditorComponent {
   }
 
   onFieldKeyChange(v: string): void {
-    this.configChange.emit({ field_key: v });
+    this.configChange.emit({ field_path: v });
   }
   onValueSourceChange(v: string): void {
     this.configChange.emit({ value_source: v });

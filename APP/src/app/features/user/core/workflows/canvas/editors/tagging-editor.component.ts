@@ -15,9 +15,10 @@ const SCORE_MODE_OPTIONS: ReadonlyArray<MobileSelectOption> = [
 ];
 
 /**
- * Handles 5 nodes that share the same "pick a label, optionally a delta"
- * shape: `tag.add`, `tag.remove`, `list.add`, `list.remove`,
- * `lifecycle.set_score`. The dispatcher passes the node, the editor
+ * Handles the `tagging.*` steps that share the same "pick a label,
+ * optionally a delta" shape: `tagging.add_tag`, `tagging.remove_tag`,
+ * `tagging.add_to_list`, `tagging.remove_from_list`,
+ * `tagging.set_lead_score`. The dispatcher passes the node, the editor
  * picks the right inputs from `node.type`.
  */
 
@@ -45,11 +46,11 @@ export class TaggingEditorComponent {
   constructor() {
     effect(() => {
       const t = this.type();
-      if (t === 'tag.add' || t === 'tag.remove') {
+      if (t === 'tagging.add_tag' || t === 'tagging.remove_tag') {
         this.validityChange.emit(this.tagName().trim().length > 0);
-      } else if (t === 'list.add' || t === 'list.remove') {
+      } else if (t === 'tagging.add_to_list' || t === 'tagging.remove_from_list') {
         this.validityChange.emit(this.listId().trim().length > 0);
-      } else if (t === 'lifecycle.set_score') {
+      } else if (t === 'tagging.set_lead_score') {
         this.validityChange.emit(Number.isFinite(this.scoreValue()));
       } else {
         this.validityChange.emit(true);
@@ -58,13 +59,13 @@ export class TaggingEditorComponent {
   }
 
   isTag(): boolean {
-    return this.type().startsWith('tag.');
+    return this.type() === 'tagging.add_tag' || this.type() === 'tagging.remove_tag';
   }
   isList(): boolean {
-    return this.type().startsWith('list.');
+    return this.type() === 'tagging.add_to_list' || this.type() === 'tagging.remove_from_list';
   }
   isScore(): boolean {
-    return this.type() === 'lifecycle.set_score';
+    return this.type() === 'tagging.set_lead_score';
   }
 
   onTagChange(v: string): void {

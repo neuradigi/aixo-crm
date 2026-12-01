@@ -5,10 +5,9 @@ import { FormsModule } from '@angular/forms';
 import { CanvasNode } from '../canvas-state.service';
 
 /**
- * Handles 4 lifecycle nodes that link the contact to another
- * workflow / sequence: `lifecycle.enroll_workflow`,
- * `lifecycle.enroll_sequence`, `lifecycle.remove_workflow`,
- * `lifecycle.remove_sequence`. All four take a single target id.
+ * Handles `lifecycle.enroll_in_workflow` and
+ * `lifecycle.remove_from_workflow`. Both take the target workflow's id
+ * (`workflow_id`, the key the engine reads).
  */
 
 @Component({
@@ -25,21 +24,17 @@ export class EnrollEditorComponent {
 
   readonly type = computed(() => this.node().type);
 
-  readonly targetId = computed<string>(() => (this.node().config?.['target_id'] as string) ?? '');
+  readonly targetId = computed<string>(() => (this.node().config?.['workflow_id'] as string) ?? '');
 
   constructor() {
     effect(() => this.validityChange.emit(this.targetId().trim().length > 0));
   }
 
-  isWorkflow(): boolean {
-    return this.type().endsWith('_workflow');
-  }
-
   isEnroll(): boolean {
-    return this.type().startsWith('lifecycle.enroll_');
+    return this.type() === 'lifecycle.enroll_in_workflow';
   }
 
   onTargetChange(v: string): void {
-    this.configChange.emit({ target_id: v });
+    this.configChange.emit({ workflow_id: v });
   }
 }

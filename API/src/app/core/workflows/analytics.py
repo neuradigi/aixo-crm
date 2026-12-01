@@ -50,10 +50,10 @@ _SEND_NODE_PREFIX = "send."
 def _node_label(node: dict[str, Any], fallback: str) -> str:
     """Best-effort human label for a graph node — used in the funnel
     + send rollup. Falls back to the node id when no label is set
-    so the dashboard always renders something."""
+    so the dashboard always renders something. The node-level label
+    wins; older graphs keep it in ``config``."""
     config = node.get("config") or {}
-    for key in ("label", "name", "title"):
-        value = config.get(key)
+    for value in (node.get("label"), *(config.get(k) for k in ("label", "name", "title"))):
         if isinstance(value, str) and value.strip():
             return value.strip()
     return fallback

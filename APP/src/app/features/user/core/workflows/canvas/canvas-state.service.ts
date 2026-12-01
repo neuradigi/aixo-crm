@@ -44,6 +44,29 @@ function cloneGraph(graph: WorkflowGraph): WorkflowGraph {
   };
 }
 
+/** Graphs saved before `tasks/workflow-builder-contract` step 3b keep
+ *  the display name in `config.label` and an editor flag in
+ *  `config.__valid`. Move the name onto the node and drop the flag so
+ *  `config` only holds the step's settings. */
+function fromSaved(graph: WorkflowGraph): WorkflowGraph {
+  const cloned = cloneGraph(graph);
+  return {
+    nodes: cloned.nodes.map((n) => {
+      if (!n.config) return n;
+      const config = { ...n.config };
+      const legacyLabel = config['label'];
+      delete config['label'];
+      delete config['__valid'];
+      return {
+        ...n,
+        label: n.label ?? (typeof legacyLabel === 'string' ? legacyLabel : undefined),
+        config,
+      };
+    }),
+    edges: cloned.edges,
+  };
+}
+
 function emptyGraph(): WorkflowGraph {
   return { nodes: [], edges: [] };
 }
@@ -71,6 +94,7 @@ export class CanvasStateService {
   private readonly nameSig = signal<string>('');
   private readonly statusSig = signal<WorkflowRead['status']>('draft');
   private readonly workflowIdSig = signal<string | null>(null);
+  private readonly invalidNodeIdsSig = signal<ReadonlySet<string>>(new Set());
 
   // --- undo / redo ----------------------------------------------------
 
@@ -90,6 +114,9 @@ export class CanvasStateService {
   readonly name = this.nameSig.asReadonly();
   readonly status = this.statusSig.asReadonly();
   readonly workflowId = this.workflowIdSig.asReadonly();
+  /** Steps whose editor reports missing settings. Screen-only — never
+   *  saved, not part of undo. */
+  readonly invalidNodeIds = this.invalidNodeIdsSig.asReadonly();
 
   readonly selectedNode = computed<CanvasNode | null>(() => {
     const id = this.selectedNodeIdSig();
@@ -100,12 +127,13 @@ export class CanvasStateService {
   // --- load + serialize -----------------------------------------------
 
   load(workflow: WorkflowRead): void {
-    const graph = cloneGraph(workflow.graph ?? emptyGraph());
+    const graph = fromSaved(workflow.graph ?? emptyGraph());
     this.workflowIdSig.set(workflow.id);
     this.nameSig.set(workflow.name);
     this.statusSig.set(workflow.status);
     this.nodesSig.set(graph.nodes);
     this.edgesSig.set(graph.edges);
+    this.invalidNodeIdsSig.set(new Set());
     this.selectedNodeIdSig.set(null);
     this.dirtySig.set(false);
     this.zoomSig.set(1);
@@ -122,6 +150,7 @@ export class CanvasStateService {
     this.statusSig.set('draft');
     this.nodesSig.set([]);
     this.edgesSig.set([]);
+    this.invalidNodeIdsSig.set(new Set());
     this.selectedNodeIdSig.set(null);
     this.dirtySig.set(true);
     this.zoomSig.set(1);
@@ -146,7 +175,7 @@ export class CanvasStateService {
    *  `loadPreview(backup)` again when the user clicks "Back to
    *  current". */
   loadPreview(graph: WorkflowGraph): void {
-    const cloned = cloneGraph(graph);
+    const cloned = fromSaved(graph);
     this.nodesSig.set(cloned.nodes);
     this.edgesSig.set(cloned.edges);
     this.selectedNodeIdSig.set(null);
@@ -229,11 +258,9 @@ export class CanvasStateService {
     const node: CanvasNode = {
       id: newNodeId(),
       type,
+      label: extras.label ?? nodeType?.label ?? type,
       position: { x: Math.round(position.x), y: Math.round(position.y) },
-      config: {
-        label: extras.label ?? nodeType?.label ?? type,
-        ...(extras.config ?? {}),
-      },
+      config: { ...(extras.config ?? {}) },
     };
     this.nodesSig.update((arr) => [...arr, node]);
     this.dirtySig.set(true);
@@ -245,6 +272,7 @@ export class CanvasStateService {
     this.pushUndo();
     this.nodesSig.update((arr) => arr.filter((n) => n.id !== nodeId));
     this.edgesSig.update((arr) => arr.filter((e) => e.source !== nodeId && e.target !== nodeId));
+    this.setNodeValidity(nodeId, true);
     if (this.selectedNodeIdSig() === nodeId) {
       this.selectedNodeIdSig.set(null);
     }
@@ -258,6 +286,7 @@ export class CanvasStateService {
     const dup: CanvasNode = {
       id: newNodeId(),
       type: src.type,
+      label: src.label,
       position: {
         x: (src.position?.x ?? 0) + 60,
         y: (src.position?.y ?? 0) + 60,
@@ -315,6 +344,25 @@ export class CanvasStateService {
       arr.map((n) => (n.id === nodeId ? { ...n, config: { ...(n.config ?? {}), ...patch } } : n)),
     );
     this.dirtySig.set(true);
+  }
+
+  setNodeLabel(nodeId: string, label: string): void {
+    if (!this.nodesSig().some((n) => n.id === nodeId)) return;
+    this.pushUndo();
+    this.nodesSig.update((arr) => arr.map((n) => (n.id === nodeId ? { ...n, label } : n)));
+    this.dirtySig.set(true);
+  }
+
+  setNodeValidity(nodeId: string, valid: boolean): void {
+    const current = this.invalidNodeIdsSig();
+    if (current.has(nodeId) !== valid) return;
+    const next = new Set(current);
+    if (valid) {
+      next.delete(nodeId);
+    } else {
+      next.add(nodeId);
+    }
+    this.invalidNodeIdsSig.set(next);
   }
 
   selectNode(nodeId: string | null): void {
