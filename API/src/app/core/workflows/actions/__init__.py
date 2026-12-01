@@ -17,12 +17,22 @@ Per-process state (one dict per uvicorn / Celery worker). The
 pattern matches the conversations channel registry; a future
 config-driven rewrite would slot in here without touching the
 engine's call sites.
+
+Each type carries an :class:`ActionSpec` — the engine-owned contract
+for that step (``tasks/workflow-builder-contract`` D1): an optional
+config model (strict at save time, see ``graph.validate_graph``),
+whether the step can run today, and the permission a person needs to
+put it in a live workflow. ``GET /workflows/action-types`` serves the
+same specs to the canvas.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
+
+from pydantic import BaseModel, ConfigDict
 
 
 class ActionNotRegistered(Exception):
@@ -37,23 +47,72 @@ class ActionNotRegistered(Exception):
 ActionFactory = Callable[[], Any]
 
 
-_factories: dict[str, ActionFactory] = {}
+class ActionConfig(BaseModel):
+    """Base for every step's config model: a key the engine doesn't
+    read is rejected at save time instead of silently ignored. Nested
+    row models (headers, branches, lines) inherit it too."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+@dataclass(frozen=True, slots=True)
+class ActionSpec:
+    """The engine's contract for one step type.
+
+    * ``config_model`` — the step's settings; ``None`` while the step
+      hasn't been moved onto a model yet.
+    * ``available`` / ``unavailable_reason`` — ``False`` for steps that
+      can't run yet; a live workflow may not contain them.
+    * ``required_permission`` — permission key the person saving or
+      activating a live workflow must hold for this step.
+    """
+
+    factory: ActionFactory
+    config_model: type[BaseModel] | None = None
+    available: bool = True
+    unavailable_reason: str | None = None
+    required_permission: str | None = None
+
+
+_specs: dict[str, ActionSpec] = {}
 
 
 def register_action(
     action_type: str,
     factory: ActionFactory,
+    *,
+    config_model: type[BaseModel] | None = None,
+    available: bool = True,
+    unavailable_reason: str | None = None,
+    required_permission: str | None = None,
 ) -> None:
-    """Register a handler factory for ``action_type``. Idempotent —
-    re-registering the same type silently overwrites (Steps 7-11's
-    test fixtures rely on this for hot-swapping)."""
-    _factories[action_type] = factory
+    """Register a handler factory (and its contract) for
+    ``action_type``. Idempotent — re-registering the same type
+    silently overwrites (Steps 7-11's test fixtures rely on this for
+    hot-swapping)."""
+    _specs[action_type] = ActionSpec(
+        factory=factory,
+        config_model=config_model,
+        available=available,
+        unavailable_reason=unavailable_reason,
+        required_permission=required_permission,
+    )
 
 
 def unregister_action(action_type: str) -> None:
     """Test helper — drop a previously registered factory. The
     engine never calls this in production."""
-    _factories.pop(action_type, None)
+    _specs.pop(action_type, None)
+
+
+def get_spec(action_type: str) -> ActionSpec | None:
+    """The registered contract for ``action_type``, or ``None``."""
+    return _specs.get(action_type)
+
+
+def list_specs() -> dict[str, ActionSpec]:
+    """Every registered contract, keyed by type, in stable order."""
+    return {action_type: _specs[action_type] for action_type in sorted(_specs)}
 
 
 def resolve(action_type: str) -> Any:
@@ -61,23 +120,23 @@ def resolve(action_type: str) -> Any:
     :class:`ActionNotRegistered` when the type isn't on the
     registry — the engine catches this + records the step run as
     ``errored`` with ``error='unknown_action'``."""
-    factory = _factories.get(action_type)
-    if factory is None:
+    spec = _specs.get(action_type)
+    if spec is None:
         raise ActionNotRegistered(f"no handler registered for action type '{action_type}'")
-    return factory()
+    return spec.factory()
 
 
 def is_registered(action_type: str) -> bool:
     """Quick test-helper / introspection check — does the registry
     know this action type?"""
-    return action_type in _factories
+    return action_type in _specs
 
 
 def list_registered() -> list[str]:
     """Stable-ordered list of registered action types — useful for
     the Step-15 node-editor drawer that surfaces the operator's
     pickable actions."""
-    return sorted(_factories.keys())
+    return sorted(_specs.keys())
 
 
 def _clear_registry_for_tests() -> None:
@@ -87,7 +146,7 @@ def _clear_registry_for_tests() -> None:
     :func:`_register_builtins` explicitly so the existing Step-1
     test_action_registry.py cases (which count exactly the keys
     they registered) still pass."""
-    _factories.clear()
+    _specs.clear()
 
 
 # --- Built-in handlers ----------------------------------------------------
@@ -128,20 +187,24 @@ def _register_builtins() -> None:
     """Register the engine's built-in handlers. Called at module
     import + after every ``_clear_registry_for_tests`` so the
     trigger / flow handlers are always available."""
-    _factories["trigger"] = lambda: _trigger_handler
-    _factories["flow.wait"] = lambda: _flow_wait_handler
-    _factories["flow.wait_for_event"] = lambda: _flow_wait_handler
-    _factories["flow.end"] = lambda: _flow_end_handler
+    register_action("trigger", lambda: _trigger_handler)
+    register_action("flow.wait", lambda: _flow_wait_handler)
+    register_action("flow.wait_for_event", lambda: _flow_wait_handler)
+    register_action("flow.end", lambda: _flow_end_handler)
 
 
 _register_builtins()
 
 
 __all__ = [
+    "ActionConfig",
     "ActionFactory",
     "ActionNotRegistered",
+    "ActionSpec",
+    "get_spec",
     "is_registered",
     "list_registered",
+    "list_specs",
     "register_action",
     "resolve",
     "unregister_action",

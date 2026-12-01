@@ -40,6 +40,7 @@ from src.app.core.workflows.exceptions import (
     DuplicateWorkflowName,
     FolderHasWorkflows,
     InvalidGraph,
+    StepPermissionDenied,
     WorkflowError,
     WorkflowLocked,
     WorkflowNotFound,
@@ -61,6 +62,7 @@ from src.app.core.workflows.permissions import (
 )
 from src.app.core.workflows.schemas import (
     ABStatsResponse,
+    ActionTypeOut,
     PairABRequest,
     RollbackRequest,
     ScheduleCreate,
@@ -119,6 +121,15 @@ def _workflow_http_map(exc: WorkflowError) -> HTTPException:
                 "code": "folder_has_workflows",
                 "message": str(exc),
                 "count": exc.count,
+            },
+        )
+    if isinstance(exc, StepPermissionDenied):
+        return HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "step_permission_denied",
+                "permission": exc.permission,
+                "message": str(exc),
             },
         )
     if isinstance(exc, InvalidGraph):
@@ -397,6 +408,19 @@ async def list_custom_event_types_endpoint(
     return [CustomEventTypeOut(**entry) for entry in entries]
 
 
+@router.get("/action-types", response_model=list[ActionTypeOut])
+async def list_action_types_endpoint(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permissions(PERM_READ)),
+) -> list[ActionTypeOut]:
+    """The engine's step contract (``tasks/workflow-builder-contract``
+    D3): every registered step type, whether it can run, whether the
+    caller may put it in a live workflow, and its default config. The
+    canvas palette is driven by this."""
+    rows = await workflows_service.list_action_types(db, caller_role_id=user.role_id)
+    return [ActionTypeOut(**row) for row in rows]
+
+
 # --- workflow CRUD --------------------------------------------------------
 
 
@@ -560,6 +584,7 @@ async def patch_workflow_endpoint(
             user_id=getattr(user, "legacy_uuid", None),
             workflow_id=workflow_id,
             payload=payload,
+            caller_role_id=user.role_id,
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
@@ -617,6 +642,7 @@ async def activate_workflow_endpoint(
             user_id=getattr(user, "legacy_uuid", None),
             workflow_id=workflow_id,
             new_status=WorkflowStatus.active,
+            caller_role_id=user.role_id,
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
@@ -966,6 +992,7 @@ async def rollback_workflow_endpoint(
             workflow_id=workflow_id,
             target_version=payload.target_version,
             change_note=payload.change_note,
+            caller_role_id=user.role_id,
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc

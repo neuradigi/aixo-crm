@@ -10,7 +10,18 @@ Two entry points:
     and adds DB-bound checks: every Send-action node's
     ``template_id`` must resolve to a real
     ``tbl_message_templates`` row in the same org. Called from
-    :mod:`core.workflows.service` on create/update.
+    :mod:`core.workflows.service` on every save path.
+
+Two tiers (``tasks/workflow-builder-contract`` D2), chosen by ``live``:
+
+  * **Draft** (``live=False``) — saving a draft / paused workflow.
+    Structure is checked; a step type the engine doesn't know (or
+    can't run yet) is allowed so a half-built workflow still saves;
+    a modelled step's present keys must be known and well-typed, but
+    missing required values are fine.
+  * **Live** (``live=True``) — activating, or saving a workflow that
+    is active. Every step type must be registered and available and
+    every modelled config complete; send steps need a template.
 
 Checks (per the Step-2 spec):
 
@@ -27,11 +38,10 @@ Checks (per the Step-2 spec):
      non-null label.
   8. Wait-for-event nodes have a numeric
      ``config.max_wait_seconds`` ≤ 30 days.
-  9. Action types referenced in nodes resolve through the action
-     registry (``resolve(action_type)`` succeeds — gate against
-     typos before publish).
- 10. Condition nodes carry a ``config.conditions`` JSONB object
-     (whose AST shape Step 6 defines — we just require the key).
+  9. Every non-trigger node's type is checked against the action
+     registry: registered + available (live tier) and its config
+     valid for the type's config model (both tiers, see above).
+ 10. Trigger + branch conditions follow the shared condition AST.
 
 Step-12 compliance pre-flight runs on top of this from the service
 layer; it's NOT in this module because compliance is a deployment-
@@ -43,19 +53,15 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from typing import Any
 
+from pydantic import BaseModel, ValidationError
+
 from src.app.core.events.conditions import (
     InvalidCondition,
 )
 from src.app.core.events.conditions import (
     validate as validate_conditions,
 )
-from src.app.core.workflows.actions import (
-    ActionNotRegistered,
-    is_registered,
-)
-from src.app.core.workflows.actions import (
-    resolve as resolve_action,
-)
+from src.app.core.workflows.actions import get_spec
 from src.app.core.workflows.exceptions import InvalidGraph
 from src.app.core.workflows.schemas import WorkflowGraph
 
@@ -67,14 +73,30 @@ _MAX_WAIT_SECONDS = 30 * 24 * 60 * 60
 _TRIGGER_TYPE = "trigger"
 _BRANCH_TYPES = frozenset({"branch.if", "branch.switch"})
 _WAIT_TYPES = frozenset({"flow.wait", "flow.wait_for_event"})
-_CONDITION_TYPES = frozenset({"condition.if", "condition.filter"})
 # Wait-for-event nodes emit one labelled `timeout` edge that may
 # legally back-flow to a previously-traversed node. The cycle
 # detector skips edges with this label.
 _WAIT_BACK_EDGE_LABEL = "timeout"
 
 
-def validate_graph(graph: WorkflowGraph, *, goal_node_id: str | None = None) -> None:
+def _config_error(model: type[BaseModel], config: dict[str, Any], *, live: bool) -> str | None:
+    """First problem with ``config`` against ``model``, or ``None``.
+    The draft tier ignores missing values; unknown keys and wrong
+    types fail in both tiers."""
+    try:
+        model.model_validate(config)
+    except ValidationError as exc:
+        for err in exc.errors():
+            if not live and err["type"] == "missing":
+                continue
+            where = ".".join(str(part) for part in err["loc"]) or "config"
+            return f"{where}: {err['msg']}"
+    return None
+
+
+def validate_graph(
+    graph: WorkflowGraph, *, goal_node_id: str | None = None, live: bool = False
+) -> None:
     """Pure-Python graph validation. Raises
     :class:`InvalidGraph` on the FIRST failed check.
 
@@ -207,35 +229,31 @@ def validate_graph(graph: WorkflowGraph, *, goal_node_id: str | None = None) -> 
                     f"wait node '{n.id}' config.max_wait_seconds exceeds 30-day maximum"
                 )
 
-    # --- 9. Action types resolve through the registry ----------------
-    # Trigger / branch / condition / wait nodes are handled by the
-    # engine directly (no registry lookup); action.* and send.*
-    # nodes go through the registry.
+    # --- 9. Every step type against the engine's contract -------------
     for n in nodes:
-        if n.type.startswith("action.") or n.type.startswith("send."):
-            if not is_registered(n.type):
+        if n.type.startswith(_TRIGGER_TYPE):
+            continue
+        spec = get_spec(n.type)
+        if spec is None:
+            if live:
                 raise InvalidGraph(
                     f"node '{n.id}' references unknown action type "
-                    f"'{n.type}' — register the handler or fix the "
-                    "node type"
+                    f"'{n.type}' — remove the step or replace it"
                 )
-            try:
-                resolve_action(n.type)
-            except ActionNotRegistered as exc:
-                raise InvalidGraph(str(exc)) from exc
+            continue
+        if live and not spec.available:
+            raise InvalidGraph(
+                f"node '{n.id}' ('{n.type}') can't run yet"
+                + (f": {spec.unavailable_reason}" if spec.unavailable_reason else "")
+            )
+        if spec.config_model is not None:
+            problem = _config_error(spec.config_model, n.config or {}, live=live)
+            if problem is not None:
+                raise InvalidGraph(f"node '{n.id}' ('{n.type}') {problem}")
 
-    # --- 10. Condition nodes carry a conditions dict -----------------
-    for n in nodes:
-        if n.type in _CONDITION_TYPES:
-            conditions = (n.config or {}).get("conditions")
-            if not isinstance(conditions, dict):
-                raise InvalidGraph(
-                    f"condition node '{n.id}' missing config.conditions (expected JSONB object)"
-                )
-
-    # --- 11. Step 6 — condition AST shape validation -----------------
-    # Trigger nodes, condition nodes, and branch.if's per-branch
-    # conditions all run through the shared AST. The validator
+    # --- 10. Step 6 — condition AST shape validation -----------------
+    # Trigger nodes and branch.if's per-branch conditions run
+    # through the shared AST. The validator
     # surfaces operator-friendly reasons at publish time so a
     # malformed condition can't sneak past into the runtime path.
     for n in nodes:
@@ -250,16 +268,6 @@ def validate_graph(graph: WorkflowGraph, *, goal_node_id: str | None = None) -> 
                     raise InvalidGraph(
                         f"trigger node '{n.id}' has invalid conditions: {exc}"
                     ) from exc
-        # Condition nodes — already required to carry conditions
-        # above; validate the AST shape.
-        if n.type in _CONDITION_TYPES:
-            conds = cfg.get("conditions")
-            try:
-                validate_conditions(conds)
-            except InvalidCondition as exc:
-                raise InvalidGraph(
-                    f"condition node '{n.id}' has invalid conditions: {exc}"
-                ) from exc
         # Branch nodes — validate each branch's conditions.
         if n.type == "branch.if":
             branches = cfg.get("branches") or []
@@ -287,15 +295,18 @@ async def validate_graph_with_db(
     org_id,
     graph: WorkflowGraph,
     goal_node_id: str | None = None,
+    live: bool = False,
 ) -> None:
     """Pure validation + DB-bound checks. The service layer calls
-    this on create/update; tests prefer the pure
+    this on every save path; tests prefer the pure
     :func:`validate_graph` variant when they don't have a session.
 
     DB-bound checks:
 
       * Every send-action node's ``config.template_id`` resolves to
-        a real ``tbl_message_templates`` row in ``org_id``.
+        a real ``tbl_message_templates`` row in ``org_id``. A missing
+        ``template_id`` is only an error in the live tier (a draft
+        may not have its template picked yet).
 
     Pulled in one query (``WHERE id IN (...)``), not per-node, so
     the validation cost stays O(1) DB round-trips even for large
@@ -306,7 +317,7 @@ async def validate_graph_with_db(
 
     from src.app.core.templates.models import MessageTemplate
 
-    validate_graph(graph, goal_node_id=goal_node_id)
+    validate_graph(graph, goal_node_id=goal_node_id, live=live)
 
     # Collect every template id referenced by a send-action node.
     referenced_ids: list[_uuid.UUID] = []
@@ -315,8 +326,10 @@ async def validate_graph_with_db(
         if not (n.type.startswith("send.") or n.type.startswith("action.send.")):
             continue
         raw = (n.config or {}).get("template_id")
-        if raw is None:
-            raise InvalidGraph(f"send node '{n.id}' missing config.template_id")
+        if raw is None or raw == "":
+            if live:
+                raise InvalidGraph(f"send node '{n.id}' missing config.template_id")
+            continue
         try:
             tid = _uuid.UUID(str(raw))
         except (ValueError, TypeError) as exc:

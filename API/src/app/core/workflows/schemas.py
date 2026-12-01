@@ -69,7 +69,21 @@ class GraphNode(BaseModel):
     id: str = Field(..., min_length=1, max_length=64)
     type: str = Field(..., min_length=1, max_length=64)
     position: NodePosition = Field(default_factory=NodePosition)
+    # Display text the canvas shows on the node — kept out of
+    # ``config`` so the engine's config models only see real settings.
+    label: str | None = Field(default=None, max_length=200)
     config: dict[str, Any] = Field(default_factory=dict)
+
+
+class ActionTypeOut(BaseModel):
+    """One step type in ``GET /workflows/action-types`` — the engine's
+    contract the canvas palette is driven by."""
+
+    type: str
+    available: bool
+    unavailable_reason: str | None = None
+    permitted: bool
+    default_config: dict[str, Any] = Field(default_factory=dict)
 
 
 class GraphEdge(BaseModel):

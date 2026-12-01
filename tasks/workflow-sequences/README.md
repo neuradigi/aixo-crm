@@ -1,5 +1,8 @@
 # Workflow sequences — multi-day sends that actually send, stop when they should, at the right time
 
+> **On hold (owner, 2026-12-01).** `tasks/workflow-builder-contract` goes first. When this track resumes, re-check its Wait migration, seed removals / upgrades, run subject and stop-event decisions against that track's D2, D10, D16, D17.
+
+
 Owner request (2026-12-01): the seeded **"New Customer Welcome (5-touch over 30 days)"** workflow
 should really send its day 1 / 3 / 7 / 30 messages; a sequence must **stop for a person when their
 lead is closed** (won or lost); messages should go **at a chosen time of day** (e.g. 10 AM) or on a

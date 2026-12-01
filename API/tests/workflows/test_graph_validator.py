@@ -250,11 +250,18 @@ def test_goal_node_missing_rejected():
     assert "goal_node_id" in exc.value.reason
 
 
-def test_unknown_action_type_rejected():
-    """A node whose action type isn't on the registry should
-    refuse — catches typos before publish."""
+def test_unknown_action_type_rejected_when_live():
+    """A node whose action type isn't on the registry can't go live —
+    catches typos and outdated step names before publish."""
     _clear_registry_for_tests()  # Clear send.email registration.
     graph = _valid_trigger_send_graph()
     with pytest.raises(InvalidGraph) as exc:
-        validate_graph(graph)
+        validate_graph(graph, live=True)
     assert "unknown action type" in exc.value.reason.lower()
+
+
+def test_unknown_action_type_allowed_in_a_draft():
+    """A draft still saves with a step the engine doesn't know, so
+    autosave never loses a half-built workflow."""
+    _clear_registry_for_tests()
+    validate_graph(_valid_trigger_send_graph())

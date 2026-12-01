@@ -1,188 +1,222 @@
-# Workflow builder ↔ engine contract
+# Workflow builder ↔ engine contract (v3)
 
 **Goal:** every step a user can add on the workflow canvas saves in exactly the shape the
-engine runs, asks for people / templates / workflows / tags with dropdowns (never typed IDs),
-and steps that cannot work are not offered.
+engine runs, is checked when the workflow is saved (whatever the entry point), asks for people /
+templates / workflows / tags / fields with pickers, and cannot reach across companies or loop.
+Steps that can't work are not offered.
 
-**Why:** the canvas and the engine drifted apart. Only `send.email`, `send.whatsapp` and the
-plain flow steps work end to end. Most other steps either use a type name the engine doesn't
-register (the run errors), save settings under keys the engine never reads (the step is
-skipped), or can't even be saved. Users find out only when a run fails — or never, when a
-step is silently skipped.
-
-Audit sources (2026-12-01, verified in code): three read-only audits of
-`APP/.../workflows/canvas/` vs `API/src/app/core/workflows/`, plus direct checks of
-`engine.py:415-431` (dispatch on the literal type), `graph.py:210-225` (registry check only
-for `action.*` / `send.*`), `events/conditions.py:60-77` (supported ops).
+**v2 (2026-12-01)** replaces the first plan after three reviews (attacker, architect, absence)
+found its contract mechanism couldn't catch the main bug class (keys the engine ignores), and
+that making steps work switches on code whose safety checks never ran. Live safety problems
+were fixed first in `tasks/workflow-safety/` (SSRF-safe webhooks, custom-field merge, built-ins
+as drafts) and `tasks/whatsapp-assignment-scope/` (assignees only from the conversation's org;
+`users.data_access.filter_active_member_uuids`).
 
 ---
 
-## Current state
+## Current state (verified in code, 2026-12-01)
 
-### Step types the engine doesn't register → every run errors (`ActionNotRegistered`)
+Only `send.email`, `send.whatsapp` and the plain flow steps work end to end.
 
-| Canvas type | Engine type |
-|---|---|
-| `tag.add` / `tag.remove` | `tagging.add_tag` / `tagging.remove_tag` |
-| `lifecycle.set_score` | `tagging.set_lead_score` |
-| `lifecycle.enroll_workflow` / `remove_workflow` | `lifecycle.enroll_in_workflow` / `remove_from_workflow` |
-| `lifecycle.enroll_sequence` / `remove_sequence` | `lifecycle.enroll_in_sequence` / `remove_from_sequence` |
-| `record.update_contact` / `update_lead` | `record.update_contact_field` / `update_lead_field` |
-| `lifecycle.block` / `lifecycle.archive` | `lifecycle.block_contact` / `archive_contact` (both raise `ActionNotImplemented`) |
-| `list.add` / `list.remove` | `tagging.add_to_list` / `remove_from_list` (both raise `ActionNotImplemented`) |
-| `record.update_appointment` | none |
+**Canvas step types the engine doesn't register** (every run errors with `ActionNotRegistered`;
+save doesn't catch it — `graph.py:215` checks the registry only for `action.*` / `send.*`):
+`tag.add/remove` (engine `tagging.add_tag/remove_tag`), `lifecycle.set_score`
+(`tagging.set_lead_score`), `lifecycle.enroll_workflow/remove_workflow`
+(`lifecycle.enroll_in_workflow/remove_from_workflow`), `lifecycle.enroll_sequence/remove_sequence`,
+`record.update_contact/update_lead` (`record.update_*_field`), `lifecycle.block/archive`,
+`list.add/remove`, `record.update_appointment` (none).
 
-Save doesn't catch it: `graph.py:215` checks the registry only for `action.*` / `send.*`.
+**Settings the engine never reads:** trigger conditions in a different shape (save → 422);
+If/else `yes`/`no` vs engine `branches` + required `else`; Switch `cases` vs `branches` (always
+`default`); Wait without `delay_seconds` runs 60 s while the UI shows 1 hour; Goal needs a
+workflow-level `goal_node_id` the canvas never sends; `re_enrollment_rule` saved in the trigger
+node, read from the workflow row; webhook `body` / text headers / CSV statuses / GET-PUT-PATCH;
+notify-user recipient names; update field `field_key`; create task `assignee` kind (engine
+wants a UUID, task never linked); create appointment `assignee` / hours / minutes (required
+`assigned_to_id` → always skipped); invoice `template_id` / `amount`; routing `pool_type` /
+`pool_value` (engine `pool`), `specific_user_id` (engine `user_id`); lead score `mode`; enroll
+`target_id` (engine `workflow_id`); Slack `slack_channel` (engine `webhook_url`); SMS/FB/IG/Push
+typed "template UUID".
 
-### Saved settings the engine never reads → step skipped or wrong
+**Engine bugs:** `routing.py:132` `Role.organization_id` → every `role:` pool crashes;
+invoice lines built with the wrong field names and an `add_line` signature that doesn't exist →
+every line dropped; `lifecycle.py:384` reads a missing field → `enroll_in_sequence` errors after
+enrolling; no self-/cycle-enrollment guard; `users:` pools, notify `specific_user` and picked
+ids are never checked against the org; adapter sends and `send.email` accept a template of any
+channel or status; `set_lead_score` is overwritten within the hour by rules-based scoring
+(`leads/scoring.py`).
 
-| Step | Canvas writes | Engine reads |
-|---|---|---|
-| Trigger | conditions as `{kind:'leaf'\|'and'\|'or'\|'not'}`; ops incl. `is_empty`, `is_not_empty`, `changed_to` | `{op,path,value}` / `{all}` / `{any}` / `{not}`; ops `eq neq gt gte lt lte in not_in contains starts_with ends_with matches exists is_null` — any canvas condition → **422 on save** |
-| Trigger | `re_enrollment_rule` in node config | workflow-level `re_enrollment_rule` |
-| If/else (`branch.if`) | `conditions`; edges `yes` / `no` | `branches:[{label,conditions}]`; **requires an `else` edge** → 422 on save |
-| Switch (`branch.switch`) | `cases: string[]`; outputs fixed to `default` | `branches:[{label,value}]` — always takes `default` |
-| Wait | `delay_seconds` only after the user edits it | `delay_seconds`; absent → **60 s** although the UI shows "1 hour" |
-| Goal | `name`, `outcome_label` | workflow-level `goal_node_id` (never sent by the canvas) |
-| Call webhook | `body`, headers as `"Key: Value"` text, status codes as CSV, GET/PUT/PATCH | `body_template`; `headers` dict (`dict(text)` raises → run errors); `expected_status_codes` int list; POST only |
-| Notify user | `workflow.owner` / `lead.owner` / `contact.assigned_to` | `workflow_owner` / `lead_owner` / `specific_user` + `user_id` |
-| Update field | `field_key`, `value_source` | `field_path`; `value` always template-rendered |
-| Create task | `assignee` (kind); due default not saved | `assignee_user_id`; `due_in_days` |
-| Create note | `entity` | always the contact |
-| Create appointment | `assignee`, `schedule_in_hours`, `duration_minutes` | `assigned_to_id` (**required** → always skipped), `delay_days`, `duration_min` |
-| Create invoice | `template_id`, `amount`, `due_in_days` | `items[{description,quantity,unit_price,tax_rate}]`, `notes` |
-| Round robin / least loaded | `pool_type`, `pool_value` | `pool` = `role:<name>` \| `users:<csv>` |
-| Specific user | `specific_user_id` | `user_id` |
-| Lead score | `mode` = set/add/subtract | `operation` = set/increment/decrement, `threshold` |
-| Enroll / remove workflow | `target_id` | `workflow_id` |
-| Slack | `slack_channel` | `webhook_url` (https) → always skipped |
-| SMS / FB / IG / Push | typed "template UUID" | `template_id` — but the engine never checks the template's channel, status or active flag (`send.py:523-587`) |
-| FB / IG / Push recipient | `contact.fb_psid`, `contact.ig_id`, `contact.assigned_to`, `workflow.owner` | resolvers exist only for `contact.email`, `contact.phone`, `user.email`, `lead.owner`, `custom` (`recipients.py:416-420`) |
+**Other gaps:** `PATCH /workflows/{id}` has no version check (last save wins); gallery seeds are
+written straight to the DB, bypassing `validate_graph`; CI (`.github/workflows/quality.yml`)
+runs ruff / bandit / pyright / prettier / eslint / tsc / jscpd but **not pytest**; the dev API
+container mounts only `API/`, so backend tests can't read `APP/`.
 
-### Engine bugs
-
-- `routing.py:132` filters `Role.organization_id` (no such attribute) → every `role:` pool crashes.
-- `records.py:508-519` builds `InvoiceLineCreate(quantity, tax_rate)` and calls `add_line(user_id=…)`; the schema wants `qty` / `tax_pct` and `add_line` has no `user_id` → every line silently dropped. `currency` is ignored by `InvoiceCreate`.
-- `lifecycle.py:384` reads `EnrollmentResultRow.status` (no such field) → `enroll_in_sequence` errors after enrolling.
-- `enroll_in_workflow` has no self-enrollment guard (a `never` re-enrollment rule could loop).
-- Seeded "New Lead Auto-Triage" (`templates_gallery.py:211-357`, `auto_activate=True` → **active in every org**) uses keys its handlers don't read: `routing.round_robin {"role","fallback_role"}`, `tagging.add_tag {"tags":[…]}`, `record.update_*_field {"fields"}`, `create_task {"assigned_to_id","due_in_hours"}`, `send.slack {"channel","message"}`, `{{routing.assignee_id}}`.
-
-Local dev DB: only seeded workflows use the affected step types (3 active auto-triage, 3 draft `send.sms`).
+Local dev DB: only seeded workflows use the affected types.
 
 ---
 
-## Decisions
+## Decisions (v3 — after the v2 reviews, 2026-12-01)
 
-**D1. The engine is the contract.** Type names and config keys follow the registered handlers
-and their tests; the canvas changes to match. Backend changes only where the engine itself is
-wrong (bugs above) or needs a small addition named below.
+Sequencing: this track goes **before** `tasks/workflow-sequences` (on hold, owner decision
+2026-12-01). Where both touch the same thing (Wait, seeds, step names, run subject, stop / goal),
+this track decides now and sequences re-checks against it when it resumes.
 
-**D2. One contract file, read by both sides.** New
-`APP/src/app/features/user/core/workflows/canvas/node-contract.json`: for every canvas step
-`{type, hidden, defaultConfig, requiredPicks}`. `node-type-registry.ts` imports it (labels,
-icons and colours stay in TS). A backend test reads the JSON (path pattern from
-`tests/shared/test_validators.py`, but with the real `APP` casing) and asserts:
-- every visible type is registered and is not a placeholder that raises `ActionNotImplemented`;
-- running each visible handler with its `defaultConfig` + test values for its
-  `requiredPicks` never ends in a "missing / unknown key" skip.
-So a future mismatch fails CI instead of failing a customer's run.
+**D1. The engine owns the contract — per action, in code.** `register_action(type, factory, *,
+config_model=None, available=True, unavailable_reason=None, required_permission=None)` keeps an
+`ActionSpec` per type. Config models use a shared base with `extra="forbid"` (nested rows too).
+Handlers read config through the model **leniently at run time** (unknown keys ignored, so a
+workflow that runs today keeps running) — strictness is a save-time property (D2). Models are
+added per step as each step's editor is fixed; a test tracks the list of available actions
+without a model and the last step empties it.
 
-**D3. Save rejects unknown steps.** `graph.py` check #9 covers every non-trigger,
-non-condition node (all flow types are already registered). New / edited workflows can no
-longer carry an unregistered type.
+**D2. Two validation tiers, one path for every entry point** (create, update, activate, import,
+rollback, clone, gallery install):
+- **Draft tier** (saving a draft / paused workflow): structure as today; every *present* key of a
+  modelled step is known and well-typed (missing required values are fine — autosave keeps
+  working on half-built steps); unknown / legacy / unavailable step types are allowed but flagged.
+- **Live tier** (activate, and any save of an active workflow): every step type registered and
+  available, every modelled config complete, plus the org checks (D4) and permissions (D5).
+- Trigger and flow nodes are validated too (no exemption); `condition.*` special cases are
+  deleted (nothing produces them); Wait limits cover `flow_control.*` as well as `flow.*`.
+- Every gallery / preset graph passes the draft tier; drafts installed from them need their
+  pickers filled before they can go live.
 
-**D4. Saved workflows with old steps are flagged, not converted** (user decision 2026-12-01).
-The canvas keeps the old type names as "legacy" entries: not in the palette, rendered with an
-"Outdated step — remove it and add it again" editor. Active workflows keep running exactly as
-today until someone edits them; D3 then requires the outdated step to be replaced before
-saving. Nothing starts behaving differently on its own.
+**D3. The canvas is driven by the engine.** `GET /workflows/action-types` returns per type:
+`available`, `unavailable_reason`, `permitted` (for the caller's role), `default_config`. The
+palette offers available + permitted types; labels / icons stay in TS. Any saved node the
+engine can't run renders in one shared "This step can't run — remove it" editor. `GraphNode`
+gets a node-level `label` so display text and the client-side `__valid` flag leave `config`.
 
-**D5. Steps that can't work are hidden from the palette** (`hidden: true` in the contract),
-with the reason recorded:
-- Create quote, Add/Remove contact group, Block contact, Archive contact, Update appointment — not built in the engine.
-- Enroll in / remove from sequence — sequences are absorbed into workflows; use the workflow steps.
-- Territory / skill assignment — need a per-user map editor (follow-up).
-- Switch — needs per-case exits, which the canvas can't render (exits are fixed per type); If/else covers the common case (follow-up).
-- Send Facebook / Instagram / Push — no way to address a contact on those channels (no resolver for the contact's page-scoped / IG / device id). Follow-up with a resolver.
-An existing workflow that already uses one shows it as "Not available yet".
+**D4. Every id a step holds is checked against the company.** Config-model fields that hold ids
+are annotated with their kind (user, role, workflow, template, tag, stage, catalog item, contact
+group, custom field); one org-scoped check in `workflows/graph_service.py` (service layer, reuses
+`users.data_access.filter_active_member_uuids`, `conversations.template_send_service.
+auto_send_blocker`, the custom-fields service, ...) reads each kind in one batch — no hand-kept
+list. Id fields never accept variables. Unknown-or-foreign ids fail with one message
+("not found in this organization"). Run time re-checks with `run.org_id` on every lookup.
+Import clears ids not found in the org and lands the workflow as a draft with the cleared
+fields listed.
 
-**D6. Conditions.** One frontend converter between the builder's tree and the engine format
-(`{kind:'and'}` ↔ `{all}`, `or` ↔ `any`, `not` ↔ `not`, leaf ↔ `{op,path,value}`), applied
-by the trigger and If/else editors on load and save. The operator list becomes the engine's
-list with friendly labels ("has no value" = `is_null`, "has a value" = `exists`,
-"matches pattern" = `matches`); `is_empty`, `is_not_empty`, `changed_to` are removed.
-If/else saves `branches:[{label:'yes', conditions}]`; its second exit is labelled `else`
-(shown as "No").
+**D5. Every step type can require a permission.** `required_permission` per action (webhook ->
+`workflows.webhooks`; invoice -> the invoice-create key; update field / tag -> the entity's write
+key; assignment -> the reassign key, ...), checked on every live-tier save and on activate:
+the saver must hold the permission of **every** gated step in the graph (any edit to a graph
+containing a webhook needs the webhook permission). Gallery install and seeding run as the
+system.
 
-**D7. Workflow-level fields come from nodes on save.** The canvas sends `re_enrollment_rule`
-from the trigger node and `goal_node_id` from the goal node (at most one goal node; a second
-is a save error).
+**D6. Loops can't run away.** A run carries `chain_depth` (server-set, on the run row); events
+published by a workflow action and `enroll_in_workflow` pass depth + 1; a run past depth 5 is
+recorded as stopped (visible in run history). Enroll cycles among the org's active workflows are
+refused at activation / live save, under a per-org lock; self-enroll is refused at run time.
+Recorded limit: loops through outside systems (webhook -> external -> CRM API) restart at 0.
 
-**D8. Pickers** — the newest shared controls only (`crm-mobile-select`, `searchable` where
-lists are long; `crm-tag-input`), per the design-refresh rule:
-- Templates: the existing `buildTemplateOptions` (`send-editor-shared.ts`), filtered by channel, published, active.
-- Staff: `UsersDirectoryService` (active only) — ids are the legacy UUIDs every handler expects.
-- Roles: the `/roles` list.
-- Workflows: `WorkflowsApiService.list({status:'active'})`, excluding the workflow being edited.
-- Tags: `crm-tag-input` (single tag) with `injectContactTagSuggestions()`.
-- Fields (update field): the entity's custom + standard fields; saved as `field_path`.
-A stored value no longer in its list shows "(unavailable)" so the user can see and re-pick it.
+**D7. Placeholders are deleted, not hidden:** create quote, create order, block / archive contact,
+the sequence steps (sequences are workflows; `enroll_in_workflow` replaces them) and Log internal
+note (duplicate of Create note). **Add / remove contact group is implemented** for static groups
+through the groups service (`is_dynamic = False`).
 
-**D9. Backend changes (small, each with a test):**
-- Routing: fix `Role.org_id`; add pool kind `role_id:<uuid>` (roles can be renamed; `role:<name>` stays for old configs). The canvas saves `role_id:` or `users:`.
-- Invoice: build lines with `qty` / `tax_pct`; call `add_line` with its real signature; drop the ignored `currency`.
-- `enroll_in_workflow`: refuse enrolling into the workflow that is running.
-- `create_task`: accept `assignee: "lead_owner" | "contact_owner"` besides `assignee_user_id`, and link the task to the run's lead / contact.
-- Adapter sends (SMS): skip when the template's channel ≠ the step's channel, or it isn't published / active (same rule `send.whatsapp` already has).
-- Call webhook: parse `headers` inside the existing `try` so bad headers skip instead of erroring the run.
+**D8. Unavailable until they can work** (`available=False`, reason shown): Slack (needs an
+org-level Slack connection), Send Facebook / Instagram / Push (no contact resolver), Change lead
+score (rules-based scoring recomputes it hourly), Territory / skill routing (need map editors).
+**Switch is in scope** (Auto-Triage depends on it): per-case exits rendered from its config.
 
-**D10. Auto-Triage.** The gallery template is rewritten with real keys. Existing installed
-copies are **not** rewritten automatically — that would make an active workflow start assigning
-and tagging in every org without anyone choosing it. The report gives SQL to list them; fixing
-existing copies is the user's call.
+**D9. Conditions.** The Automations builder moves to `features/user/core/shared/condition-builder/`
+speaking only the engine AST (`{path, op, value}` / `all` / `any` / `not`, engine op names);
+field specs and enum resolvers move from `core/automation/` to `core/events/` (which owns the
+catalog + AST) behind a workflows endpoint. Trigger conditions, If/else and Switch use it; the
+canvas's own builder is deleted. Branch nodes evaluate against the record's **current** lead /
+contact (loaded before evaluation), not the trigger snapshot.
+
+**D10. Workflow-level fields.** `re_enrollment_rule` lives on the workflow row only (trigger
+editor edits it via canvas state, loaded from the row). The server derives `goal_node_id` from
+the graph (at most one goal node) on every entry point, with a backfill for existing workflows.
+Goal = conversion marker (deliberate; revisited with sequences' stop events).
+
+**D11. Saves can't overwrite each other.** `current_version` is the version token: update,
+activate and rollback require it and apply with one `UPDATE ... WHERE current_version = :v`; a
+stale token -> 409 with the editor's unsaved changes kept on screen. Workflow write schemas
+forbid `org_id`, `status`, `goal_node_id`, `created_by` (activation only through its endpoint).
+
+**D12. One way to say "which user"**, replacing the notify / send / routing vocabularies:
+`{"kind": "lead_owner" | "contact_owner" | "workflow_creator" | "user", "user_id"?}` registered
+in the existing `recipients.register_resolver` registry; live, org-scoped read of the run's
+record; membership-checked; unresolvable -> skip with a reason (no silent fallback).
+
+**D13. Templates.** Pickers and the live-tier check use
+`conversations.template_send_service.auto_send_blocker` (same set as Update Status); run-time
+sends check the same rule for every channel, email included.
+
+**D14. Saved workflows with old steps are flagged, not converted** (user decision). "Needs
+attention" on the workflows list = the live-tier validator's issues (cached per workflow,
+refreshed on save and nightly) plus recent run skips with config reasons — so archived
+templates, departed staff and deleted targets show up too. Paused workflows with issues can't
+be re-activated until fixed; the reason is shown.
+
+**D15. Webhook** (already SSRF-safe): `method: Literal["POST"]`; headers as key/value rows with
+RFC token names; header values and the URL are redacted for users without `workflows.webhooks`
+and stripped from export / clone. Secret store, signing and retries stay out (recorded).
+
+**D16. Wait** always writes `delay_seconds` (bounded 1 min - 30 days); an existing Wait without
+it is shown as what it does (1 minute) — no data migration (sequences may revisit).
+
+**D17. Gallery / presets rewritten to canonical config** (Auto-Triage keeps Switch; Deal Won
+switches from Slack to Notify user); installed copies in existing orgs are not rewritten
+(user's call, SQL in the report).
+
+**D18. Routing** pickers write `role_id:` / `users:` pools (fix `Role.org_id`; candidates always
+intersected with the org's active members). Merging the four round-robin implementations is
+recorded as a follow-up.
+
+**Not doing (recorded):** territory / skill editors; FB / IG / Push resolvers; org-level Slack;
+webhook secret store / signing / retries; merging routing implementations; pytest in CI
+(recommended — contract tests only guard what someone runs).
 
 ### Benchmark (unsourced — no `PRODUCT_BRIEF.md`)
-HubSpot workflows, ActiveCampaign automations and Zapier validate each action when the
-automation is saved / turned on and flag incomplete actions on the canvas; every action asks
-for owners, templates, lists and tags by picker, never by ID; actions a plan doesn't support
-are shown as locked, not offered and then failing. Our deliberate differences: unbuilt steps
-are hidden rather than shown locked (fewer dead ends while the builder is fixed); old saved
-steps are flagged for manual replacement instead of auto-migrated (D4).
+HubSpot custom actions and Zapier steps declare typed inputs on the server; editors render from
+them; drafts save incomplete and only "turn on" is blocked, listing the issues; an issues badge
+shows broken actions (including deleted assets). HubSpot evaluates branches on current record
+values; offers static-list add / remove; Slack via the connected app. Zoho and Pipedrive pick
+owners / stages / templates from pickers within the account. Our deliberate differences:
+unavailable steps hidden rather than shown locked; old saved steps flagged for replacement, not
+migrated; goal as an end-of-path marker.
 
 ---
 
 ## Cases
 
-- **A edits a workflow while B edits the same one** → unchanged (existing `If-Match` version check).
-- **Active workflow containing an old `tag.add` step** → keeps running as today; when opened, the step reads "Outdated"; saving requires replacing it.
-- **Picked template later archived / unpublished** → picker shows "(unavailable)"; the SMS/email step skips at run time (D9) instead of sending a draft.
-- **Picked staff member deactivated** → shown "(unavailable)"; routing / task / notify skip or fall back per handler.
-- **Role renamed after a round-robin step was saved** → `role_id:` keeps working; an old `role:<name>` config stops matching (unchanged).
-- **Workflow enrolls contacts into itself** → refused (D9).
-- **Workflow enrolls into a draft workflow** → picker lists active workflows only; the engine already refuses non-active targets.
-- **Two goal nodes** → save error naming the second one.
-- **Condition on a field that is absent** → engine semantics (`exists` / `is_null`) as labelled.
-- **Webhook headers typed with a bad line** → the editor rejects the line; the engine skips rather than errors.
-- **Invoice with zero lines** → editor requires at least one line.
-- **What is asserted by the caller?** Graph content is user input: D3 + the existing validators check it; ids picked in dropdowns are still validated by each handler (membership / org) at run time.
+- **A and B edit the same workflow** → the second save gets 409 (D10).
+- **Graph imported from another org** → foreign template / user / role / workflow ids fail D4 with the node named.
+- **Workflow W1 enrolls into W2, then someone adds "enroll into W1" to W2** → refused at save (cycle).
+- **Tag added by W1 triggers W2 which tags again …** → chain stops at depth 5.
+- **Picked template later archived / switched to another channel** → run-time skip with reason; editor shows "(unavailable)".
+- **Picked staff member leaves** → run-time skip / fallback; editor shows "(unavailable)".
+- **Role renamed** → `role_id:` pools keep working.
+- **Active workflow with an old `tag.add` step** → keeps running as today; list shows "Needs attention"; saving requires replacing it.
+- **Paused workflow with an old step** → can't be activated until fixed; the reason is shown.
+- **Rollback to a version with old steps** → refused with the node named (same as save).
+- **Lead owner read for a task right after a routing step** → live read of the lead, not the trigger snapshot.
+- **Wait saved before this change without `delay_seconds`** → shown as 1 minute (what it does); saving writes the shown value.
+- **Two goal nodes** → save error.
+- **Webhook step saved by someone without `workflows.webhooks`** → 403.
+- **What is asserted by the caller?** Graph JSON is user input from canvas, import or API — D2 / D4 check it on every entry point; run time re-checks membership and templates.
 
 ---
 
 ## Tests (named before the code)
 
-- Contract test (D2): every visible contract type is registered and not a placeholder; each handler run with `defaultConfig` + picks never skips for a missing / unknown key.
-- `validate_graph` rejects a node with an unregistered type (`tag.add`) with a 422 naming it.
-- Condition converter round-trip: builder tree → engine format → builder tree is identity for and/or/not/leaf; every builder operator is in `SUPPORTED_OPS`.
-- A trigger with a condition and an If/else saved from canvas JSON passes `validate_graph` and routes `yes` / `else` correctly at run time.
-- Saving with two goal nodes fails; one goal node sets `goal_node_id`.
-- Wait added with defaults waits 3600 s.
-- `role_id:` pool assigns a member of that role; `role:<name>` no longer crashes.
-- Invoice step creates a draft with its lines (count, qty, tax).
-- `enroll_in_workflow` into itself → skipped, run not started.
-- `create_task` with `assignee: lead_owner` assigns the lead's owner and links the task to the lead.
-- SMS step with an email template / draft template → skipped with a reason.
-- Webhook with malformed headers → skipped, not errored.
-- Notify `specific_user` + `user_id` delivers to that user.
+- Every registered available action has a config model (allowlist shrinks to empty by the last step).
+- `validate_graph` rejects an unregistered type, an unavailable type, and an unknown config key — naming the node.
+- Every gallery / preset graph passes `validate_graph` + config models.
+- Foreign-org user / role / workflow / template / custom-field ids fail save; `role:Sales` existing in two orgs resolves only within the run's org.
+- Enroll cycle A→B→A refused on save; self-enroll refused at run time; tag ping-pong stops at depth 5.
+- Stale-version `PATCH /workflows/{id}` → 409.
+- `goal_node_id` derived on create / update / import; two goals → 422.
+- Conditions: the Automations builder in `events` dialect round-trips with `events/conditions.py`; a canvas trigger condition and If/else save and route `yes` / `else`.
+- Routing `role_id:` pool assigns a member of that role in this org; `users:` pool skips non-members.
+- Create task with `lead_owner` assigns the live owner and links the lead; appointment with a picked user runs; notify `user` reaches that user.
+- Invoice step creates a draft with its lines (count, qty, tax); bad bounds rejected.
+- Email / SMS step with a template of another channel or a draft → skipped with a reason.
+- Webhook save without `workflows.webhooks` → 403.
 - Frontend: `ng build`, eslint, prettier per step; manual checklist per step file.
 
 ---
@@ -191,25 +225,28 @@ steps are flagged for manual replacement instead of auto-migrated (D4).
 
 | # | Step | Main files |
 |---|---|---|
-| 1 | Contract file + parity test + save rejects unknown types (backend) | `node-contract.json` (new), `graph.py`, 1 test file |
-| 2 | Canvas uses canonical type names; legacy entries ("Outdated step"); hidden steps out of the palette | `node-type-registry.ts`, `node-palette.component.ts`, `node-editor.component.(ts\|html)`, legacy editor (new) |
-| 3 | Conditions: converter, operators, trigger + If/else | `conditions-builder.component.ts`, `editor-contract.ts`, converter (new), `branch-editor`, `trigger-editor` |
-| 4 | Workflow-level fields + Wait default + Goal | `workflow-canvas.page.ts`, `canvas-state.service.ts`, `wait-editor`, `goal-editor` |
-| 5 | Assignment: role / people / specific-user pickers; `role_id:` pool; crash fix | `routing-editor`, `routing.py`, tests |
-| 6 | Tags, lead score, enroll/remove workflow pickers; self-enroll guard | `tagging-editor`, `enroll-editor`, `lifecycle.py`, tests |
-| 7 | Update field (field picker), create note, create task (assignee + link) | `update-field-editor`, `create-note-editor`, `create-task-editor`, `records.py`, tests |
-| 8 | Create appointment + create invoice (line items) + invoice bug | `create-appointment-editor`, `create-invoice-editor`, `records.py`, tests |
-| 9 | Sends: SMS template picker; Slack webhook; channel/status check | `send-sms-editor`, `send-slack-editor`, `send.py`, tests |
-| 10 | Call webhook + notify user | `webhook-editor`, `notify-user-editor`, `flow_control.py`, tests |
-| 11 | Auto-Triage gallery template + SQL for existing copies | `templates_gallery.py`, tests |
+| 1 | `ActionSpec` registry; two-tier `validate_graph` (all node types, no exemptions); per-step permission check on live saves; caller role passed through every entry point; `GET /workflows/action-types`; node `label` | `actions/__init__.py`, `graph.py`, `service.py`, `router.py`, `schemas.py`, tests |
+| 2 | Delete placeholders + sequence steps + log note; mark unavailable steps; gallery passes draft tier; issues cache + "Needs attention" in the list API | `actions/*.py`, `action_contact_requirements.py`, `service.py`, `models.py` + migration, tests |
+| 3 | Canvas driven by action-types; canonical names; one "can't run" editor; `label` out of config; badge on the list | `node-type-registry.ts`, `node-palette`, `node-editor`, workflows list page, new editor |
+| 4 | Id-kind annotations + org checks in `graph_service.py`; run-time org scoping; import clears foreign ids | `graph_service.py` (new), `graph.py`, `send.py`, `recipients.py`, tests |
+| 5 | Loop guard (`chain_depth` + migration) + enroll cycle check under org lock | `engine.py`, `models.py` + migration, `service.py`, tests |
+| 6 | Version token on update / activate / rollback; write-schema hardening; server-derived `goal_node_id` + backfill; `re_enrollment_rule` home; Wait display | `router.py`, `service.py`, `schemas.py`, `graph.py`, canvas page / state, `wait-editor`, `trigger-editor` |
+| 7 | Shared condition builder (engine AST) + field specs in `core/events`; trigger + If/else; current-record evaluation | shared builder, `core/events/*`, `branch-editor`, `trigger-editor`, `engine.py`, tests |
+| 8 | Switch with per-case exits | `switch-editor`, `node.component`, `flow_control.py` model, tests |
+| 9 | Assignment pickers + `role_id:` pools + crash fix | `routing-editor`, `routing.py`, tests |
+| 10 | Tags + static contact groups + enroll / remove workflow pickers | `tagging-editor`, `enroll-editor`, `tagging.py`, `lifecycle.py`, tests |
+| 11 | User reference (D12): task, appointment, notify | `recipients.py`, `records.py`, `flow_control.py`, editors + picker, tests |
+| 12 | Update field (field picker, type-aware value) + Move stage | `update-field-editor`, stage editor, `records.py`, tests |
+| 13 | Invoice lines (dedicated bounded model, one transaction) | `create-invoice-editor`, `records.py`, tests |
+| 14 | Sends: SMS template picker; `auto_send_blocker` for every channel | `send-sms-editor`, `send.py`, tests |
+| 15 | Webhook editor + `workflows.webhooks` permission (+ grant to Owner/Admin) + redaction | `webhook-editor`, `flow_control.py`, `permissions.py` + migration, `service.py`, tests |
+| 16 | Gallery / presets canonical; empty the no-model allowlist | `templates_gallery.py`, `seeds.py`, tests |
 
-Each step adds its nodes' entries to `node-contract.json` as it fixes them; step 1 starts the
-file with every visible type the engine already runs correctly and marks the rest hidden or
-pending, so the contract test passes at every step.
-
-## Not in this track
-
-- Switch with per-case exits; territory / skill map editors; FB / IG / Push contact resolvers.
-- Typed dotted paths in Branch/trigger condition `path` (they get the existing datalist; a field picker is a follow-up).
-- Merging the six routing mechanisms (see `tasks/whatsapp-assignment-scope/README.md`).
-- Rewriting existing Auto-Triage copies (D10 — user's call with the SQL).
+## Dependencies on other tracks
+- `tasks/workflow-sequences` (on hold) — goes after this track; re-check its Wait migration,
+  seed removals / upgrades, run subject and stop-event decisions against D2, D10, D16, D17.
+- `tasks/variables-unification` step 9 — taken over for every editor this track rewrites.
+- `tasks/update-status-refresh` / `follow-up-auto-send` — `auto_send_blocker` reused (D13).
+- `tasks/auto-keys` — custom-field keys are hidden and never reused (update-field picker, D4).
+- `tasks/workflow-safety` — done; its Slack and webhook stop-gaps are the base for D7 / D14.
+- `tasks/whatsapp-assignment-scope` — `filter_active_member_uuids` reused by D4 / D11.

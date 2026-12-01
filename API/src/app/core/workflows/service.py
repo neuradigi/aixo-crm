@@ -37,15 +37,18 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 from croniter import CroniterBadCronError, CroniterBadDateError, croniter
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.app.core.permissions.service import role_has_permission
 from src.app.core.workflows import data_access as _da
 from src.app.core.workflows._croniter_timeout import (
     RecurrenceTimeout,
     run_with_timeout,
 )
+from src.app.core.workflows.actions import get_spec, list_specs
 from src.app.core.workflows.exceptions import (
     DuplicateWorkflowName,
     FolderHasWorkflows,
     InvalidGraph,
+    StepPermissionDenied,
     WorkflowLocked,
     WorkflowNotFound,
 )
@@ -234,6 +237,65 @@ async def list_workflows_with_schedule_summary(
     )
 
 
+async def _ensure_step_permissions(
+    session: AsyncSession, *, graph: WorkflowGraph, caller_role_id: uuid.UUID | None
+) -> None:
+    """A live workflow may only contain steps its saver is allowed to
+    use (``tasks/workflow-builder-contract`` D5): the caller must hold
+    the required permission of every gated step in the graph.
+    ``caller_role_id=None`` is the system (seeding, internal callers)."""
+    if caller_role_id is None:
+        return
+    needed = sorted(
+        {
+            spec.required_permission
+            for node in graph.nodes
+            if (spec := get_spec(node.type)) is not None and spec.required_permission
+        }
+    )
+    for permission in needed:
+        if not await role_has_permission(session, caller_role_id, permission):
+            raise StepPermissionDenied(permission)
+
+
+async def list_action_types(
+    session: AsyncSession, *, caller_role_id: uuid.UUID
+) -> list[dict[str, Any]]:
+    """The engine's step contract for the canvas palette
+    (``GET /workflows/action-types``): per registered type, whether it
+    can run, whether this caller may use it in a live workflow, and
+    the defaults of its config model."""
+    permitted_by_key: dict[str, bool] = {}
+    rows: list[dict[str, Any]] = []
+    for action_type, spec in list_specs().items():
+        key = spec.required_permission
+        if key is not None and key not in permitted_by_key:
+            permitted_by_key[key] = await role_has_permission(session, caller_role_id, key)
+        rows.append(
+            {
+                "type": action_type,
+                "available": spec.available,
+                "unavailable_reason": spec.unavailable_reason,
+                "permitted": key is None or permitted_by_key[key],
+                "default_config": _default_config(spec.config_model),
+            }
+        )
+    return rows
+
+
+def _default_config(model: Any) -> dict[str, Any]:
+    """Values a config model's fields default to (fields without a
+    default are left out — the editor asks for them)."""
+    if model is None:
+        return {}
+    defaults: dict[str, Any] = {}
+    for name, field in model.model_fields.items():
+        if field.is_required():
+            continue
+        defaults[name] = field.get_default(call_default_factory=True)
+    return defaults
+
+
 async def update_workflow(
     session: AsyncSession,
     *,
@@ -241,11 +303,17 @@ async def update_workflow(
     user_id: uuid.UUID | None,
     workflow_id: uuid.UUID,
     payload: WorkflowUpdate,
+    caller_role_id: uuid.UUID | None = None,
 ) -> Workflow:
     """PATCH a workflow. Active marketing workflows are locked
     (:class:`WorkflowLocked`); operator pauses + edits +
     reactivates. Any graph change bumps ``current_version`` and
-    writes a new row in ``tbl_workflow_versions``."""
+    writes a new row in ``tbl_workflow_versions``.
+
+    A new graph for an **active** workflow is checked in the live tier
+    and against the caller's step permissions; a draft / paused
+    workflow only needs the draft tier (``graph`` module docstring).
+    ``caller_role_id=None`` is the system (internal callers)."""
     workflow = await get_workflow(session, org_id=org_id, workflow_id=workflow_id)
 
     changes = payload.model_dump(exclude_unset=True)
@@ -294,12 +362,18 @@ async def update_workflow(
         else:
             new_graph_obj = WorkflowGraph.model_validate(changes["graph"])
         goal = changes.get("goal_node_id", workflow.goal_node_id)
+        live = workflow.status == WorkflowStatus.active
         await validate_graph_with_db(
             session,
             org_id=org_id,
             graph=new_graph_obj,
             goal_node_id=goal,
+            live=live,
         )
+        if live:
+            await _ensure_step_permissions(
+                session, graph=new_graph_obj, caller_role_id=caller_role_id
+            )
 
     # Apply scalar fields.
     #
@@ -332,6 +406,7 @@ async def update_workflow(
                 workflow=workflow,
                 org_id=org_id,
                 new_status=new_status,
+                caller_role_id=caller_role_id,
             )
 
     if new_graph_obj is not None:
@@ -376,9 +451,11 @@ async def change_status(
     user_id: uuid.UUID | None,
     workflow_id: uuid.UUID,
     new_status: WorkflowStatus | Literal["draft", "active", "paused", "archived"],
+    caller_role_id: uuid.UUID | None = None,
 ) -> Workflow:
-    """Lifecycle transition. Activation re-validates the graph so
-    a broken draft can't go live; arbitrary states can always
+    """Lifecycle transition. Activation re-validates the graph in the
+    live tier and against the caller's step permissions so a broken or
+    unpermitted draft can't go live; arbitrary states can always
     archive (no edits allowed after).
 
     Raises:
@@ -390,7 +467,11 @@ async def change_status(
     workflow = await get_workflow(session, org_id=org_id, workflow_id=workflow_id)
     target = new_status if isinstance(new_status, WorkflowStatus) else WorkflowStatus(new_status)
     await _transition_status_in_session(
-        session, workflow=workflow, org_id=org_id, new_status=target
+        session,
+        workflow=workflow,
+        org_id=org_id,
+        new_status=target,
+        caller_role_id=caller_role_id,
     )
     workflow.updated_by_user_id = user_id
     await session.commit()
@@ -404,6 +485,7 @@ async def _transition_status_in_session(
     workflow: Workflow,
     org_id: uuid.UUID,
     new_status: WorkflowStatus,
+    caller_role_id: uuid.UUID | None = None,
 ) -> None:
     """Mutate ``workflow.status`` in-place + run the activation
     pre-flight. Does NOT commit — the caller orchestrates the
@@ -421,12 +503,15 @@ async def _transition_status_in_session(
         # Re-run the validator against the persisted graph so a
         # workflow whose graph was edited externally (via SQL) can't
         # sneak past the structural checks.
+        graph = WorkflowGraph.model_validate(workflow.graph)
         await validate_graph_with_db(
             session,
             org_id=org_id,
-            graph=WorkflowGraph.model_validate(workflow.graph),
+            graph=graph,
             goal_node_id=workflow.goal_node_id,
+            live=True,
         )
+        await _ensure_step_permissions(session, graph=graph, caller_role_id=caller_role_id)
 
     workflow.status = new_status
 
@@ -634,6 +719,7 @@ async def rollback_workflow(
     workflow_id: uuid.UUID,
     target_version: int,
     change_note: str | None = None,
+    caller_role_id: uuid.UUID | None = None,
 ) -> Workflow:
     """Copy the target version's graph back onto the live workflow.
 
@@ -662,12 +748,16 @@ async def rollback_workflow(
 
     graph_dict = dict(target.graph or {})
     graph_obj = WorkflowGraph.model_validate(graph_dict)
+    live = workflow.status == WorkflowStatus.active
     await validate_graph_with_db(
         session,
         org_id=org_id,
         graph=graph_obj,
         goal_node_id=workflow.goal_node_id,
+        live=live,
     )
+    if live:
+        await _ensure_step_permissions(session, graph=graph_obj, caller_role_id=caller_role_id)
 
     workflow.graph = graph_obj.model_dump()
     workflow.enabled_event_types = _extract_event_types(graph_obj)

@@ -65,6 +65,16 @@ class FolderHasWorkflows(WorkflowError):
         self.count = count
 
 
+class StepPermissionDenied(WorkflowError):
+    """A live workflow contains a step whose required permission the
+    person saving / activating it doesn't hold
+    (``tasks/workflow-builder-contract`` D5). Router maps to 403."""
+
+    def __init__(self, permission: str) -> None:
+        super().__init__(f"this workflow has a step that needs the '{permission}' permission")
+        self.permission = permission
+
+
 class ActivationBlocked(WorkflowError):
     """Graph valid but a downstream pre-flight refused the
     activation. Step 12 (compliance gates) wires the actual
