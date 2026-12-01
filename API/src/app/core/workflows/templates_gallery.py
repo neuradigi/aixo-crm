@@ -60,16 +60,9 @@ class GalleryTemplate:
     ``tbl_workflows.graph`` so the canvas can render it directly. The
     clone path strips template_id references before persisting.
 
-    Step 21 adds two flags:
-
-      * ``auto_activate`` — seeder installs ``status='active'`` (vs
-        the default ``draft``). Use ONLY for internal-only workflows
-        with no contact-facing sends so a freshly-provisioned org
-        doesn't blast marketing emails before the operator reviews.
-      * ``is_system_default`` — seeder stamps the column +
-        ``service.archive_workflow`` refuses to archive the row.
-        Operator can still pause + edit, so they can tune cadence
-        without dropping the day-one safety net.
+    Every entry installs into a new org as a ``draft`` the operator
+    turns on deliberately — nothing here starts running on its own
+    (``tasks/workflow-safety`` step 3).
     """
 
     id: str
@@ -84,8 +77,6 @@ class GalleryTemplate:
     graph_preview: dict[str, Any] = field(default_factory=dict)
     is_marketing: bool = True
     re_enrollment_rule: str = "once"
-    auto_activate: bool = False
-    is_system_default: bool = False
 
 
 # --- Placeholder graph factory ------------------------------------------
@@ -299,10 +290,7 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
                 "label": "Notify assignee",
                 "user_id": "{{routing.assignee_id}}",
                 "title": "New lead assigned to you",
-                "body": (
-                    "{{lead.full_name}} from {{lead.source}} "
-                    "(score {{lead.score}})"
-                ),
+                "body": ("{{lead.full_name}} from {{lead.source}} (score {{lead.score}})"),
                 "channels": ["in_app", "email", "push"],
             },
         },
@@ -394,15 +382,13 @@ CATALOG: tuple[GalleryTemplate, ...] = (
         # Step 21 — renamed from "New Lead Welcome + Auto-Assign" +
         # rebuilt as the full 10-node intake graph. Internal-only
         # (round-robin assign + stamp + notify + follow-up task +
-        # Slack on hot path) — no contact-facing email send. Installs
-        # active + is_system_default per the day-one safety net plan.
+        # Slack on hot path) — no contact-facing email send.
         id="lead.auto_triage",
         name="New Lead Auto-Triage",
         description=(
             "Round-robin assign every new lead to a sales rep, stamp "
             "the status, notify the assignee, create a follow-up task, "
-            "and ping #sales-hot-leads on high-score arrivals. "
-            "Day-one system default — install active."
+            "and ping #sales-hot-leads on high-score arrivals."
         ),
         category=CATEGORY_SALES,
         channels=["internal", "slack"],
@@ -412,8 +398,6 @@ CATALOG: tuple[GalleryTemplate, ...] = (
         screenshot_url=None,
         graph_preview=_lead_auto_triage_graph(),
         is_marketing=False,
-        auto_activate=True,
-        is_system_default=True,
     ),
     GalleryTemplate(
         id="lead.hot_nurture",
@@ -650,10 +634,7 @@ CATALOG: tuple[GalleryTemplate, ...] = (
         # only (Slack send to a channel — no contact-facing message).
         id="internal.deal_won_alert",
         name="Deal Won Alert (Slack)",
-        description=(
-            "Internal Slack ping to #sales-wins when a lead converts. "
-            "Day-one system default — install active."
-        ),
+        description="Internal Slack ping to #sales-wins when a lead converts.",
         category=CATEGORY_INTERNAL,
         channels=["slack"],
         goal_node_label="Alert sent",
@@ -666,17 +647,14 @@ CATALOG: tuple[GalleryTemplate, ...] = (
             goal_label="Alert sent",
         ),
         is_marketing=False,
-        auto_activate=True,
-        is_system_default=True,
     ),
     GalleryTemplate(
-        # Step 21 — flagged as auto-active system default. Internal
-        # email to managers, no outbound to contacts.
+        # Internal email to managers, no outbound to contacts.
         id="internal.daily_digest",
         name="Daily Digest to Sales Manager",
         description=(
-            "Daily 9am IST internal digest of pipeline movement to "
-            "the sales manager. Day-one system default — install active."
+            "Internal digest of pipeline movement to the sales manager. "
+            "Pick an email template and set the schedule before turning it on."
         ),
         category=CATEGORY_INTERNAL,
         channels=["email"],
@@ -690,8 +668,6 @@ CATALOG: tuple[GalleryTemplate, ...] = (
             goal_label="Digest sent",
         ),
         is_marketing=False,
-        auto_activate=True,
-        is_system_default=True,
     ),
 )
 

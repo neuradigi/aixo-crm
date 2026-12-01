@@ -95,10 +95,13 @@ into every workflow version and export.
   touches ~8 chatbot files; done with the builder rebuild, where the canvas field picker needs
   one shared list anyway.
 
-**D5. Built-in workflows install as drafts for new orgs.** `auto_activate` becomes `False` on
-the three system defaults; existing orgs are untouched and the report gives SQL to list (and,
-if the user chooses, pause) the active copies. Fixing their graphs belongs to the builder
-rebuild. (Step 3.)
+**D5. Built-in workflows install as ordinary drafts for new orgs (as built, step 3).** The
+gallery's `auto_activate` / `is_system_default` switches are removed (nothing used them after
+this change); the seeder always installs `draft`, `is_system_default=False`, so the three can be
+archived like any workflow. Their descriptions no longer say "install active"; Daily Digest says
+to pick a template and schedule first. Rows installed earlier keep their flag and archive lock.
+Existing orgs are untouched — the report gives SQL to list them and pause the never-edited
+(`current_version = 1`) active copies. Fixing their graphs belongs to the builder rebuild.
 
 Benchmark (unsourced): HubSpot's webhook action uses account-level secrets, signs requests and
 retries; Zoho webhooks are reusable org-level actions with connection-based auth. Ours stays

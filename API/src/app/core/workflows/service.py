@@ -441,11 +441,11 @@ async def archive_workflow(
     """Soft archive — flips status to ``archived`` so outstanding
     runs continue under the archived version (immutable history).
 
-    Step 21 — system-default workflows (the day-one safety nets:
-    Lead Auto-Triage, Deal Won Slack, Daily Digest) refuse archive.
-    Operator can pause + edit them but not remove. Re-installing
-    requires the seeder, which is operator-only via the backfill
-    migration."""
+    Rows installed as system defaults by the older seeder (Lead
+    Auto-Triage, Deal Won Slack, Daily Digest, before
+    ``tasks/workflow-safety`` step 3) still refuse archive — the
+    operator can pause + edit them. New orgs get those as ordinary
+    drafts, so nothing new carries the flag."""
     workflow = await get_workflow(session, org_id=org_id, workflow_id=workflow_id)
     if workflow.is_system_default:
         raise WorkflowLocked(

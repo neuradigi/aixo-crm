@@ -71,25 +71,22 @@ def _build_seed_workflow(
     way ``clone_from_gallery`` does; the operator picks the real
     template per node at activation.
 
-    Step 21 — when ``entry.auto_activate`` is True the row lands as
-    ``status='active'`` (default: ``draft``). When
-    ``entry.is_system_default`` is True the row is stamped + the
-    service layer refuses to archive it.
+    Every seed lands as a ``draft`` (never active, never
+    ``is_system_default``): the operator reviews and turns it on.
     """
     graph_dict = _gallery._strip_send_template_ids(entry.graph_preview)
     goal_node_id = entry.graph_preview.get("goal_node_id")
-    initial_status = WorkflowStatus.active if entry.auto_activate else WorkflowStatus.draft
     return Workflow(
         id=uuid.uuid4(),
         org_id=org_id,
         name=entry.name,
         description=entry.description,
         category=entry.category,
-        status=initial_status,
+        status=WorkflowStatus.draft,
         current_version=1,
         re_enrollment_rule=WorkflowReEnrollmentRule(entry.re_enrollment_rule),
         is_marketing=entry.is_marketing,
-        is_system_default=entry.is_system_default,
+        is_system_default=False,
         graph=graph_dict,
         goal_node_id=goal_node_id,
         cost_per_run_cents=0,
