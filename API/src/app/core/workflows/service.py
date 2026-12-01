@@ -52,7 +52,8 @@ from src.app.core.workflows.exceptions import (
     WorkflowLocked,
     WorkflowNotFound,
 )
-from src.app.core.workflows.graph import validate_graph, validate_graph_with_db
+from src.app.core.workflows.graph import validate_graph
+from src.app.core.workflows.graph_service import validate_graph_with_db
 from src.app.core.workflows.models import (
     ConcurrencyPolicy,
     DeactivationReason,

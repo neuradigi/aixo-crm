@@ -14,6 +14,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text as sql_text
 
+from src.app.core.permissions.models import Role
 from src.app.core.workflows.recipients import (
     UnknownResolver,
     resolve,
@@ -124,11 +125,30 @@ async def test_user_email_via_node_config(test_db, org_id):
     ``tbl_user_login`` (via ``legacy_uuid``) to ``tbl_user_info``
     where email actually lives (email is a Python ``@property`` on
     ``User``, not a mapped column)."""
-    user_uuid = await _make_user(test_db, email="owner@example.com")
+    user_uuid, email = await _make_user(test_db, org_id=org_id)
     run = _FakeRun(org_id=org_id, workflow_id=uuid.uuid4(), contact_id=None)
     node = {"config": {"recipient": {"kind": "user.email", "user_id": str(user_uuid)}}}
     result = await resolve("user.email", test_db, run=run, node=node, context={})
-    assert result == "owner@example.com"
+    assert result == email
+
+
+async def test_user_email_skips_someone_outside_the_org(test_db, org_id):
+    """Users aren't org-scoped rows: an id from config that isn't an
+    active member of the run's org resolves to nothing."""
+    outsider, _ = await _make_user(test_db)
+    run = _FakeRun(org_id=org_id, workflow_id=uuid.uuid4(), contact_id=None)
+    node = {"config": {"recipient": {"kind": "user.email", "user_id": str(outsider)}}}
+    assert await resolve("user.email", test_db, run=run, node=node, context={}) is None
+
+
+async def test_lead_owner_from_payload_skips_someone_outside_the_org(test_db, org_id):
+    """A trigger payload can name any assignee (custom events come from
+    outside) — only an active member of the run's org is emailed."""
+    outsider, _ = await _make_user(test_db)
+    run = _FakeRun(org_id=org_id, workflow_id=uuid.uuid4(), contact_id=None)
+    node = {"config": {"recipient": "lead.owner"}}
+    context = {"trigger_payload": {"lead": {"assigned_to_id": str(outsider)}}}
+    assert await resolve("lead.owner", test_db, run=run, node=node, context=context) is None
 
 
 # ---------------------------------------------------------------------------
@@ -227,28 +247,19 @@ async def test_lead_owner_string_recipient_form_no_lead_returns_none(test_db, or
 # ---------------------------------------------------------------------------
 
 
-async def _make_user(test_db, *, email: str) -> uuid.UUID:
-    """Seed a user across the split ``tbl_user_login`` (auth) +
-    ``tbl_user_info`` (profile) tables. Email lives on the info
-    row — the login row only carries auth material."""
-    user_uuid = uuid.uuid4()
-    result = await test_db.execute(
-        sql_text(
-            "INSERT INTO tbl_user_login (legacy_uuid, password, is_active) "
-            "VALUES (:uuid, :pw, true) RETURNING id"
-        ),
-        {"uuid": str(user_uuid), "pw": "x"},
-    )
-    member_id = result.scalar_one()
-    await test_db.execute(
-        sql_text(
-            "INSERT INTO tbl_user_info (member_id, first_name, last_name, email) "
-            "VALUES (:mid, :fn, :ln, :email)"
-        ),
-        {"mid": member_id, "fn": "Test", "ln": "User", "email": email},
-    )
-    await test_db.commit()
-    return user_uuid
+async def _make_user(test_db, *, org_id: uuid.UUID | None = None) -> tuple[uuid.UUID, str]:
+    """An active member of ``org_id`` — or of a fresh other org when
+    ``org_id`` is None. Returns (legacy UUID, email)."""
+    from tests.test_conversation_assignee_scope import _make_member, _make_org
+
+    if org_id is None:
+        org_id, role_id = await _make_org()
+    else:
+        role_id = uuid.uuid4()
+        test_db.add(Role(id=role_id, org_id=org_id, name="agent", is_system=False))
+        await test_db.commit()
+    user_uuid = await _make_member(org_id, role_id)
+    return user_uuid, f"{user_uuid.hex[:10]}@example.com"
 
 
 async def _make_lead(
@@ -280,7 +291,7 @@ async def test_lead_owner_string_form_falls_back_to_contact_lead(test_db, org_id
     but the schedule was bound to a contact_id. The resolver must
     look up the contact's most-recent assigned lead + return that
     owner's email."""
-    owner_uuid = await _make_user(test_db, email="owner@example.com")
+    owner_uuid, email = await _make_user(test_db, org_id=org_id)
     contact_id = await _make_contact(test_db, org_id=org_id, email=None, phone=None)
     await _make_lead(test_db, org_id=org_id, contact_id=contact_id, assigned_to_id=owner_uuid)
 
@@ -289,7 +300,7 @@ async def test_lead_owner_string_form_falls_back_to_contact_lead(test_db, org_id
     context = {"trigger_payload": {"schedule_id": str(uuid.uuid4())}}
 
     result = await resolve("lead.owner", test_db, run=run, node=node, context=context)
-    assert result == "owner@example.com"
+    assert result == email
 
 
 async def test_custom_string_form_reads_recipient_custom_literal_email(test_db, org_id):
@@ -316,7 +327,7 @@ async def test_lead_owner_contact_fallback_skips_unassigned_leads(test_db, org_i
     """A contact with 2 leads (one unassigned, one assigned) should
     resolve to the assigned one — the unassigned lead must not
     poison the lookup."""
-    owner_uuid = await _make_user(test_db, email="assigned@example.com")
+    owner_uuid, email = await _make_user(test_db, org_id=org_id)
     contact_id = await _make_contact(test_db, org_id=org_id, email=None, phone=None)
     await _make_lead(test_db, org_id=org_id, contact_id=contact_id, assigned_to_id=None)
     await _make_lead(test_db, org_id=org_id, contact_id=contact_id, assigned_to_id=owner_uuid)
@@ -324,4 +335,4 @@ async def test_lead_owner_contact_fallback_skips_unassigned_leads(test_db, org_i
     run = _FakeRun(org_id=org_id, workflow_id=uuid.uuid4(), contact_id=contact_id)
     node = {"config": {"recipient": {"kind": "lead.owner", "method": "email"}}}
     result = await resolve("lead.owner", test_db, run=run, node=node, context={})
-    assert result == "assigned@example.com"
+    assert result == email

@@ -53,6 +53,19 @@ async def get_workflow(
     return result.scalar_one_or_none()
 
 
+async def filter_workflow_ids_in_org(
+    session: AsyncSession, *, org_id: uuid.UUID, workflow_ids: list[uuid.UUID]
+) -> list[uuid.UUID]:
+    """The entries of ``workflow_ids`` that are workflows of ``org_id``.
+    One query."""
+    if not workflow_ids:
+        return []
+    result = await session.execute(
+        select(Workflow.id).where(Workflow.id.in_(workflow_ids), Workflow.org_id == org_id)
+    )
+    return list(result.scalars().all())
+
+
 async def get_workflow_by_name(
     session: AsyncSession,
     *,

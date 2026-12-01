@@ -24,15 +24,24 @@ config model (strict at save time, see ``graph.validate_graph``),
 whether the step can run today, and the permission a person needs to
 put it in a live workflow. ``GET /workflows/action-types`` serves the
 same specs to the canvas.
+
+A config field that holds the id of something in the organization is
+typed :data:`UserId` / :data:`RoleId` / :data:`WorkflowId` /
+:data:`TemplateId` (D4). :func:`iter_org_refs` finds them, so the
+live-tier org check (``workflows.graph_service``) needs no list of
+which steps hold which ids.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Any
+from enum import StrEnum
+from typing import Annotated, Any, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict
+from pydantic.fields import FieldInfo
 
 
 class ActionNotRegistered(Exception):
@@ -53,6 +62,64 @@ class ActionConfig(BaseModel):
     row models (headers, branches, lines) inherit it too."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class IdKind(StrEnum):
+    """What an id in a step's settings points at."""
+
+    user = "user"
+    role = "role"
+    workflow = "workflow"
+    template = "template"
+
+
+@dataclass(frozen=True, slots=True)
+class OrgRef:
+    """Field marker: the value is an id of ``kind`` that must belong to
+    the workflow's organization."""
+
+    kind: IdKind
+
+
+UserId = Annotated[uuid.UUID, OrgRef(IdKind.user)]
+RoleId = Annotated[uuid.UUID, OrgRef(IdKind.role)]
+WorkflowId = Annotated[uuid.UUID, OrgRef(IdKind.workflow)]
+TemplateId = Annotated[uuid.UUID, OrgRef(IdKind.template)]
+
+
+def _annotation_kind(annotation: Any) -> IdKind | None:
+    if get_origin(annotation) is Annotated:
+        for meta in get_args(annotation)[1:]:
+            if isinstance(meta, OrgRef):
+                return meta.kind
+    for arg in get_args(annotation):
+        kind = _annotation_kind(arg)
+        if kind is not None:
+            return kind
+    return None
+
+
+def _field_kind(field: FieldInfo) -> IdKind | None:
+    for meta in field.metadata:
+        if isinstance(meta, OrgRef):
+            return meta.kind
+    return _annotation_kind(field.annotation)
+
+
+def iter_org_refs(config: BaseModel) -> Iterator[tuple[str, IdKind, uuid.UUID]]:
+    """``(field path, kind, id)`` for every org id a validated config
+    holds — single, optional or list fields, and nested row models."""
+    for name, field in type(config).model_fields.items():
+        value = getattr(config, name)
+        items = value if isinstance(value, list) else [value]
+        kind = _field_kind(field)
+        for index, item in enumerate(items):
+            path = f"{name}[{index}]" if isinstance(value, list) else name
+            if kind is not None and isinstance(item, uuid.UUID):
+                yield path, kind, item
+            elif isinstance(item, BaseModel):
+                for sub_path, sub_kind, sub_id in iter_org_refs(item):
+                    yield f"{path}.{sub_path}", sub_kind, sub_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,8 +268,15 @@ __all__ = [
     "ActionFactory",
     "ActionNotRegistered",
     "ActionSpec",
+    "IdKind",
+    "OrgRef",
+    "RoleId",
+    "TemplateId",
+    "UserId",
+    "WorkflowId",
     "get_spec",
     "is_registered",
+    "iter_org_refs",
     "list_registered",
     "list_specs",
     "register_action",

@@ -17,7 +17,8 @@ from src.app.core.workflows.actions import (
     register_action,
 )
 from src.app.core.workflows.exceptions import InvalidGraph, StepPermissionDenied
-from src.app.core.workflows.graph import validate_graph, validate_graph_with_db
+from src.app.core.workflows.graph import validate_graph
+from src.app.core.workflows.graph_service import validate_graph_with_db
 from src.app.core.workflows.schemas import GraphEdge, GraphNode, WorkflowGraph
 
 

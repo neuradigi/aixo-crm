@@ -199,6 +199,18 @@ async def get_role_by_id_in_org(
     return result.scalar_one_or_none()
 
 
+async def filter_role_ids_in_org(
+    session: AsyncSession, *, org_id: uuid.UUID, role_ids: Sequence[uuid.UUID]
+) -> list[uuid.UUID]:
+    """The entries of ``role_ids`` that are roles of ``org_id``. One query."""
+    if not role_ids:
+        return []
+    result = await session.execute(
+        select(Role.id).where(Role.id.in_(list(role_ids)), Role.org_id == org_id)
+    )
+    return list(result.scalars().all())
+
+
 async def get_role_by_id(session: AsyncSession, role_id: uuid.UUID) -> Role | None:
     """Resolve a role row by id without an org predicate.
 

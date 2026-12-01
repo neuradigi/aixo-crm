@@ -91,6 +91,21 @@ async def get_template(
     return result.scalar_one_or_none()
 
 
+async def filter_template_ids_in_org(
+    session: AsyncSession, *, org_id: uuid.UUID, template_ids: list[uuid.UUID]
+) -> list[uuid.UUID]:
+    """The entries of ``template_ids`` that are templates of ``org_id``.
+    One query."""
+    if not template_ids:
+        return []
+    result = await session.execute(
+        select(MessageTemplate.id).where(
+            MessageTemplate.id.in_(template_ids), MessageTemplate.org_id == org_id
+        )
+    )
+    return list(result.scalars().all())
+
+
 async def list_linked_for_update(
     session: AsyncSession,
     *,

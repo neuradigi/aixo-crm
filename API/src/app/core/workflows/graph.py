@@ -1,16 +1,10 @@
 """Graph validator for workflow definitions.
 
-Two entry points:
-
-  * :func:`validate_graph` — pure-Python checks. Used by tests +
-    by the Pydantic-layer round-trip. Raises
-    :class:`InvalidGraph` on the FIRST failure with an
-    operator-friendly ``reason``.
-  * :func:`validate_graph_with_db` — wraps :func:`validate_graph`
-    and adds DB-bound checks: every Send-action node's
-    ``template_id`` must resolve to a real
-    ``tbl_message_templates`` row in the same org. Called from
-    :mod:`core.workflows.service` on every save path.
+:func:`validate_graph` — pure-Python checks, no DB. Raises
+:class:`InvalidGraph` on the FIRST failure with an operator-friendly
+``reason``. Save paths call it through
+:func:`core.workflows.graph_service.validate_graph_with_db`, which adds
+the live-tier org check on every id a step holds.
 
 Two tiers (``tasks/workflow-builder-contract`` D2), chosen by ``live``:
 
@@ -21,7 +15,8 @@ Two tiers (``tasks/workflow-builder-contract`` D2), chosen by ``live``:
     missing required values are fine.
   * **Live** (``live=True``) — activating, or saving a workflow that
     is active. Every step type must be registered and available and
-    every modelled config complete; send steps need a template.
+    every modelled config complete; send steps need a template; every
+    id belongs to the organization (``graph_service``).
 
 Checks (per the Step-2 spec):
 
@@ -289,76 +284,4 @@ def validate_graph(
                     ) from exc
 
 
-async def validate_graph_with_db(
-    session,
-    *,
-    org_id,
-    graph: WorkflowGraph,
-    goal_node_id: str | None = None,
-    live: bool = False,
-) -> None:
-    """Pure validation + DB-bound checks. The service layer calls
-    this on every save path; tests prefer the pure
-    :func:`validate_graph` variant when they don't have a session.
-
-    DB-bound checks:
-
-      * Every send-action node's ``config.template_id`` resolves to
-        a real ``tbl_message_templates`` row in ``org_id``. A missing
-        ``template_id`` is only an error in the live tier (a draft
-        may not have its template picked yet).
-
-    Pulled in one query (``WHERE id IN (...)``), not per-node, so
-    the validation cost stays O(1) DB round-trips even for large
-    graphs."""
-    import uuid as _uuid
-
-    from sqlalchemy import select as _select
-
-    from src.app.core.templates.models import MessageTemplate
-
-    validate_graph(graph, goal_node_id=goal_node_id, live=live)
-
-    # Collect every template id referenced by a send-action node.
-    referenced_ids: list[_uuid.UUID] = []
-    referenced_by_node: dict[str, _uuid.UUID] = {}
-    for n in graph.nodes:
-        if not (n.type.startswith("send.") or n.type.startswith("action.send.")):
-            continue
-        raw = (n.config or {}).get("template_id")
-        if raw is None or raw == "":
-            if live:
-                raise InvalidGraph(f"send node '{n.id}' missing config.template_id")
-            continue
-        try:
-            tid = _uuid.UUID(str(raw))
-        except (ValueError, TypeError) as exc:
-            raise InvalidGraph(f"send node '{n.id}' has malformed template_id") from exc
-        referenced_ids.append(tid)
-        referenced_by_node[n.id] = tid
-
-    if not referenced_ids:
-        return
-
-    # One DB hit covers every referenced template id, scoped to the
-    # active org. Missing rows surface as the first node that
-    # references them.
-    rows = (
-        (
-            await session.execute(
-                _select(MessageTemplate.id).where(
-                    MessageTemplate.id.in_(referenced_ids),
-                    MessageTemplate.org_id == org_id,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    found: set[_uuid.UUID] = set(rows)
-    for node_id, tid in referenced_by_node.items():
-        if tid not in found:
-            raise InvalidGraph(f"send node '{node_id}' references missing template '{tid}'")
-
-
-__all__ = ["validate_graph", "validate_graph_with_db"]
+__all__ = ["validate_graph"]

@@ -40,7 +40,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -188,9 +188,11 @@ async def _user_email(
         if workflow is not None:
             user_uuid = workflow.created_by_user_id
 
-    if user_uuid is None:
+    if user_uuid is None or run is None:
         return None
-    return await _lookup_user_email(session, user_uuid)
+    return await _lookup_member_field(
+        session, org_id=run.org_id, user_uuid=user_uuid, field="email"
+    )
 
 
 async def _lead_owner(
@@ -239,11 +241,14 @@ async def _lead_owner(
     if user_uuid is None and run is not None and run.contact_id is not None:
         user_uuid = await _lookup_lead_owner_by_contact(session, run.contact_id)
 
-    if user_uuid is None:
+    if user_uuid is None or run is None:
         return None
-    if method == "email":
-        return await _lookup_user_email(session, user_uuid)
-    return await _lookup_user_phone(session, user_uuid)
+    return await _lookup_member_field(
+        session,
+        org_id=run.org_id,
+        user_uuid=user_uuid,
+        field="email" if method == "email" else "phone",
+    )
 
 
 async def _custom(
@@ -325,36 +330,25 @@ async def _lookup_contact_field(
     return None
 
 
-async def _lookup_user_email(session: AsyncSession, user_uuid: uuid.UUID) -> str | None:
-    """Email lives on ``tbl_user_info`` (joined via
-    ``UserInfo.member_id == User.id``); ``User.email`` on the login
-    model is a Python ``@property``, not a mapped column, so
-    ``select(User.email)`` would raise ``ArgumentError`` at build
-    time. Query the info table directly."""
-    from src.app.core.users.models import User, UserInfo
+async def _lookup_member_field(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    user_uuid: uuid.UUID,
+    field: Literal["email", "phone"],
+) -> str | None:
+    """Email / phone of an active member of the run's org. Users aren't
+    org-scoped rows, so a user id from config or a trigger payload —
+    someone in another org, or who has left — resolves to nothing
+    (``tasks/workflow-builder-contract`` D4)."""
+    from src.app.core.users import data_access as users_da
 
-    result = await session.execute(
-        select(UserInfo.email)
-        .join(User, User.id == UserInfo.member_id)
-        .where(User.legacy_uuid == user_uuid)
-    )
-    value = result.scalar_one_or_none()
-    if isinstance(value, str) and value.strip():
-        return _trim(value)
-    return None
-
-
-async def _lookup_user_phone(session: AsyncSession, user_uuid: uuid.UUID) -> str | None:
-    """Phone (``mobile_no``) lives on ``tbl_user_info`` alongside
-    email — same join shape as :func:`_lookup_user_email`."""
-    from src.app.core.users.models import User, UserInfo
-
-    result = await session.execute(
-        select(UserInfo.mobile_no)
-        .join(User, User.id == UserInfo.member_id)
-        .where(User.legacy_uuid == user_uuid)
-    )
-    value = result.scalar_one_or_none()
+    if not await users_da.filter_active_member_uuids(
+        session, org_id=org_id, user_uuids=[user_uuid]
+    ):
+        return None
+    user = await users_da.get_user_by_uuid(session, user_uuid)
+    value = getattr(user, field) if user is not None else None
     if isinstance(value, str) and value.strip():
         return _trim(value)
     return None
