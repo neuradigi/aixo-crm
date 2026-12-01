@@ -13,6 +13,8 @@ Operations on the definitions table:
   * ``insert_field`` / ``delete_field_row`` — caller commits; caller
     catches IntegrityError on the
     ``(org_id, entity_type, field_key)`` unique violation.
+  * ``insert_retired_key`` / ``list_retired_keys`` — keys of deleted
+    definitions, which key derivation treats as taken.
 
 Per the architecture spec, ``custom_data`` JSONB column-level writes
 (inside other entities' service files) stay where they are — those
@@ -24,9 +26,10 @@ from __future__ import annotations
 import uuid
 
 from sqlalchemy import select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.app.core.custom_fields.models import CustomFieldDefinition
+from src.app.core.custom_fields.models import CustomFieldDefinition, CustomFieldRetiredKey
 
 
 async def get_field_by_id(
@@ -117,10 +120,37 @@ async def delete_field_row(session: AsyncSession, field: CustomFieldDefinition) 
     await session.delete(field)
 
 
+async def insert_retired_key(
+    session: AsyncSession, *, org_id: uuid.UUID, entity_type: str, field_key: str
+) -> None:
+    """Record a deleted definition's key. A key already retired (a pack
+    re-created and deleted it again) is left as is. Caller commits."""
+    await session.execute(
+        pg_insert(CustomFieldRetiredKey)
+        .values(org_id=org_id, entity_type=entity_type, field_key=field_key)
+        .on_conflict_do_nothing(constraint="uq_custom_field_retired_keys_org_entity_key")
+    )
+
+
+async def list_retired_keys(
+    session: AsyncSession, *, org_id: uuid.UUID, entity_type: str
+) -> set[str]:
+    """Every retired key on one org + entity."""
+    result = await session.execute(
+        select(CustomFieldRetiredKey.field_key).where(
+            CustomFieldRetiredKey.org_id == org_id,
+            CustomFieldRetiredKey.entity_type == entity_type,
+        )
+    )
+    return set(result.scalars().all())
+
+
 __all__ = [
     "delete_field_row",
     "get_field_by_id",
     "insert_field",
+    "insert_retired_key",
     "list_fields_query",
+    "list_retired_keys",
     "lock_entity_definitions",
 ]

@@ -16,6 +16,12 @@ Tenant-scoped (RLS on, ORM filter applied). Uniqueness of
 ``UniqueConstraint`` in the migration and mirrored here for ORM-level
 sanity. The render index ``(org_id, entity_type, is_hidden,
 display_order)`` powers the `/render` endpoint cheaply.
+
+`CustomFieldRetiredKey` remembers the key of every deleted definition.
+Keys are derived from labels (`tasks/auto-keys/`), so without it a new
+field with a deleted field's label would take the same key and silently
+re-bind the old `custom_data` values, template tokens and date-scheduled
+events that still point at it.
 """
 
 from __future__ import annotations
@@ -120,4 +126,30 @@ class CustomFieldDefinition(Base, TenantScoped):
         nullable=False,
         server_default=text("now()"),
         onupdate=text("now()"),
+    )
+
+
+class CustomFieldRetiredKey(Base, TenantScoped):
+    """A ``field_key`` once held by a deleted definition on one org +
+    entity. Key derivation treats it as taken forever."""
+
+    __tablename__ = "tbl_custom_field_retired_keys"
+    __table_args__ = (
+        UniqueConstraint(
+            "org_id",
+            "entity_type",
+            "field_key",
+            name="uq_custom_field_retired_keys_org_entity_key",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        server_default=text("gen_random_uuid()"),
+    )
+    entity_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    field_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    retired_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
     )

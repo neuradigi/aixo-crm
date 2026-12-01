@@ -9,7 +9,8 @@ one place.
 Users never send a `field_key`: `create_user_field` derives the first
 free key from the label and refuses a label another field or built-in
 field on the same entity already uses; `update_field` applies the same
-name rule on rename (`tasks/auto-keys/`).
+name rule on rename; `delete_field` retires the key so it is never
+handed out again (`tasks/auto-keys/`).
 
 Audit events (`custom_fields.created`, `.updated`, `.deleted`) fire
 inside each write path so callers don't need to remember.
@@ -134,7 +135,7 @@ async def create_user_field(
 
     Under a per-entity advisory lock, the label is checked against the
     entity's fields (hidden included) and built-ins, then the key is the
-    first free one derived from the label.
+    first one derived from the label that no live or deleted field holds.
     """
     await _da.lock_entity_definitions(session, org_id=org_id, entity_type=payload.entity_type)
     siblings = await _da.list_fields_query(
@@ -147,11 +148,12 @@ async def create_user_field(
         label=payload.field_label,
         siblings=siblings,
     )
+    retired = await _da.list_retired_keys(session, org_id=org_id, entity_type=payload.entity_type)
     field_key = pick_free_key(
         key_from_label(
             payload.field_label, fallback=FIELD_KEY_FALLBACK, max_length=FIELD_KEY_MAX_LENGTH
         ),
-        {sibling.field_key for sibling in siblings},
+        retired | {sibling.field_key for sibling in siblings},
         max_length=FIELD_KEY_MAX_LENGTH,
     )
     field = CustomFieldDefinition(
@@ -347,6 +349,10 @@ async def delete_field(session: AsyncSession, *, field_id: uuid.UUID) -> None:
     snapshot so we can trace which fields originated from a pack if a
     Real-Estate / Furniture operator later reports "how did this
     field get here?".
+
+    The key is retired in the same transaction: no later field on this
+    org + entity gets it, so nothing that still points at the deleted
+    field re-binds to a new one.
     """
     field = await get_field(session, field_id)
     if field is None:
@@ -357,6 +363,9 @@ async def delete_field(session: AsyncSession, *, field_id: uuid.UUID) -> None:
 
     before = _snapshot(field)
     field_uuid = field.id
+    await _da.insert_retired_key(
+        session, org_id=field.org_id, entity_type=field.entity_type, field_key=field.field_key
+    )
     await _da.delete_field_row(session, field)
     await session.commit()
 
