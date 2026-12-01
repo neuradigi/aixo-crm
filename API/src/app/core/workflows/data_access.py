@@ -53,6 +53,22 @@ async def get_workflow(
     return result.scalar_one_or_none()
 
 
+async def lock_workflow(
+    session: AsyncSession, *, org_id: uuid.UUID, workflow_id: uuid.UUID
+) -> Workflow | None:
+    """Load and row-lock one of ``org_id``'s workflows until the caller
+    commits: a versioned write sees the latest saved version and a
+    concurrent one waits for it. ``populate_existing`` refreshes a row
+    already in the session's identity map."""
+    result = await session.execute(
+        select(Workflow)
+        .where(Workflow.id == workflow_id, Workflow.org_id == org_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
+
+
 async def lock_org_enroll_links(session: AsyncSession, *, org_id: uuid.UUID) -> None:
     """Transaction-scoped advisory lock on one org's workflow-to-workflow
     enrolments: two saves that each add a link run one after the other,

@@ -133,6 +133,7 @@ async def test_list_workflow_versions_returns_newest_first(test_db, org_id):
             workflow_id=wf.id,
             payload=WorkflowUpdate(
                 graph=WorkflowGraph.model_validate(_swapped_graph()),
+                expected_version=1,
             ),
         )
         rows, total = await workflows_service.list_workflow_versions(
@@ -164,6 +165,7 @@ async def test_rollback_writes_new_version_with_rolled_back_graph(test_db, org_i
             workflow_id=wf.id,
             payload=WorkflowUpdate(
                 graph=WorkflowGraph.model_validate(_swapped_graph()),
+                expected_version=1,
             ),
         )
         rolled = await workflows_service.rollback_workflow(
@@ -245,6 +247,7 @@ async def test_rollback_bumps_current_version_monotonically(test_db, org_id):
             payload=WorkflowUpdate(
                 graph=WorkflowGraph.model_validate(_swapped_graph()),
                 change_note="swap to v2",
+                expected_version=1,
             ),
         )
         pre = (
@@ -428,6 +431,7 @@ async def test_save_persists_change_note_on_version_row(test_db, org_id):
             payload=WorkflowUpdate(
                 graph=WorkflowGraph.model_validate(_swapped_graph()),
                 change_note="Swapped the welcome touch",
+                expected_version=1,
             ),
         )
         rows, _ = await workflows_service.list_workflow_versions(

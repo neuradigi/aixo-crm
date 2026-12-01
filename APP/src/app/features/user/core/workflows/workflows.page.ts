@@ -440,7 +440,10 @@ export class WorkflowsPageComponent {
     if (!this.canActivate() || this.rowBusyId() !== null || row.status === 'archived') return;
     this.rowBusyId.set(row.id);
     this.loadError.set(null);
-    const call = row.status === 'active' ? this.api.pause(row.id) : this.api.activate(row.id);
+    const call =
+      row.status === 'active'
+        ? this.api.pause(row.id)
+        : this.api.activate(row.id, row.current_version);
     call.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (updated) => {
         this.rowBusyId.set(null);
@@ -476,15 +479,16 @@ export class WorkflowsPageComponent {
   }
 
   private runBulk(verb: 'activate' | 'pause' | 'archive'): void {
-    const ids = Array.from(this.selectedIds());
-    if (ids.length === 0 || this.mutating()) return;
+    const selected = this.selectedIds();
+    const rows = this.items().filter((r) => selected.has(r.id));
+    if (rows.length === 0 || this.mutating()) return;
     this.mutating.set(true);
     this.loadError.set(null);
 
-    const calls = ids.map((id) => {
-      if (verb === 'activate') return this.api.activate(id);
-      if (verb === 'pause') return this.api.pause(id);
-      return this.api.archive(id);
+    const calls = rows.map((row) => {
+      if (verb === 'activate') return this.api.activate(row.id, row.current_version);
+      if (verb === 'pause') return this.api.pause(row.id);
+      return this.api.archive(row.id);
     });
 
     forkJoin(calls)

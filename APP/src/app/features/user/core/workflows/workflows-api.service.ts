@@ -138,6 +138,9 @@ export interface WorkflowUpdatePayload {
    *  the new `tbl_workflow_versions` row + drives the version-history
    *  drawer's column. */
   change_note?: string | null;
+  /** The `current_version` this edit is based on — required for every
+   *  change but a folder move; a stale one gets 409 `version_conflict`. */
+  expected_version?: number;
 }
 
 export interface WorkflowFolder {
@@ -271,6 +274,8 @@ export interface WorkflowVersionDetail extends WorkflowVersionSummary {
 export interface WorkflowRollbackRequest {
   target_version: number;
   change_note?: string | null;
+  /** The `current_version` being replaced (409 `version_conflict` if stale). */
+  expected_version: number;
 }
 
 export interface WorkflowExportBody {
@@ -574,8 +579,10 @@ export class WorkflowsApiService {
     return this.http.post<WorkflowRead>(`${this.base}/${id}/archive`, {});
   }
 
-  activate(id: string): Observable<WorkflowRead> {
-    return this.http.post<WorkflowRead>(`${this.base}/${id}/activate`, {});
+  activate(id: string, expectedVersion: number): Observable<WorkflowRead> {
+    return this.http.post<WorkflowRead>(`${this.base}/${id}/activate`, {
+      expected_version: expectedVersion,
+    });
   }
 
   pause(id: string): Observable<WorkflowRead> {

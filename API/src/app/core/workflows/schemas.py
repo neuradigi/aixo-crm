@@ -184,6 +184,26 @@ class WorkflowUpdate(BaseModel):
     # the new ``tbl_workflow_versions`` row + drives the version-
     # history drawer's column.
     change_note: str | None = Field(default=None, max_length=240)
+    # tasks/workflow-builder-contract D11 — the ``current_version`` this
+    # edit is based on; a stale one is refused with 409. Required for
+    # every change but a folder move (which can't overwrite anyone's
+    # steps).
+    expected_version: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _version_required(self) -> WorkflowUpdate:
+        if self.expected_version is None and self.model_fields_set - {"folder_id"}:
+            raise ValueError("expected_version is required: the version this edit is based on")
+        return self
+
+
+class WorkflowActivateRequest(BaseModel):
+    """`POST /workflows/{id}/activate` body — the version being turned
+    on, so nobody activates steps they haven't seen (D11)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(..., ge=1)
 
 
 class WorkflowRead(ORMModel):
@@ -366,6 +386,8 @@ class RollbackRequest(BaseModel):
 
     target_version: int = Field(..., ge=1)
     change_note: str | None = Field(default=None, max_length=240)
+    # D11 — the version being replaced; a stale one is refused with 409.
+    expected_version: int = Field(..., ge=1)
 
 
 class WorkflowExport(BaseModel):

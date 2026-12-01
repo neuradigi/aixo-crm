@@ -81,6 +81,18 @@ type PendingEdge = {
 
 const AUTOSAVE_INTERVAL_MS = 30_000;
 
+/** Someone saved the workflow after this tab loaded it
+ *  (`tasks/workflow-builder-contract` D11). */
+function isVersionConflict(err: HttpErrorResponse): boolean {
+  return (
+    err.status === 409 && (err.error as { code?: unknown } | null)?.code === 'version_conflict'
+  );
+}
+
+const VERSION_CONFLICT_MESSAGE =
+  "Someone else saved this workflow after you opened it, so your changes weren't saved. " +
+  'They are still on screen: copy what you need, then click Discard to load the latest version.';
+
 /** "Not in this organization: Assign (user), Welcome (template_id) +2 more". */
 function clearedSummary(cleared: ClearedSetting[]): string {
   const shown = cleared.slice(0, 3).map((c) => `${c.step} (${c.setting})`);
@@ -133,6 +145,9 @@ export class WorkflowCanvasPageComponent {
   readonly loading = signal(true);
   readonly saving = signal(false);
   readonly error = signal<string | null>(null);
+  /** A save / activate / rollback was refused because the workflow was
+   *  saved elsewhere since it loaded. Stops auto-save until reloaded. */
+  readonly versionConflict = signal(false);
   readonly testFireBusy = signal(false);
   readonly testFireTrace = signal<WorkflowTestFireResponse | null>(null);
 
@@ -403,7 +418,12 @@ export class WorkflowCanvasPageComponent {
     // Auto-save loop — fires every AUTOSAVE_INTERVAL_MS. Only flushes
     // when the workflow is dirty AND in draft status.
     const tick = window.setInterval(() => {
-      if (this.state.dirty() && this.state.status() === 'draft' && this.state.workflowId()) {
+      if (
+        this.state.dirty() &&
+        this.state.status() === 'draft' &&
+        this.state.workflowId() &&
+        !this.versionConflict()
+      ) {
         this.save({ silent: true });
       }
     }, AUTOSAVE_INTERVAL_MS);
@@ -432,6 +452,7 @@ export class WorkflowCanvasPageComponent {
         next: (workflow) => {
           this.state.load(workflow);
           this.loadedWorkflow.set(workflow);
+          this.versionConflict.set(false);
           this.loading.set(false);
         },
         error: (err: HttpErrorResponse) => {
@@ -441,7 +462,13 @@ export class WorkflowCanvasPageComponent {
       });
   }
 
-  save(opts: { silent?: boolean; changeNote?: string } = {}): void {
+  save(
+    opts: {
+      silent?: boolean;
+      changeNote?: string;
+      onSaved?: (workflow: WorkflowRead) => void;
+    } = {},
+  ): void {
     // Client-side pre-flight — mirrors the backend graph rules so the
     // operator sees plain-language guidance instantly instead of a
     // round-trip 422. Silent auto-save aborts quietly; explicit Save
@@ -524,7 +551,13 @@ export class WorkflowCanvasPageComponent {
     return null;
   }
 
-  private flushSave(opts: { silent?: boolean; changeNote?: string } = {}): void {
+  private flushSave(
+    opts: {
+      silent?: boolean;
+      changeNote?: string;
+      onSaved?: (workflow: WorkflowRead) => void;
+    } = {},
+  ): void {
     const id = this.state.workflowId();
     const graph = this.state.serializeGraph();
     const name = this.state.name().trim() || 'Untitled workflow';
@@ -535,7 +568,8 @@ export class WorkflowCanvasPageComponent {
       name: string;
       graph: typeof graph;
       change_note?: string;
-    } = { name, graph };
+      expected_version?: number;
+    } = { name, graph, expected_version: this.loadedWorkflow()?.current_version };
     if (opts.changeNote) patchBody.change_note = opts.changeNote;
 
     const obs = id ? this.api.patch(id, patchBody) : this.api.create({ name, graph });
@@ -556,12 +590,14 @@ export class WorkflowCanvasPageComponent {
           // workflow rather than re-creating blanks.
           this.router.navigate(['/user/workflows', workflow.id], { replaceUrl: true });
         }
+        opts.onSaved?.(workflow);
       },
       error: (err: HttpErrorResponse) => {
         const friendly = this.friendlyHttpError(err, 'Save failed.');
         this.error.set(friendly);
         this.saving.set(false);
-        if (!opts.silent) {
+        // A conflict is always shown, even from a silent auto-save.
+        if (!opts.silent || isVersionConflict(err)) {
           this.toast.error('Save failed', { subtitle: friendly });
         }
       },
@@ -573,6 +609,10 @@ export class WorkflowCanvasPageComponent {
    *  (401 session expired, 403 missing permission, network offline)
    *  before falling back to the graph-specific translator. */
   private friendlyHttpError(err: HttpErrorResponse, fallback: string): string {
+    if (isVersionConflict(err)) {
+      this.versionConflict.set(true);
+      return VERSION_CONFLICT_MESSAGE;
+    }
     if (err.status === 401) {
       return 'Session expired — please sign in again.';
     }
@@ -657,13 +697,14 @@ export class WorkflowCanvasPageComponent {
   }
 
   rollbackToVersion(payload: { version: number; changeNote: string }): void {
-    const id = this.state.workflowId();
-    if (!id) return;
+    const loaded = this.loadedWorkflow();
+    if (!loaded) return;
     this.saving.set(true);
     this.api
-      .rollback(id, {
+      .rollback(loaded.id, {
         target_version: payload.version,
         change_note: payload.changeNote,
+        expected_version: loaded.current_version,
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -674,10 +715,11 @@ export class WorkflowCanvasPageComponent {
           this.previewBackup = null;
           this.viewingVersion.set(null);
           this.state.load(workflow);
+          this.loadedWorkflow.set(workflow);
           this.saving.set(false);
         },
         error: (err: HttpErrorResponse) => {
-          this.error.set(extractApiError(err) ?? 'Rollback failed.');
+          this.error.set(this.friendlyHttpError(err, 'Rollback failed.'));
           this.saving.set(false);
         },
       });
@@ -748,8 +790,8 @@ export class WorkflowCanvasPageComponent {
   }
 
   async activate(): Promise<void> {
-    const id = this.state.workflowId();
-    if (!id) return;
+    const loaded = this.loadedWorkflow();
+    if (!loaded) return;
     if (this.state.dirty()) {
       const ok = await this.confirmDialog.ask({
         title: 'Save unsaved changes first?',
@@ -757,13 +799,23 @@ export class WorkflowCanvasPageComponent {
         confirmLabel: 'Save & activate',
       });
       if (!ok) return;
-      this.save();
+      // Turn on exactly the version this save produces.
+      this.save({
+        changeNote: 'Saved before turning on',
+        onSaved: (saved) => this.sendActivate(saved),
+      });
+      return;
     }
+    this.sendActivate(loaded);
+  }
+
+  private sendActivate(workflow: WorkflowRead): void {
     this.api
-      .activate(id)
+      .activate(workflow.id, workflow.current_version)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (workflow) => {
+          this.loadedWorkflow.set(workflow);
           this.state.setStatus(workflow.status);
           this.toast.success('Workflow activated', {
             subtitle: 'New matching events will now enroll contacts.',
@@ -785,6 +837,7 @@ export class WorkflowCanvasPageComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (workflow) => {
+          this.loadedWorkflow.set(workflow);
           this.state.setStatus(workflow.status);
           this.toast.info('Workflow paused', {
             subtitle: 'No new enrollments until you reactivate.',

@@ -44,6 +44,7 @@ from src.app.core.workflows.exceptions import (
     WorkflowError,
     WorkflowLocked,
     WorkflowNotFound,
+    WorkflowVersionConflict,
 )
 from src.app.core.workflows.models import (
     ConcurrencyPolicy,
@@ -70,6 +71,7 @@ from src.app.core.workflows.schemas import (
     SchedulePreviewResponse,
     ScheduleResponse,
     ScheduleUpdate,
+    WorkflowActivateRequest,
     WorkflowAnalyticsResponse,
     WorkflowCreate,
     WorkflowDailyRateResponse,
@@ -122,6 +124,15 @@ def _workflow_http_map(exc: WorkflowError) -> HTTPException:
                 "code": "folder_has_workflows",
                 "message": str(exc),
                 "count": exc.count,
+            },
+        )
+    if isinstance(exc, WorkflowVersionConflict):
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "version_conflict",
+                "current_version": exc.current_version,
+                "message": str(exc),
             },
         )
     if isinstance(exc, StepPermissionDenied):
@@ -638,11 +649,13 @@ async def delete_workflow_endpoint(
 )
 async def activate_workflow_endpoint(
     workflow_id: uuid.UUID,
+    payload: WorkflowActivateRequest,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permissions(PERM_ACTIVATE)),
 ) -> WorkflowRead:
     """Flip a workflow to ``status='active'``. Re-runs the graph
-    validator so a broken draft can't go live."""
+    validator so a broken draft can't go live; refused with 409 if the
+    workflow was saved since ``expected_version``."""
     org_id = _require_org_id()
     try:
         workflow = await workflows_service.change_status(
@@ -652,6 +665,7 @@ async def activate_workflow_endpoint(
             workflow_id=workflow_id,
             new_status=WorkflowStatus.active,
             caller_role_id=user.role_id,
+            expected_version=payload.expected_version,
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
@@ -1002,6 +1016,7 @@ async def rollback_workflow_endpoint(
             target_version=payload.target_version,
             change_note=payload.change_note,
             caller_role_id=user.role_id,
+            expected_version=payload.expected_version,
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc

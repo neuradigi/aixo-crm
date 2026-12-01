@@ -51,6 +51,7 @@ from src.app.core.workflows.exceptions import (
     StepPermissionDenied,
     WorkflowLocked,
     WorkflowNotFound,
+    WorkflowVersionConflict,
 )
 from src.app.core.workflows.graph import validate_graph
 from src.app.core.workflows.graph_service import clear_foreign_ids, validate_graph_with_db
@@ -182,6 +183,29 @@ async def get_workflow(
     if row is None:
         raise WorkflowNotFound(str(workflow_id))
     return row
+
+
+async def _get_workflow_at_version(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+    expected_version: int | None,
+) -> Workflow:
+    """The workflow a write applies to. With ``expected_version`` (every
+    user write but a folder move, D11) the row stays locked until commit
+    and a write based on an older version raises
+    :class:`WorkflowVersionConflict`, so two people editing the same
+    workflow can't silently overwrite each other. ``None`` is the
+    system."""
+    if expected_version is None:
+        return await get_workflow(session, org_id=org_id, workflow_id=workflow_id)
+    workflow = await _da.lock_workflow(session, org_id=org_id, workflow_id=workflow_id)
+    if workflow is None:
+        raise WorkflowNotFound(str(workflow_id))
+    if workflow.current_version != expected_version:
+        raise WorkflowVersionConflict(workflow.current_version)
+    return workflow
 
 
 async def list_workflows(
@@ -333,9 +357,14 @@ async def update_workflow(
     and against the caller's step permissions; a draft / paused
     workflow only needs the draft tier (``graph`` module docstring).
     ``caller_role_id=None`` is the system (internal callers)."""
-    workflow = await get_workflow(session, org_id=org_id, workflow_id=workflow_id)
+    workflow = await _get_workflow_at_version(
+        session,
+        org_id=org_id,
+        workflow_id=workflow_id,
+        expected_version=payload.expected_version,
+    )
 
-    changes = payload.model_dump(exclude_unset=True)
+    changes = payload.model_dump(exclude_unset=True, exclude={"expected_version"})
 
     # Marketing lock — active marketing workflows reject edits that
     # could disturb an in-flight enrolment (graph, name, category,
@@ -472,11 +501,13 @@ async def change_status(
     workflow_id: uuid.UUID,
     new_status: WorkflowStatus | Literal["draft", "active", "paused", "archived"],
     caller_role_id: uuid.UUID | None = None,
+    expected_version: int | None = None,
 ) -> Workflow:
     """Lifecycle transition. Activation re-validates the graph in the
     live tier and against the caller's step permissions so a broken or
     unpermitted draft can't go live; arbitrary states can always
-    archive (no edits allowed after).
+    archive (no edits allowed after). With ``expected_version`` the
+    transition is refused if the workflow was saved since (D11).
 
     Raises:
       * :class:`InvalidGraph` — activation refused because the
@@ -484,7 +515,9 @@ async def change_status(
       * :class:`ValueError` — invalid transition (router maps to
         409).
     """
-    workflow = await get_workflow(session, org_id=org_id, workflow_id=workflow_id)
+    workflow = await _get_workflow_at_version(
+        session, org_id=org_id, workflow_id=workflow_id, expected_version=expected_version
+    )
     target = new_status if isinstance(new_status, WorkflowStatus) else WorkflowStatus(new_status)
     await _transition_status_in_session(
         session,
@@ -741,8 +774,11 @@ async def rollback_workflow(
     target_version: int,
     change_note: str | None = None,
     caller_role_id: uuid.UUID | None = None,
+    expected_version: int | None = None,
 ) -> Workflow:
     """Copy the target version's graph back onto the live workflow.
+    With ``expected_version`` it's refused if the workflow was saved
+    since (D11).
 
     Bumps ``current_version`` and lands a NEW row in
     ``tbl_workflow_versions`` (preserving the audit chain — rolling
@@ -754,7 +790,9 @@ async def rollback_workflow(
     template / sub-workflow references that were valid at the time
     of the version snapshot may have been archived since.
     """
-    workflow = await get_workflow(session, org_id=org_id, workflow_id=workflow_id)
+    workflow = await _get_workflow_at_version(
+        session, org_id=org_id, workflow_id=workflow_id, expected_version=expected_version
+    )
     if _is_marketing_locked(workflow):
         raise WorkflowLocked("cannot roll back an active marketing workflow; pause it first")
 

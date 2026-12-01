@@ -264,6 +264,7 @@ async def test_update_graph_bumps_version_and_writes_new_row(test_db, org_id):
             payload=WorkflowUpdate(
                 description="now with feeling",
                 graph=new_graph,
+                expected_version=1,
             ),
         )
     finally:
@@ -315,7 +316,7 @@ async def test_update_active_marketing_workflow_locked(test_db, org_id):
                 org_id=org_id,
                 user_id=None,
                 workflow_id=workflow.id,
-                payload=WorkflowUpdate(description="edit attempt"),
+                payload=WorkflowUpdate(description="edit attempt", expected_version=1),
             )
 
         # Pause → edit → reactivate is the supported flow.
@@ -331,7 +332,7 @@ async def test_update_active_marketing_workflow_locked(test_db, org_id):
             org_id=org_id,
             user_id=None,
             workflow_id=workflow.id,
-            payload=WorkflowUpdate(description="paused edit OK"),
+            payload=WorkflowUpdate(description="paused edit OK", expected_version=1),
         )
         assert unlocked.description == "paused edit OK"
     finally:

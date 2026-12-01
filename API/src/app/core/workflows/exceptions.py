@@ -75,6 +75,18 @@ class StepPermissionDenied(WorkflowError):
         self.permission = permission
 
 
+class WorkflowVersionConflict(WorkflowError):
+    """A write was based on an older version than the one saved —
+    someone else saved first (``tasks/workflow-builder-contract`` D11).
+    Router maps to 409 with ``current_version``."""
+
+    def __init__(self, current_version: int) -> None:
+        super().__init__(
+            f"someone else saved this workflow after you opened it (now version {current_version})"
+        )
+        self.current_version = current_version
+
+
 class ActivationBlocked(WorkflowError):
     """Graph valid but a downstream pre-flight refused the
     activation. Step 12 (compliance gates) wires the actual

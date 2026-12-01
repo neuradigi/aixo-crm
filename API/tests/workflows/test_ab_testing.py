@@ -32,6 +32,7 @@ import pytest_asyncio
 from sqlalchemy import text as sql_text
 
 from src.app.core.workflows import ab_testing, service as workflows_service
+from src.app.core.workflows.actions import flow_control
 from src.app.core.workflows.exceptions import InvalidGraph
 from src.app.core.workflows.models import (
     ABWinnerMetric,
@@ -45,6 +46,13 @@ from src.app.shared.context import RequestContext, reset_context, set_context
 
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def _goal_step_registered():
+    """Pairing turns both workflows on through the go-live checks, which
+    need the goal step registered (other modules clear the registry)."""
+    flow_control.register()
 
 
 @pytest_asyncio.fixture

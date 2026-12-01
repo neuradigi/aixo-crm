@@ -269,7 +269,7 @@ async def test_activate_workflow(layered_client, seeded_admin):
 
     resp = await layered_client.post(
         f"/api/v1/workflows/{workflow_id}/activate",
-        json={},
+        json={"expected_version": create_resp.json()["current_version"]},
         headers=headers,
     )
     assert resp.status_code == 200, resp.text
