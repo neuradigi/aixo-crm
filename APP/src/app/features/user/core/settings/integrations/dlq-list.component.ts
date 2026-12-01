@@ -1,13 +1,13 @@
 /**
- * Step 8 — Dead-letter queue table (inline expandable).
+ * Step 8 — Failed lead imports (DLQ) table (inline expandable).
  *
  * Loaded on first visibility (parent toggles `visible` input).
  * Columns:
- *   - Time (relative)
- *   - Provider tag
- *   - Error message (truncated)
- *   - Retries attempted
- *   - Replay / Discard buttons
+ *   - Lead (name / contact parsed server-side, source + form name)
+ *   - Reason (plain-language, server-side)
+ *   - When (relative)
+ *   - Retry / Dismiss buttons + a Details toggle that expands the raw
+ *     error, retry count, ids and payload for support
  *
  * Replay POSTs to `/dlq/{id}/replay` — row stays in the list with
  * `replayed_at` stamped + `replayed_by=<actor>`. Discard POSTs to
@@ -21,6 +21,7 @@
  * Pagination: server-side, size=20, simple prev/next. No bulk select
  * in v1 — spec excludes bulk replay.
  */
+import { DatePipe } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import {
   ChangeDetectionStrategy,
@@ -37,10 +38,12 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { LucideAngularModule } from 'lucide-angular';
 
 import { extractApiError } from '@core/services/api-error.util';
+import { ConfirmDialogService } from '../../shared/confirm-dialog/confirm-dialog.service';
 import {
   IntegrationDLQRow,
   IntegrationProvider,
   IntegrationsApiService,
+  IntegrationSubscription,
 } from './integrations-api.service';
 
 const PAGE_SIZE = 20;
@@ -49,7 +52,7 @@ const PAGE_SIZE = 20;
   selector: 'app-dlq-list',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [LucideAngularModule],
+  imports: [DatePipe, LucideAngularModule],
   templateUrl: './dlq-list.component.html',
 })
 export class DlqListComponent {
@@ -57,11 +60,16 @@ export class DlqListComponent {
    *  effect below triggers the first fetch on the transition. */
   readonly visible = input<boolean>(false);
 
+  /** The page's already-loaded form subscriptions — used to show each
+   *  failed lead's form by name instead of by id. */
+  readonly subscriptions = input<IntegrationSubscription[]>([]);
+
   /** Emitted after replay/discard so the parent can also refresh
    *  the status panel + integrations list (open DLQ count drops). */
   readonly changed = output<void>();
 
   private readonly api = inject(IntegrationsApiService);
+  private readonly confirmDialog = inject(ConfirmDialogService);
   private readonly destroyRef = inject(DestroyRef);
 
   protected readonly rows = signal<IntegrationDLQRow[]>([]);
@@ -73,6 +81,19 @@ export class DlqListComponent {
   /** dlq-id of an in-flight Replay/Discard so we can disable both
    *  buttons on that row while the request resolves. */
   protected readonly actionInFlight = signal<string | null>(null);
+  /** dlq-id whose Details row is expanded — one at a time. */
+  protected readonly expandedId = signal<string | null>(null);
+
+  /** `integration_id:external_form_id` → form name. */
+  private readonly formLabels = computed(
+    () =>
+      new Map(
+        this.subscriptions().map((s) => [
+          `${s.integration_id}:${s.external_form_id}`,
+          s.external_form_label,
+        ]),
+      ),
+  );
 
   protected readonly totalPages = computed(() => Math.max(1, Math.ceil(this.total() / PAGE_SIZE)));
 
@@ -127,16 +148,17 @@ export class DlqListComponent {
       });
   }
 
-  discard(row: IntegrationDLQRow): void {
+  async discard(row: IntegrationDLQRow): Promise<void> {
     if (this.actionInFlight()) return;
     if (row.replayed_at !== null) return;
-    if (
-      !confirm(
-        'Discard this payload? It will stay in the table for audit, but the open-failure counter will exclude it.',
-      )
-    ) {
-      return;
-    }
+    const ok = await this.confirmDialog.ask({
+      title: 'Dismiss this failed lead?',
+      body: 'It won’t be imported and will stop counting as a failure. It stays in this list as Dismissed for your records.',
+      confirmLabel: 'Dismiss',
+      cancelLabel: 'Keep',
+      danger: true,
+    });
+    if (!ok) return;
     this.actionInFlight.set(row.id);
     this.error.set(null);
     this.api
@@ -165,9 +187,41 @@ export class DlqListComponent {
     return 'replayed';
   }
 
-  protected previewPayload(row: IntegrationDLQRow): string {
-    const json = JSON.stringify(row.payload ?? {});
-    return json.length > 120 ? json.slice(0, 120) + '…' : json;
+  toggleDetails(id: string): void {
+    this.expandedId.update((current) => (current === id ? null : id));
+  }
+
+  protected providerLabel(row: IntegrationDLQRow): string {
+    return row.provider === 'google_ads' ? 'Google Ads' : 'Meta Ads';
+  }
+
+  /** Best identity the payload offers; Meta rows carry ids only. */
+  protected leadTitle(row: IntegrationDLQRow): string {
+    const { name, email, phone } = row.lead;
+    return name ?? email ?? phone ?? `${this.providerLabel(row)} lead`;
+  }
+
+  /** Contact details not already used as the title. Meta rows have
+   *  none, so say where they come from instead of leaving a gap. */
+  protected leadContact(row: IntegrationDLQRow): string | null {
+    const { name, email, phone } = row.lead;
+    const title = this.leadTitle(row);
+    const parts = [email, phone].filter((v): v is string => !!v && v !== title);
+    if (parts.length > 0) return parts.join(' · ');
+    if (!name && !email && !phone && row.provider === 'meta_ads') {
+      return 'Contact details are fetched from Meta when the lead imports';
+    }
+    return null;
+  }
+
+  protected formLabel(row: IntegrationDLQRow): string | null {
+    const formId = row.lead.external_form_id;
+    if (!formId) return null;
+    return this.formLabels().get(`${row.integration_id}:${formId}`) ?? `Form ${formId}`;
+  }
+
+  protected prettyPayload(row: IntegrationDLQRow): string {
+    return JSON.stringify(row.payload ?? {}, null, 2);
   }
 
   protected formatRelative(iso: string): string {

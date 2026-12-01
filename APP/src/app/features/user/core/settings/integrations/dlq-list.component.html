@@ -5,7 +5,7 @@
   <header class="mb-3 flex flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-2">
       <lucide-icon name="inbox" size="16" class="text-muted" aria-hidden="true"></lucide-icon>
-      <h3 class="text-sm font-semibold text-default">Dead-letter queue</h3>
+      <h3 class="text-sm font-semibold text-default">Failed lead imports</h3>
       @if (loading()) {
         <lucide-icon
           name="loader-2"
@@ -16,8 +16,9 @@
       }
     </div>
     <div class="flex items-center gap-2">
-      <label class="text-xs text-muted">Provider</label>
+      <label for="dlq-source-filter" class="text-xs text-muted">Source</label>
       <select
+        id="dlq-source-filter"
         class="rounded-lg border border-subtle bg-surface px-2 py-1 text-xs"
         [value]="providerFilter()"
         (change)="setProvider($any($event.target).value)"
@@ -35,65 +36,75 @@
 
   @if (!loading() && rows().length === 0) {
     <p class="py-4 md:py-6 text-center text-sm text-muted">
-      No DLQ rows for this filter. All clear.
+      No failed leads for this source. All clear.
     </p>
   } @else {
     <div class="overflow-x-auto">
       <table class="min-w-full text-sm">
         <thead class="text-left text-xs uppercase text-muted">
           <tr>
-            <th class="px-2 py-2 font-medium">Time</th>
-            <th class="px-2 py-2 font-medium">Provider</th>
-            <th class="px-2 py-2 font-medium">Error</th>
-            <th class="px-2 py-2 font-medium text-right">Retries</th>
-            <th class="px-2 py-2 font-medium">Payload</th>
+            <th class="px-2 py-2 font-medium">Lead</th>
+            <th class="px-2 py-2 font-medium">Reason</th>
+            <th class="px-2 py-2 font-medium">When</th>
             <th class="px-2 py-2 font-medium text-right">Actions</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-subtle">
           @for (row of rows(); track row.id) {
             <tr [class.bg-surface-2]="rowStatus(row) !== 'open'">
-              <td class="px-2 py-2 align-top text-default">
+              <td class="min-w-[180px] px-2 py-2 align-top">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="font-medium text-default">{{ leadTitle(row) }}</span>
+                  @if (row.lead.is_test) {
+                    <span
+                      class="rounded-full bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-muted ring-1 ring-subtle"
+                      title="Sent from the ad platform's test tool, not a real customer"
+                    >
+                      Test lead
+                    </span>
+                  }
+                </div>
+                @if (leadContact(row); as contact) {
+                  <p class="text-xs text-muted">{{ contact }}</p>
+                }
+                <p class="text-xs text-faint">
+                  {{ providerLabel(row) }}
+                  @if (formLabel(row); as form) {
+                    · {{ form }}
+                  }
+                </p>
+              </td>
+              <td class="min-w-[220px] px-2 py-2 align-top text-xs text-default">
+                {{ row.reason }}
+              </td>
+              <td
+                class="whitespace-nowrap px-2 py-2 align-top text-xs text-muted"
+                [title]="row.created_at | date: 'medium'"
+              >
                 {{ formatRelative(row.created_at) }}
               </td>
-              <td class="px-2 py-2 align-top">
-                <span class="rounded bg-surface-2 px-1.5 py-0.5 text-xs text-default">
-                  {{ row.provider === 'google_ads' ? 'Google' : 'Meta' }}
-                </span>
-              </td>
-              <td class="px-2 py-2 align-top text-default">
-                <p class="line-clamp-2">{{ row.error_message }}</p>
-              </td>
-              <td class="px-2 py-2 align-top text-right text-default">
-                {{ row.retries_attempted }}
-              </td>
-              <td class="px-2 py-2 align-top">
-                <code class="text-xs text-muted">
-                  {{ previewPayload(row) }}
-                </code>
-              </td>
               <td class="px-2 py-2 align-top text-right">
-                @switch (rowStatus(row)) {
-                  @case ('replayed') {
-                    <span
-                      class="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-400 ring-1 ring-emerald-500/20"
-                    >
-                      <lucide-icon name="check" size="12" aria-hidden="true"></lucide-icon>
-                      Replayed
-                    </span>
-                  }
-                  @case ('discarded') {
-                    <span
-                      class="rounded-full bg-surface-2 px-2 py-0.5 text-xs font-medium text-muted ring-1 ring-subtle"
-                    >
-                      Discarded
-                    </span>
-                  }
-                  @default {
-                    <div class="inline-flex items-center gap-1">
+                <div class="inline-flex items-center gap-1">
+                  @switch (rowStatus(row)) {
+                    @case ('replayed') {
+                      <span
+                        class="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-400 ring-1 ring-emerald-500/20"
+                      >
+                        <lucide-icon name="check" size="12" aria-hidden="true"></lucide-icon>
+                        Retried
+                      </span>
+                    }
+                    @case ('discarded') {
+                      <span
+                        class="rounded-full bg-surface-2 px-2 py-0.5 text-xs font-medium text-muted ring-1 ring-subtle"
+                      >
+                        Dismissed
+                      </span>
+                    }
+                    @default {
                       <button
                         type="button"
-                        class="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                        class="inline-flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-xs font-medium text-white hover:brightness-95 disabled:opacity-50"
                         [disabled]="actionInFlight() === row.id"
                         (click)="replay(row)"
                       >
@@ -107,7 +118,7 @@
                         } @else {
                           <lucide-icon name="refresh-cw" size="12" aria-hidden="true"></lucide-icon>
                         }
-                        Replay
+                        Retry
                       </button>
                       <button
                         type="button"
@@ -116,13 +127,66 @@
                         (click)="discard(row)"
                       >
                         <lucide-icon name="trash-2" size="12" aria-hidden="true"></lucide-icon>
-                        Discard
+                        Dismiss
                       </button>
-                    </div>
+                    }
                   }
-                }
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-xs font-medium text-muted hover:bg-surface-2 hover:text-default"
+                    [attr.aria-expanded]="expandedId() === row.id"
+                    [attr.aria-controls]="'dlq-details-' + row.id"
+                    (click)="toggleDetails(row.id)"
+                  >
+                    Details
+                    <lucide-icon
+                      [name]="expandedId() === row.id ? 'chevron-up' : 'chevron-down'"
+                      size="12"
+                      aria-hidden="true"
+                    ></lucide-icon>
+                  </button>
+                </div>
               </td>
             </tr>
+            @if (expandedId() === row.id) {
+              <tr [id]="'dlq-details-' + row.id" class="bg-surface-2">
+                <td colspan="4" class="px-3 py-3">
+                  <dl class="grid grid-cols-1 gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
+                    <div class="flex gap-2">
+                      <dt class="text-muted">Technical error</dt>
+                      <dd class="break-all text-default">{{ row.error_message }}</dd>
+                    </div>
+                    <div class="flex gap-2">
+                      <dt class="text-muted">Automatic retries</dt>
+                      <dd class="text-default">{{ row.retries_attempted }}</dd>
+                    </div>
+                    @if (row.lead.external_lead_id) {
+                      <div class="flex gap-2">
+                        <dt class="text-muted">Lead ID</dt>
+                        <dd class="break-all font-mono text-default">
+                          {{ row.lead.external_lead_id }}
+                        </dd>
+                      </div>
+                    }
+                    @if (row.lead.external_form_id) {
+                      <div class="flex gap-2">
+                        <dt class="text-muted">Form ID</dt>
+                        <dd class="break-all font-mono text-default">
+                          {{ row.lead.external_form_id }}
+                        </dd>
+                      </div>
+                    }
+                  </dl>
+                  <p class="mb-1 mt-3 text-xs text-muted">
+                    Data received from {{ providerLabel(row) }}
+                  </p>
+                  <pre
+                    class="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md border border-subtle bg-surface p-2 font-mono text-[11px] text-default"
+                    >{{ prettyPayload(row) }}</pre
+                  >
+                </td>
+              </tr>
+            }
           }
         </tbody>
       </table>
@@ -130,7 +194,7 @@
 
     @if (totalPages() > 1) {
       <div class="mt-3 flex items-center justify-between text-xs text-muted">
-        <span>Page {{ page() }} of {{ totalPages() }} ({{ total() }} rows)</span>
+        <span>Page {{ page() }} of {{ totalPages() }} ({{ total() }} leads)</span>
         <div class="flex items-center gap-1">
           <button
             type="button"

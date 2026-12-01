@@ -90,6 +90,7 @@ from src.app.core.integrations.models import (
     IntegrationStatus,
 )
 from src.app.core.integrations.service import find_subscription
+from src.app.core.integrations.utils import google_form_id, google_lead_id
 from src.app.core.leads.imports.dedup import find_existing_contact
 from src.app.core.leads.ingest import ingest as ingest_lead
 from src.app.core.leads.models import LeadSource
@@ -186,8 +187,8 @@ async def process_google_lead_async(
     ctx_token = set_context(RequestContext(org_id=org_id, user_id=None))
     try:
         async with async_session() as session:
-            external_form_id = _extract_form_id(payload)
-            external_lead_id = _extract_lead_id(payload)
+            external_form_id = google_form_id(payload)
+            external_lead_id = google_lead_id(payload)
             if not external_form_id:
                 await record_dlq(
                     session,
@@ -307,24 +308,6 @@ async def process_google_lead_async(
 # --- payload parsing ------------------------------------------------------
 
 
-def _extract_form_id(payload: dict[str, Any]) -> str | None:
-    """Google sends `form_id` at top level (newer Ads payloads also
-    use `lead_form_id`). Accept either; bail to None if absent."""
-    for key in ("form_id", "lead_form_id"):
-        v = payload.get(key)
-        if v is not None:
-            return str(v)
-    return None
-
-
-def _extract_lead_id(payload: dict[str, Any]) -> str | None:
-    """Google calls this `lead_id`. The idempotency check (and the
-    partial UNIQUE index in migration 0049) depends on this being
-    stable for a given lead — Google's docs guarantee it is."""
-    v = payload.get("lead_id")
-    return str(v) if v is not None else None
-
-
 def _safe_org_from_payload(payload: dict[str, Any]) -> uuid.UUID | None:
     """For DLQ-on-integration-missing: try to recover an org_id from
     the payload itself. Returns None if the payload doesn't carry one;
@@ -396,8 +379,8 @@ def _build_attribution(payload: dict[str, Any]) -> dict[str, Any]:
     } | (
         # Normalise the keys the rest of the codebase reads.
         {
-            "external_form_id": _extract_form_id(payload),
-            "external_lead_id": _extract_lead_id(payload),
+            "external_form_id": google_form_id(payload),
+            "external_lead_id": google_lead_id(payload),
         }
     )
 

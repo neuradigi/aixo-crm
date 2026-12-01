@@ -8,7 +8,7 @@ Smoke tests cover end-to-end DB writes.
 
 Eight groups:
 
-  1. `_extract_form_id` / `_extract_lead_id` payload helpers.
+  1. `google_form_id` / `google_lead_id` payload helpers (`integrations.utils`).
   2. `_apply_mapping` — Google's `user_column_data` array → CRM keys.
   3. `_build_attribution` — outputs the spec'd 4-key shape.
   4. Webhook receiver: 401 on unknown key, 401 on body mismatch,
@@ -40,8 +40,6 @@ from src.app.core.integrations.google import webhook as webhook_module
 from src.app.core.integrations.google.tasks import (
     _apply_mapping,
     _build_attribution,
-    _extract_form_id,
-    _extract_lead_id,
 )
 from src.app.core.integrations.models import (
     Integration,
@@ -50,6 +48,7 @@ from src.app.core.integrations.models import (
     IntegrationStatus,
     IntegrationSubscription,
 )
+from src.app.core.integrations.utils import google_form_id, google_lead_id
 
 _ORG_ID = uuid.uuid4()
 _INTEGRATION_ID = uuid.uuid4()
@@ -124,19 +123,19 @@ def _sample_payload(
 
 class TestPayloadExtractors:
     def test_form_id_form_id_key(self):
-        assert _extract_form_id({"form_id": "abc"}) == "abc"
+        assert google_form_id({"form_id": "abc"}) == "abc"
 
     def test_form_id_fallback_to_lead_form_id(self):
-        assert _extract_form_id({"lead_form_id": "xyz"}) == "xyz"
+        assert google_form_id({"lead_form_id": "xyz"}) == "xyz"
 
     def test_form_id_missing_returns_none(self):
-        assert _extract_form_id({}) is None
+        assert google_form_id({}) is None
 
     def test_lead_id_present(self):
-        assert _extract_lead_id({"lead_id": "L-1"}) == "L-1"
+        assert google_lead_id({"lead_id": "L-1"}) == "L-1"
 
     def test_lead_id_missing(self):
-        assert _extract_lead_id({}) is None
+        assert google_lead_id({}) is None
 
 
 # --- 2. field mapping ----------------------------------------------------

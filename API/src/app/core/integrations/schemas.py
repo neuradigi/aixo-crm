@@ -19,6 +19,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from config import API_BASE_URL
+from src.app.core.integrations.utils import dlq_lead_summary, dlq_reason
 from src.app.shared.schemas import ORMModel, PaginatedResponse, TimestampedOrgScopedOut
 
 # Mirrors the SQLAlchemy `IntegrationProvider` / `IntegrationStatus`
@@ -145,11 +146,24 @@ class IntegrationSubscriptionUpdate(BaseModel):
     pipeline_stage: str | None = Field(default=None, min_length=1, max_length=64)
 
 
+class DLQLeadSummary(BaseModel):
+    """Who a failed lead import is, read from the stored payload.
+    Google payloads carry the submitted answers; Meta payloads carry
+    ids only, so name / email / phone stay None for Meta rows."""
+
+    name: str | None
+    email: str | None
+    phone: str | None
+    external_lead_id: str | None
+    external_form_id: str | None
+    is_test: bool
+
+
 class IntegrationDLQRead(ORMModel):
-    """DLQ row projection. The Settings page lists these with a
-    "Replay" button per row; `replayed_at` populates once the row has
-    been re-enqueued (and stays populated forever so an Owner can see
-    which payloads have already been retried)."""
+    """DLQ row projection. The Settings page lists these as "Failed
+    lead imports" with a Retry button per row; `replayed_at` populates
+    once the row has been re-enqueued (and stays populated forever so
+    an Owner can see which leads have already been retried)."""
 
     id: uuid.UUID
     org_id: uuid.UUID
@@ -161,6 +175,18 @@ class IntegrationDLQRead(ORMModel):
     created_at: datetime
     replayed_at: datetime | None
     replayed_by: uuid.UUID | None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def lead(self) -> DLQLeadSummary:
+        """Lead identity for the table row, parsed from `payload`."""
+        return DLQLeadSummary(**dlq_lead_summary(self.provider, self.payload))
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def reason(self) -> str:
+        """Plain-language version of `error_message` for Owners."""
+        return dlq_reason(self.provider, self.error_message)
 
 
 IntegrationDLQListResponse = PaginatedResponse[IntegrationDLQRead]

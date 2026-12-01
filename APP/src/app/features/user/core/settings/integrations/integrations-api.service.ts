@@ -123,6 +123,17 @@ export interface MetaLeadForm {
   questions: string[];
 }
 
+/** Who a failed lead import is, parsed server-side from the payload.
+ *  Google rows carry name / email / phone; Meta rows carry ids only. */
+export interface DLQLeadSummary {
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  external_lead_id: string | null;
+  external_form_id: string | null;
+  is_test: boolean;
+}
+
 export interface IntegrationDLQRow {
   id: string;
   org_id: string;
@@ -134,6 +145,9 @@ export interface IntegrationDLQRow {
   created_at: string;
   replayed_at: string | null;
   replayed_by: string | null;
+  lead: DLQLeadSummary;
+  /** Plain-language version of `error_message`. */
+  reason: string;
 }
 
 export interface IntegrationDLQListResponse {

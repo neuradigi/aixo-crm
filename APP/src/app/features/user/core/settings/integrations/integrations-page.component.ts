@@ -202,7 +202,8 @@ export class IntegrationsPageComponent {
   protected readonly integrations = signal<Integration[]>([]);
   protected readonly subscriptions = signal<IntegrationSubscription[]>([]);
   protected readonly whatsapp = signal<WhatsAppStatus | null>(null);
-  protected readonly dlqTotal = signal<number | null>(null);
+  /** Failed lead imports still awaiting Retry / Dismiss. */
+  protected readonly dlqOpenTotal = signal<number | null>(null);
   /** First load only. Later refetches (after a card action) run in the
    *  background so open panels aren't torn down and rebuilt. */
   protected readonly loading = signal(true);
@@ -256,6 +257,16 @@ export class IntegrationsPageComponent {
   );
   protected readonly meta = computed(
     () => this.integrations().find((i) => i.provider === 'meta_ads') ?? null,
+  );
+
+  /** The ad lead delivery section only matters once an ad platform
+   *  has been connected (a disconnected row stays behind, so check the
+   *  status), or while failed imports from an earlier connection are
+   *  still waiting to be handled. */
+  protected readonly showLeadDelivery = computed(
+    () =>
+      [this.google(), this.meta()].some((i) => i !== null && i.status !== 'disconnected') ||
+      (this.dlqOpenTotal() ?? 0) > 0,
   );
 
   /** Summary tiles for the "Available connections" grid (AIXO
@@ -515,7 +526,7 @@ export class IntegrationsPageComponent {
     if (!this.canManageOrgIntegrations()) {
       this.integrations.set([]);
       this.subscriptions.set([]);
-      this.dlqTotal.set(null);
+      this.dlqOpenTotal.set(null);
       this.whatsapp.set(null);
       this._markLoaded();
       return;
@@ -523,7 +534,7 @@ export class IntegrationsPageComponent {
     forkJoin({
       integrations: this.api.list(),
       subscriptions: this.api.listSubscriptions(),
-      dlq: this.api.listDlq({ page: 1, size: 1 }),
+      dlq: this.api.listDlq({ page: 1, size: 1, include_replayed: false }),
       whatsapp: this.api.getWhatsAppStatus(),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -531,7 +542,7 @@ export class IntegrationsPageComponent {
         next: ({ integrations, subscriptions, dlq, whatsapp }) => {
           this.integrations.set(integrations);
           this.subscriptions.set(subscriptions);
-          this.dlqTotal.set(dlq.total);
+          this.dlqOpenTotal.set(dlq.total);
           this.whatsapp.set(whatsapp);
           this.loadError.set(null);
           this._markLoaded();

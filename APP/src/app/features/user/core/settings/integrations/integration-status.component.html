@@ -44,13 +44,13 @@
             </span>
           </div>
           <div class="mt-2 text-xs text-muted">
-            Last delivery:
+            Last lead:
             <span class="font-medium text-default">
               {{ formatRelative(p.last_delivery_at) }}
             </span>
           </div>
           <div class="mt-1 flex items-center gap-3 text-xs">
-            <span class="text-emerald-400"> {{ p.deliveries_24h_accepted }} ok </span>
+            <span class="text-emerald-400"> {{ p.deliveries_24h_accepted }} received </span>
             <span class="text-red-400"> {{ p.deliveries_24h_failed }} failed </span>
             <span class="text-faint">· last 24h</span>
           </div>
@@ -67,11 +67,11 @@
         <span class="flex items-center gap-2">
           <lucide-icon name="alert-triangle" size="14" aria-hidden="true"></lucide-icon>
           <span>
-            {{ dlqOpenTotal() }} delivery{{ dlqOpenTotal() === 1 ? '' : ' deliveries' }}
-            need attention
+            {{ dlqOpenTotal() }} lead{{ dlqOpenTotal() === 1 ? '' : 's' }} from your ads couldn't be
+            imported
           </span>
         </span>
-        <span class="text-xs text-amber-400 underline"> View DLQ </span>
+        <span class="text-xs text-amber-400 underline"> View </span>
       </button>
     }
   }

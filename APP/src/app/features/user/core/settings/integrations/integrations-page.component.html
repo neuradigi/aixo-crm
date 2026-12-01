@@ -3,7 +3,7 @@
   scroller) so the shell's own scroll container + mobile bottom-nav
   padding apply, same as the other list pages.
 
-  Sections, top to bottom: Delivery health (status panel + DLQ) →
+  Sections, top to bottom: Ad lead delivery (status panel + DLQ) →
   Connections (summary tiles + the one open detail panel) → AI
   settings (retention). Each is permission-gated.
 -->
@@ -65,17 +65,18 @@
         </div>
       }
 
-      <!-- Delivery health — status panel + dead-letter queue together,
+      <!-- Ad lead delivery — status panel + failed lead imports together,
            first on the page so an Owner glances at it before anything
            else. Hidden for roles without `settings.integrations.manage`
-           (they don't own the connectors those metrics summarise). -->
-      @if (canManageOrgIntegrations() && !loadError()) {
-        <section aria-labelledby="delivery-health-heading" class="space-y-4">
+           (they don't own the connectors those metrics summarise), and
+           until an ad platform is connected (nothing can fail before). -->
+      @if (canManageOrgIntegrations() && !loadError() && showLeadDelivery()) {
+        <section aria-labelledby="lead-delivery-heading" class="space-y-4">
           <h2
-            id="delivery-health-heading"
+            id="lead-delivery-heading"
             class="text-[11px] font-semibold uppercase tracking-[0.14em] text-faint"
           >
-            Delivery health
+            Ad lead delivery
           </h2>
 
           <app-integration-status (openDlq)="toggleDlq()"></app-integration-status>
@@ -84,7 +85,7 @@
             class="rounded-xl border border-subtle bg-surface p-4 shadow-sm"
             data-testid="dlq-summary"
           >
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-2">
                 <lucide-icon
                   name="inbox"
@@ -92,41 +93,50 @@
                   class="text-muted"
                   aria-hidden="true"
                 ></lucide-icon>
-                <h3 class="text-sm font-medium text-default">Dead-letter queue</h3>
+                <h3 class="text-sm font-medium text-default">Failed lead imports</h3>
               </div>
-              @if (dlqTotal() !== null) {
-                @if (dlqTotal()! > 0) {
-                  <button
-                    type="button"
-                    class="rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-400 ring-1 ring-amber-500/20 hover:bg-amber-500/20"
-                    (click)="toggleDlq()"
-                    [attr.aria-expanded]="dlqVisible()"
-                    aria-controls="dlq-table"
-                  >
-                    {{ dlqTotal() }} payload{{ dlqTotal() === 1 ? '' : 's' }} total ·
-                    {{ dlqVisible() ? 'hide table' : 'view table' }}
-                  </button>
-                } @else {
+              <div class="flex items-center gap-2">
+                @if (dlqOpenTotal() === 0) {
                   <span
                     class="rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-400 ring-1 ring-emerald-500/20"
                   >
                     All clear
                   </span>
+                } @else if (dlqOpenTotal(); as open) {
+                  <span
+                    class="rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-400 ring-1 ring-amber-500/20"
+                  >
+                    {{ open }} failed lead{{ open === 1 ? '' : 's' }}
+                  </span>
                 }
-              }
+                @if (dlqOpenTotal() || dlqVisible()) {
+                  <button
+                    type="button"
+                    class="rounded-md border border-subtle bg-surface px-2 py-0.5 text-xs font-medium text-default hover:bg-surface-2"
+                    (click)="toggleDlq()"
+                    [attr.aria-expanded]="dlqVisible()"
+                    aria-controls="dlq-table"
+                  >
+                    {{ dlqVisible() ? 'Hide' : 'View' }}
+                  </button>
+                }
+              </div>
             </div>
             <p class="mt-2 text-xs text-muted">
-              Webhook payloads that exhausted their retry budget or failed validation land here.
-              Click a row's Replay button to re-enqueue, or Discard to silence (the row stays for
-              audit).
+              Leads from your Google or Meta ad forms that couldn't be added to the CRM, even after
+              automatic retries. Retry to try again, or dismiss the ones you don't need.
             </p>
           </div>
 
-          <!-- Inline DLQ table — opened from the status panel or the
+          <!-- Inline failed-imports table — opened from the status panel or the
                summary card above, and rendered right under the card. -->
           @if (dlqVisible()) {
             <div id="dlq-table" class="scroll-mt-4">
-              <app-dlq-list [visible]="dlqVisible()" (changed)="onDlqChanged()"></app-dlq-list>
+              <app-dlq-list
+                [visible]="dlqVisible()"
+                [subscriptions]="subscriptions()"
+                (changed)="onDlqChanged()"
+              ></app-dlq-list>
             </div>
           }
         </section>
