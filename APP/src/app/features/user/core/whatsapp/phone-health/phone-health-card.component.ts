@@ -47,7 +47,7 @@ const QUALITY_BADGE: Record<
   UNKNOWN: {
     emoji: '❔',
     label: 'Unknown',
-    classes: 'bg-surface-2 text-muted border-subtle',
+    classes: 'bg-surface-2 text-muted ring-subtle',
   },
 };
 
@@ -117,7 +117,7 @@ const RECOVERY_COPY: Record<string, { title: string; body: string }> = {
             </span>
             @if (h.tier_label) {
               <span
-                class="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-0.5 text-xs font-medium text-default ring-1 border-subtle"
+                class="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-0.5 text-xs font-medium text-default ring-1 ring-subtle"
               >
                 Tier · {{ h.tier_label }}
               </span>
@@ -132,7 +132,7 @@ const RECOVERY_COPY: Record<string, { title: string; body: string }> = {
             }
             @if (h.throughput) {
               <span
-                class="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-0.5 text-[11px] font-medium text-default ring-1 border-subtle"
+                class="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-0.5 text-[11px] font-medium text-default ring-1 ring-subtle"
               >
                 <lucide-icon name="zap" size="10" />
                 {{ h.throughput }} msg/s
@@ -197,16 +197,19 @@ const RECOVERY_COPY: Record<string, { title: string; body: string }> = {
 
         <!-- Recovery checklist -->
         @if (h.recovery_keys.length > 0) {
-          <div class="rounded-md border border-amber-200 bg-amber-50 p-3">
-            <p class="mb-2 text-xs font-semibold uppercase tracking-wide text-amber-800">
+          <div class="rounded-md border border-amber-500/30 bg-amber-500/10 p-3">
+            <p
+              class="mb-2 flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-amber-400"
+            >
+              <lucide-icon name="alert-triangle" size="12" />
               Recovery checklist
             </p>
             <ul class="space-y-2">
               @for (key of h.recovery_keys; track key) {
                 @if (RECOVERY_COPY[key]; as copy) {
                   <li class="text-xs">
-                    <p class="font-medium text-amber-900">{{ copy.title }}</p>
-                    <p class="text-amber-800">{{ copy.body }}</p>
+                    <p class="font-medium text-default">{{ copy.title }}</p>
+                    <p class="text-muted">{{ copy.body }}</p>
                   </li>
                 }
               }
