@@ -492,6 +492,32 @@ async def find_by_dlt_template_id(
     return result.scalar_one_or_none()
 
 
+async def list_by_seed_keys(
+    session: AsyncSession, *, org_id: uuid.UUID, seed_keys: list[str]
+) -> list[MessageTemplate]:
+    """The org's templates carrying any of ``seed_keys``."""
+    result = await session.execute(
+        select(MessageTemplate).where(
+            MessageTemplate.org_id == org_id,
+            MessageTemplate.seed_key.in_(seed_keys),
+        )
+    )
+    return list(result.scalars().all())
+
+
+async def list_names_lower(
+    session: AsyncSession, *, org_id: uuid.UUID, channel: ConversationChannel
+) -> set[str]:
+    """Lower-cased names of the org's templates on ``channel`` (the
+    unique index is on ``lower(name)`` per channel)."""
+    result = await session.execute(
+        select(func.lower(MessageTemplate.name)).where(
+            MessageTemplate.org_id == org_id, MessageTemplate.channel == channel
+        )
+    )
+    return set(result.scalars().all())
+
+
 def add_template(session: AsyncSession, template: MessageTemplate) -> MessageTemplate:
     """Stage a new `tbl_message_templates` row in the unit-of-work."""
     session.add(template)

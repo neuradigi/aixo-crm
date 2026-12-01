@@ -5,8 +5,7 @@
 >
 > **Revised 2026-12-01 after the Part C reviewer gate** (Attacker · Architect · Absence). The owner
 > accepted the fixes listed in the review summary ("ok, start"); disagreements are recorded under
-> Decisions. One owner choice is still open and is asked again before the step that needs it:
-> **O2** (existing orgs' seeds — before Step 12). O1 was decided before Step 7.
+> Decisions. O1 and O2 were decided by the owner on 2026-12-01 (both the recommended option).
 
 Owner request (2026-12-01): the seeded **"New Customer Welcome (5-touch over 30 days)"** workflow
 should really send its day 1 / 3 / 7 / 30 messages; a sequence must **stop for a person when their
@@ -26,7 +25,7 @@ Owner decisions (2026-12-01, in conversation):
 Owner choices:
 - **O1 — decided (owner, 2026-12-01): one sequence per lead**, and the same email never goes to the
   same person twice on the same day.
-- **O2 — existing orgs' installed seeds.** Builder D17 says installed copies are not rewritten (SQL in
+- **O2 — decided (owner, 2026-12-01): (a).** Builder D17 says installed copies are not rewritten (SQL in
   the report). Recommended here: upgrade only untouched **draft** copies of the four sequences (drafts
   never run, so nothing live changes); SQL to list the dead ones, owner decides.
 
@@ -200,8 +199,9 @@ Welcome D7/D30), Team Onboarding, Daily Digest. Existing orgs: per **O2**.
 - No per-contact timezone; quiet hours keep their own timezone setting (merging the two settings is a
   product change, not made here).
 - No version pinning of runs (runs follow the live graph).
-- Follow-up (moved out of Step 10 for speed, owner 2026-12-01): warn when saving an active
-  workflow that removes a step people are waiting on (count of affected runs).
+- Follow-ups (moved out for speed, owner 2026-12-01): warn when saving an active workflow that
+  removes a step people are waiting on (Step 10); warn on activation when the org has no email
+  sender (Step 11).
 - No digest email, no quotes module, no `walk_in.registered` publisher.
 - No hardening of the inbound pipeline (spoofed replies, unsubscribe-link tokens) — separate track.
 - No lateness cutoff: after a beat outage, due messages go out late rather than never.
@@ -345,8 +345,7 @@ Welcome D7/D30), Team Onboarding, Daily Digest. Existing orgs: per **O2**.
 | 7 | D — data: `stop_rules`, run entity + `end_reason`, indexes, guarded backfill, allowlist, enrolment key (O1) | backend |
 | 8 + 9 | D — stop on event with outcomes, row-lock against resurrection, archive / remove-from-workflow, live record in context, pre-step checks, `duplicate_today` (O1), pause holds / resume / sweep release — done together (owner, 2026-12-01) | backend |
 | 10 | D — "Stop when" picker, run-history reasons, pause copy, removed-step warning | frontend + small backend |
-| 11 | C — template `seed_key` + seed list, 4 sequence graphs, gallery cleanup + clone, sender warning | backend |
-| 12 | C — existing orgs (O2) | backend |
+| 11 + 12 | C — template `seed_key`, 4 ready-made sequences + 12 templates, gallery cleanup + clone, existing orgs' untouched seeds upgraded (O2 = a) — done together (owner, 2026-12-01) | backend |
 
 Order: 1 → 2 → 3 before anything that waits or sends late; 5 before 11 (seeds use `days_at_time`);
 7–9 before 11 (seeds set `stop_rules`). Migration numbers follow whatever is head when each step

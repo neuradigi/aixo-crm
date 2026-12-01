@@ -1,28 +1,18 @@
 """Gallery of default workflow templates the operator can clone from.
 
-Hard-coded list of 15 entries — same 15 Step 20 will seed into every
-new org. This module exposes them through `list_gallery()` for the
-``GET /workflows/gallery`` endpoint and through
-:func:`clone_from_gallery` for the ``POST .../clone`` endpoint.
+The same entries seed into every new org as drafts
+(:mod:`core.workflows.seeds`). Exposed through :func:`list_gallery` for
+``GET /workflows/gallery`` and :func:`clone_from_gallery` for
+``POST .../clone``.
 
-The catalog entries store a `graph_preview` that mirrors the
-``tbl_workflows.graph`` shape so the frontend preview modal can
-re-use the Step-14 canvas in read-only mode. When the operator clones
-a template, :func:`clone_from_gallery` calls into
-``workflows.service.create_workflow`` after stripping every
-`template_id` reference on send-action nodes — the operator's org
-hasn't created those templates yet, so the cloned workflow lands as a
-draft with validation markers on the send nodes (Step-15 editor
-prompts the operator to pick a template per node before activation).
-
-Step 20 will later add real graphs to this module so the preview
-matches the seeded workflow. For Step 16, each entry ships a tiny
-placeholder graph (trigger → 1-2 actions → goal) so the gallery is
-inspectable from day one.
+``graph_preview`` mirrors the ``tbl_workflows.graph`` shape so the preview
+modal can reuse the canvas read-only. The four ready-made sequences
+(``sequence_seeds``) clone and seed with the org's own seeded email
+templates, so they can go live in one click; other entries clone with
+their send steps' ``template_id`` removed for the operator to pick.
 
 Furniture / pack-shipped workflows (Layer 2) will register additional
-gallery entries via ``pack.yaml`` — :func:`list_gallery` returns the
-merged list. For Step 16 only the core 15 are present.
+gallery entries via ``pack.yaml``.
 """
 
 from __future__ import annotations
@@ -33,6 +23,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.app.core.workflows import sequence_seeds as _sequences
 from src.app.core.workflows import service as workflows_service
 from src.app.core.workflows.exceptions import DuplicateWorkflowName
 from src.app.core.workflows.models import Workflow
@@ -44,10 +35,6 @@ from src.app.core.workflows.schemas import (
 # Categories the frontend tabs render. Keep stable string keys; the
 # UI maps them to display labels + Lucide icons.
 CATEGORY_SALES = "Sales"
-CATEGORY_QUOTES = "Quotes & invoices"
-CATEGORY_ONBOARDING = "Customer onboarding"
-CATEGORY_ENGAGEMENT = "Engagement"
-CATEGORY_WALK_IN = "Walk-in"
 CATEGORY_INTERNAL = "Internal"
 
 
@@ -77,6 +64,7 @@ class GalleryTemplate:
     graph_preview: dict[str, Any] = field(default_factory=dict)
     is_marketing: bool = True
     re_enrollment_rule: str = "once"
+    stop_rules: tuple[str, ...] = ()
 
 
 # --- Placeholder graph factory ------------------------------------------
@@ -373,11 +361,37 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
     return {"nodes": nodes, "edges": edges, "goal_node_id": goal_id}
 
 
-# --- The 15 catalogue entries -------------------------------------------
+# --- Catalogue ------------------------------------------------------------
+#
+# workflow-sequences Step 11: the four ready-made sequences come from
+# ``sequence_seeds`` (real waits, email templates by seed key, stop rules).
+# Entries whose trigger never fires or that duplicated another were
+# removed: Quote Follow-Up / Thank-You (no quotes module), Walk-In
+# Follow-Up (event never published), Birthday (preset covers it),
+# Re-engagement, Repeat Purchase, Feedback + Review (merged into
+# Welcome), Team Onboarding, Daily Digest.
+
+
+def _sequence_entry(seq: _sequences.SequenceSeed) -> GalleryTemplate:
+    graph, goal_node_id = _sequences.build_graph(seq, {})
+    return GalleryTemplate(
+        id=seq.gallery_id,
+        name=seq.name,
+        description=seq.description,
+        category=seq.category,
+        channels=["email"],
+        goal_node_label=seq.goal_label,
+        est_setup_time_minutes=2,
+        est_completion_rate_pct=0,
+        screenshot_url=None,
+        graph_preview={**graph, "goal_node_id": goal_node_id},
+        is_marketing=seq.is_marketing,
+        re_enrollment_rule=seq.re_enrollment_rule,
+        stop_rules=seq.stop_rules,
+    )
 
 
 CATALOG: tuple[GalleryTemplate, ...] = (
-    # Sales lifecycle (3)
     GalleryTemplate(
         # Step 21 — renamed from "New Lead Welcome + Auto-Assign" +
         # rebuilt as the full 10-node intake graph. Internal-only
@@ -399,236 +413,7 @@ CATALOG: tuple[GalleryTemplate, ...] = (
         graph_preview=_lead_auto_triage_graph(),
         is_marketing=False,
     ),
-    GalleryTemplate(
-        id="lead.hot_nurture",
-        name="Hot Lead Nurture (score ≥75)",
-        description="3-touch email + WhatsApp sequence for leads with score ≥ 75.",
-        category=CATEGORY_SALES,
-        channels=["email", "whatsapp"],
-        goal_node_label="Lead converted",
-        est_setup_time_minutes=10,
-        est_completion_rate_pct=68,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="lead.stage_changed",
-            send_actions=[
-                ("send.email", "Touch 1 — Welcome"),
-                ("send.whatsapp", "Touch 2 — Case study"),
-                ("send.email", "Touch 3 — Offer"),
-            ],
-            goal_label="Lead converted",
-        ),
-    ),
-    GalleryTemplate(
-        id="lead.stale_recovery",
-        name="Stale Lead Recovery (30 / 60 / 90 days)",
-        description="Re-engage leads with no activity in 30 / 60 / 90 days.",
-        category=CATEGORY_SALES,
-        channels=["email", "whatsapp"],
-        goal_node_label="Lead re-engaged",
-        est_setup_time_minutes=15,
-        est_completion_rate_pct=42,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="lead.updated",
-            send_actions=[
-                ("send.email", "30-day check-in"),
-                ("send.whatsapp", "60-day reminder"),
-                ("send.email", "90-day final touch"),
-            ],
-            goal_label="Lead re-engaged",
-        ),
-    ),
-    # Quotes & invoices (3)
-    GalleryTemplate(
-        id="quote.follow_up",
-        name="Quote Follow-Up (3-touch)",
-        description="3-touch follow-up after a quote is sent and not viewed.",
-        category=CATEGORY_QUOTES,
-        channels=["email", "whatsapp"],
-        goal_node_label="Quote viewed",
-        est_setup_time_minutes=8,
-        est_completion_rate_pct=58,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="quote.sent",
-            send_actions=[
-                ("send.email", "Day 1 check-in"),
-                ("send.whatsapp", "Day 3 reminder"),
-                ("send.email", "Day 7 final touch"),
-            ],
-            goal_label="Quote viewed",
-        ),
-    ),
-    GalleryTemplate(
-        id="quote.accepted_thanks",
-        name="Quote Accepted Thank-You",
-        description="Send a thank-you email when a quote is accepted.",
-        category=CATEGORY_QUOTES,
-        channels=["email"],
-        goal_node_label="Onboarding kickoff",
-        est_setup_time_minutes=3,
-        est_completion_rate_pct=95,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="quote.accepted",
-            send_actions=[("send.email", "Thank-you email")],
-            goal_label="Onboarding kickoff",
-        ),
-    ),
-    GalleryTemplate(
-        id="invoice.overdue_escalation",
-        name="Invoice Overdue Escalation (7 / 14 / 30 days)",
-        description="Escalating reminders for overdue invoices.",
-        category=CATEGORY_QUOTES,
-        channels=["email", "whatsapp", "sms"],
-        goal_node_label="Invoice paid",
-        est_setup_time_minutes=12,
-        est_completion_rate_pct=71,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="invoice.sent",
-            send_actions=[
-                ("send.email", "Day 7 reminder"),
-                ("send.whatsapp", "Day 14 reminder"),
-                ("send.sms", "Day 30 final notice"),
-            ],
-            goal_label="Invoice paid",
-        ),
-    ),
-    # Customer onboarding (2)
-    GalleryTemplate(
-        id="customer.welcome_30d",
-        name="New Customer Welcome (5-touch over 30 days)",
-        description="5-touch onboarding sequence for new customers.",
-        category=CATEGORY_ONBOARDING,
-        channels=["email"],
-        goal_node_label="Customer onboarded",
-        est_setup_time_minutes=15,
-        est_completion_rate_pct=80,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="invoice.paid",
-            send_actions=[
-                ("send.email", "Day 0 welcome"),
-                ("send.email", "Day 3 getting started"),
-                ("send.email", "Day 10 tips"),
-                ("send.email", "Day 20 community"),
-                ("send.email", "Day 30 review request"),
-            ],
-            goal_label="Customer onboarded",
-        ),
-    ),
-    GalleryTemplate(
-        id="customer.feedback_review",
-        name="Post-Purchase Feedback + Review Request",
-        description="Ask for feedback + Google review after first purchase.",
-        category=CATEGORY_ONBOARDING,
-        channels=["email", "whatsapp"],
-        goal_node_label="Review submitted",
-        est_setup_time_minutes=5,
-        est_completion_rate_pct=37,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="invoice.paid",
-            send_actions=[
-                ("send.email", "Feedback survey"),
-                ("send.whatsapp", "Review request"),
-            ],
-            goal_label="Review submitted",
-        ),
-    ),
-    # Engagement (3)
-    GalleryTemplate(
-        id="engagement.birthday_anniversary",
-        name="Birthday + Anniversary Greetings",
-        description="Send greetings on the contact's birthday and customer anniversary.",
-        category=CATEGORY_ENGAGEMENT,
-        channels=["email", "whatsapp"],
-        goal_node_label="Greeting sent",
-        est_setup_time_minutes=4,
-        est_completion_rate_pct=99,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="contact.updated",
-            send_actions=[("send.whatsapp", "Birthday wish")],
-            goal_label="Greeting sent",
-        ),
-    ),
-    GalleryTemplate(
-        id="engagement.reengagement_90d",
-        name="Re-engagement (inactive 90+ days)",
-        description="Win-back sequence for contacts inactive for 90+ days.",
-        category=CATEGORY_ENGAGEMENT,
-        channels=["email", "whatsapp"],
-        goal_node_label="Contact re-engaged",
-        est_setup_time_minutes=8,
-        est_completion_rate_pct=23,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="contact.updated",
-            send_actions=[
-                ("send.email", "We miss you"),
-                ("send.whatsapp", "Special offer"),
-            ],
-            goal_label="Contact re-engaged",
-        ),
-    ),
-    GalleryTemplate(
-        id="engagement.repeat_purchase",
-        name="Repeat-Purchase Nurture",
-        description="Nurture customers toward their second + third purchase.",
-        category=CATEGORY_ENGAGEMENT,
-        channels=["email"],
-        goal_node_label="Repeat purchase",
-        est_setup_time_minutes=10,
-        est_completion_rate_pct=48,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="invoice.paid",
-            send_actions=[
-                ("send.email", "Cross-sell suggestion"),
-                ("send.email", "Loyalty discount"),
-            ],
-            goal_label="Repeat purchase",
-        ),
-    ),
-    # Walk-in (1)
-    GalleryTemplate(
-        id="walk_in.follow_up",
-        name="Walk-In Follow-Up",
-        description="WhatsApp follow-up the day after a walk-in left.",
-        category=CATEGORY_WALK_IN,
-        channels=["whatsapp"],
-        goal_node_label="Walk-in converted",
-        est_setup_time_minutes=4,
-        est_completion_rate_pct=64,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="contact.created",
-            send_actions=[("send.whatsapp", "Day 1 follow-up")],
-            goal_label="Walk-in converted",
-        ),
-        is_marketing=False,
-    ),
-    # Internal / team (3)
-    GalleryTemplate(
-        id="internal.team_onboarding",
-        name="New Team Member Onboarding",
-        description="Internal onboarding tasks + Slack intro for a new rep.",
-        category=CATEGORY_INTERNAL,
-        channels=["slack"],
-        goal_node_label="Onboarding complete",
-        est_setup_time_minutes=12,
-        est_completion_rate_pct=100,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="contact.created",
-            send_actions=[("send.slack", "Welcome to the team")],
-            goal_label="Onboarding complete",
-        ),
-        is_marketing=False,
-    ),
+    *(_sequence_entry(seq) for seq in _sequences.SEQUENCES),
     GalleryTemplate(
         # Step 21 — flagged as auto-active system default. Internal-
         # only (Slack send to a channel — no contact-facing message).
@@ -645,27 +430,6 @@ CATALOG: tuple[GalleryTemplate, ...] = (
             trigger_event_type="lead.converted",
             send_actions=[("send.slack", "Deal won 🎉")],
             goal_label="Alert sent",
-        ),
-        is_marketing=False,
-    ),
-    GalleryTemplate(
-        # Internal email to managers, no outbound to contacts.
-        id="internal.daily_digest",
-        name="Daily Digest to Sales Manager",
-        description=(
-            "Internal digest of pipeline movement to the sales manager. "
-            "Pick an email template and set the schedule before turning it on."
-        ),
-        category=CATEGORY_INTERNAL,
-        channels=["email"],
-        goal_node_label="Digest sent",
-        est_setup_time_minutes=0,
-        est_completion_rate_pct=100,
-        screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="lead.updated",
-            send_actions=[("send.email", "Daily digest")],
-            goal_label="Digest sent",
         ),
         is_marketing=False,
     ),
@@ -761,10 +525,19 @@ async def clone_from_gallery(
         existing = await _existing_names_in_org(session, org_id=org_id)
         base_name = _next_unique_name(base_name, existing)
 
-    graph_dict = _strip_send_template_ids(entry.graph_preview)
-    # Drop goal_node_id from graph_dict before re-validation — workflow
-    # service's WorkflowCreate carries it as a separate field.
-    goal_node_id = entry.graph_preview.get("goal_node_id")
+    seq = _sequences.SEQUENCES_BY_GALLERY_ID.get(entry.id)
+    if seq is not None:
+        # Ready-made sequence: use (seeding if missing) the org's own
+        # templates for it, found by seed key.
+        from src.app.core.workflows.seeds import seed_sequence_templates
+
+        template_ids = await seed_sequence_templates(session, org_id=org_id, user_id=user_id)
+        graph_dict, goal_node_id = _sequences.build_graph(seq, template_ids)
+    else:
+        graph_dict = _strip_send_template_ids(entry.graph_preview)
+        # Drop goal_node_id from graph_dict before re-validation — the
+        # workflow service's WorkflowCreate carries it separately.
+        goal_node_id = entry.graph_preview.get("goal_node_id")
 
     payload = WorkflowCreate(
         name=base_name,
@@ -775,6 +548,7 @@ async def clone_from_gallery(
         re_enrollment_rule=entry.re_enrollment_rule,
         graph=WorkflowGraph.model_validate(graph_dict),
         goal_node_id=goal_node_id,
+        stop_rules=list(entry.stop_rules),
     )
 
     try:

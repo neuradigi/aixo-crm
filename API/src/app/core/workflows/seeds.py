@@ -37,6 +37,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.app.core.workflows import sequence_seeds as _sequences
 from src.app.core.workflows import templates_gallery as _gallery
 from src.app.core.workflows.models import (
     Workflow,
@@ -65,6 +66,7 @@ def _build_seed_workflow(
     org_id: uuid.UUID,
     user_id: uuid.UUID | None,
     entry: _gallery.GalleryTemplate,
+    template_ids: dict[str, str],
 ) -> Workflow:
     """Compose a :class:`Workflow` ORM instance from a gallery
     template. Strips send-action ``template_id`` references the same
@@ -74,8 +76,14 @@ def _build_seed_workflow(
     Every seed lands as a ``draft`` (never active, never
     ``is_system_default``): the operator reviews and turns it on.
     """
-    graph_dict = _gallery._strip_send_template_ids(entry.graph_preview)
-    goal_node_id = entry.graph_preview.get("goal_node_id")
+    seq = _sequences.SEQUENCES_BY_GALLERY_ID.get(entry.id)
+    if seq is not None:
+        # Ready-made sequence: wired to the org's seeded templates, so
+        # it passes the live tier and activates in one click.
+        graph_dict, goal_node_id = _sequences.build_graph(seq, template_ids)
+    else:
+        graph_dict = _gallery._strip_send_template_ids(entry.graph_preview)
+        goal_node_id = entry.graph_preview.get("goal_node_id")
     return Workflow(
         id=uuid.uuid4(),
         org_id=org_id,
@@ -91,9 +99,82 @@ def _build_seed_workflow(
         goal_node_id=goal_node_id,
         cost_per_run_cents=0,
         enabled_event_types=_extract_event_types(graph_dict),
+        stop_rules=list(entry.stop_rules),
         created_by_user_id=user_id,
         updated_by_user_id=user_id,
     )
+
+
+async def seed_sequence_templates(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID | None = None,
+) -> dict[str, str]:
+    """Make sure ``org_id`` has every ready-made sequence email template
+    (``sequence_seeds.TEMPLATES``), found by ``seed_key``; returns
+    ``{seed_key: template_id}``. Missing ones are inserted published
+    (with a numbered name if the name is taken). No commit."""
+    from src.app.core.conversations.models import ConversationChannel
+    from src.app.core.templates import data_access as templates_da
+    from src.app.core.templates.models import (
+        MessageTemplate,
+        MessageTemplateVersion,
+        TemplateCategory,
+        TemplateExternalStatus,
+        TemplateInternalStatus,
+    )
+
+    found = await templates_da.list_by_seed_keys(
+        session, org_id=org_id, seed_keys=[t.seed_key for t in _sequences.TEMPLATES]
+    )
+    ids = {t.seed_key: str(t.id) for t in found if t.seed_key}
+    missing = [t for t in _sequences.TEMPLATES if t.seed_key not in ids]
+    if not missing:
+        return ids
+
+    taken = await templates_da.list_names_lower(
+        session, org_id=org_id, channel=ConversationChannel.email
+    )
+    for seed in missing:
+        name = _sequences.free_name(seed.name, taken)
+        taken.add(name.lower())
+        variables = _sequences.template_variables(seed)
+        template = templates_da.add_template(
+            session,
+            MessageTemplate(
+                org_id=org_id,
+                channel=ConversationChannel.email,
+                name=name,
+                category=TemplateCategory(seed.category),
+                language="en",
+                body_text=seed.body,
+                subject=seed.subject,
+                variables=variables,
+                internal_status=TemplateInternalStatus.published,
+                external_status=TemplateExternalStatus.n_a,
+                current_version=1,
+                seed_key=seed.seed_key,
+                created_by_user_id=user_id,
+                updated_by_user_id=user_id,
+            ),
+        )
+        await session.flush()
+        templates_da.add_template_version(
+            session,
+            MessageTemplateVersion(
+                org_id=org_id,
+                template_id=template.id,
+                version=1,
+                body_text=seed.body,
+                subject=seed.subject,
+                variables=variables,
+                change_note="Seeded for a ready-made sequence",
+            ),
+        )
+        ids[seed.seed_key] = str(template.id)
+    await session.flush()
+    return ids
 
 
 async def install_seeded_workflows(
@@ -102,7 +183,8 @@ async def install_seeded_workflows(
     org_id: uuid.UUID,
     user_id: uuid.UUID | None = None,
 ) -> dict[str, int]:
-    """Install the 15 default core workflows into ``org_id``.
+    """Install the gallery's default workflows into ``org_id`` (the four
+    ready-made sequences wired to the org's seeded email templates).
 
     Idempotent: if a workflow with the template's canonical name
     already exists in the org, the entry is skipped. Returns a small
@@ -116,6 +198,7 @@ async def install_seeded_workflows(
 
     existing_names = await _da.list_workflow_names(session, org_id=org_id)
     existing_set = set(existing_names)
+    template_ids = await seed_sequence_templates(session, org_id=org_id, user_id=user_id)
 
     installed = 0
     skipped = 0
@@ -125,7 +208,9 @@ async def install_seeded_workflows(
             skipped += 1
             continue
         try:
-            workflow = _build_seed_workflow(org_id=org_id, user_id=user_id, entry=entry)
+            workflow = _build_seed_workflow(
+                org_id=org_id, user_id=user_id, entry=entry, template_ids=template_ids
+            )
             session.add(workflow)
             await session.flush()
             session.add(

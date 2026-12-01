@@ -2,7 +2,7 @@
 
 Covers:
 
-  * :func:`templates_gallery.list_gallery` returns exactly 15 catalog
+  * :func:`templates_gallery.list_gallery` returns exactly 6 catalog
     entries.
   * :func:`templates_gallery.clone_from_gallery` creates a draft
     workflow + carries the graph_preview verbatim (modulo template_id
@@ -55,15 +55,15 @@ async def org_id(test_db):
 # ---------------------------------------------------------------------------
 
 
-def test_list_gallery_returns_exactly_15_entries():
-    """The spec ships 15 default workflows. The catalogue list MUST
-    match — Step 20 will rely on exactly this set when seeding new
-    orgs."""
+def test_list_gallery_returns_exactly_6_entries():
+    """Auto-Triage, the four ready-made sequences and Deal Won Alert
+    (workflow-sequences Step 11 removed the entries that could never
+    run). The seeder installs exactly this set into new orgs."""
     entries = templates_gallery.list_gallery()
-    assert len(entries) == 15, f"expected 15 catalogue entries, got {len(entries)}"
+    assert len(entries) == 6, f"expected 6 catalogue entries, got {len(entries)}"
     # Every entry has a stable id + non-empty graph_preview.
     ids = [e["id"] for e in entries]
-    assert len(set(ids)) == 15, "catalogue ids must be unique"
+    assert len(set(ids)) == 6, "catalogue ids must be unique"
     for entry in entries:
         assert entry["graph_preview"].get("nodes"), (
             f"entry {entry['id']!r} has no nodes in graph_preview"

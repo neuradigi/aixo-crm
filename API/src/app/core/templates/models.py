@@ -194,6 +194,14 @@ class MessageTemplate(Base, TenantScoped):
             "external_status",
             postgresql_where=sql_text("external_status <> 'n_a'"),
         ),
+        # workflow-sequences — one seeded template per key per org.
+        Index(
+            "uq_message_templates_org_seed_key",
+            "org_id",
+            "seed_key",
+            unique=True,
+            postgresql_where=sql_text("seed_key IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -234,6 +242,10 @@ class MessageTemplate(Base, TenantScoped):
     # to its own 50-char limit in the editor layer.
     subject: Mapped[str | None] = mapped_column(String(998), nullable=True)
     preview_text: Mapped[str | None] = mapped_column(String(190), nullable=True)
+    # workflow-sequences — set on templates the platform seeded for a
+    # ready-made sequence (``seq.welcome.day1``, …); sequences find
+    # their templates by it, never by name.
+    seed_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Set of ``{{var}}`` references the body uses, parsed by the
     # service layer on create/update (Step 2). Stored as a list of
     # strings, e.g. ``["contact.first_name", "org.name"]``.

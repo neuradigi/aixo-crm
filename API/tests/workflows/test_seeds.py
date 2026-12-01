@@ -2,7 +2,7 @@
 
 Covers:
 
-  * ``install_seeded_workflows`` creates 15 draft rows in a fresh org.
+  * ``install_seeded_workflows`` creates one draft per gallery entry in a fresh org.
   * Re-running ``install_seeded_workflows`` is idempotent (no dupes).
   * Each seeded workflow lands as ``status='draft'`` (operator review
     before activation).
