@@ -337,8 +337,7 @@ Welcome D7/D30), Team Onboarding, Daily Digest. Existing orgs: per **O2**.
 | 2 | A — sweep fairness (per-org share, dispatch lease), run limits | backend |
 | 3 | B — quiet hours hold on the node; category from the template | backend |
 | 4 | E + G — wait validator + shared type names + editor default; schedule modal | backend + frontend |
-| 5 | F — wait modes: `local_time` helper (shared with quiet hours), engine park, validator | backend |
-| 6 | F — wait editor mode picker | frontend |
+| 5 + 6 | F — wait modes: `local_time` + `wait_timing` (shared with quiet hours / the validator), engine park, editor mode picker — done together (owner, 2026-12-01) | backend + frontend |
 | 7 | D — data: `stop_events`, run entity + `end_reason`, indexes, guarded backfill, allowlist, enrolment key (O1) | backend |
 | 8 | D — `transition_run` / `cancel_active_runs`, stop on event with outcomes, archive, remove-from-workflow | backend |
 | 9 | D — live record in context, pre-send checks, `duplicate_today` (O1), pause holds / resume / sweep release | backend |

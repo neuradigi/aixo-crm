@@ -269,6 +269,21 @@ def test_wait_with_valid_duration_passes_live():
     )
 
 
+def test_wait_modes_are_checked_with_the_tiers():
+    register_action("flow_control.wait", lambda: object())
+    draft_ok = _wait_graph("flow_control.wait", {"mode": "days_at_time"})
+    validate_graph(draft_ok, live=False)
+    with pytest.raises(InvalidGraph):
+        validate_graph(draft_ok, live=True)
+    validate_graph(
+        _wait_graph("flow_control.wait", {"mode": "days_at_time", "days": 3, "at_time": "10:00"}),
+        live=True,
+    )
+    for bad in ({"mode": "weekly"}, {"mode": "days_at_time", "at_time": "10am"}):
+        with pytest.raises(InvalidGraph):
+            validate_graph(_wait_graph("flow_control.wait", bad), live=False)
+
+
 def test_goal_node_missing_rejected():
     graph = _valid_trigger_send_graph()
     with pytest.raises(InvalidGraph) as exc:

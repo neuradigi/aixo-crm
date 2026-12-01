@@ -34,8 +34,9 @@ Checks (per the Step-2 spec):
   8. Wait steps (both spellings) carry their timing —
      ``delay_seconds`` for a delay, ``max_wait_seconds`` for
      wait-for-event — as a whole number of seconds from 1 minute to
-     30 days. Missing timing fails the live tier only; a malformed or
-     out-of-range value fails both.
+     30 days; a delay Wait in ``days_at_time`` / ``until`` mode is
+     checked by :func:`wait_timing.check`. Missing timing fails the
+     live tier only; a malformed or out-of-range value fails both.
   9. Every non-trigger node's type is checked against the action
      registry: registered + available (live tier) and its config
      valid for the type's config model (both tiers, see above).
@@ -49,6 +50,7 @@ config check, not a graph-shape check.
 from __future__ import annotations
 
 from collections import defaultdict, deque
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -59,6 +61,7 @@ from src.app.core.events.conditions import (
 from src.app.core.events.conditions import (
     validate as validate_conditions,
 )
+from src.app.core.workflows import wait_timing
 from src.app.core.workflows.actions import get_spec
 from src.app.core.workflows.constants import (
     DELAY_WAIT_TYPES,
@@ -232,10 +235,17 @@ def validate_graph(
 
     # --- 8. Wait timing (both spellings, both tiers) ------------------
     for n in nodes:
+        cfg = n.config or {}
         if n.type in DELAY_WAIT_TYPES:
-            _check_wait_timing(n.id, n.config or {}, "delay_seconds", live=live)
+            try:
+                if wait_timing.mode_of(cfg) == wait_timing.MODE_DURATION:
+                    _check_wait_timing(n.id, cfg, "delay_seconds", live=live)
+                else:
+                    wait_timing.check(cfg, complete=live, today=datetime.now(UTC).date())
+            except wait_timing.InvalidWaitConfig as exc:
+                raise InvalidGraph(f"wait node '{n.id}' {exc}") from exc
         elif n.type in EVENT_WAIT_TYPES:
-            _check_wait_timing(n.id, n.config or {}, "max_wait_seconds", live=live)
+            _check_wait_timing(n.id, cfg, "max_wait_seconds", live=live)
 
     # --- 9. Every step type against the engine's contract -------------
     for n in nodes:

@@ -75,6 +75,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.workflows import data_access as _da
+from src.app.core.workflows import local_time, wait_timing
 from src.app.core.workflows.actions import (
     ActionNotRegistered,
     is_registered,
@@ -665,9 +666,14 @@ async def _advance(
     # Park on wait nodes — the beat sweep will resume. Not queued, so
     # no dispatch lease.
     if next_type in _WAIT_TYPES:
-        delay_seconds = _extract_wait_seconds(next_node)
         run.current_node_id = next_node_id
-        run.next_step_at = datetime.now(UTC) + timedelta(seconds=delay_seconds)
+        try:
+            resume_at = await _wait_resume_at(session, run=run, node=next_node)
+        except wait_timing.InvalidWaitConfig as exc:
+            _mark_run_errored(run, error=f"Stopped: this Wait step {exc}.")
+            await session.commit()
+            return
+        run.next_step_at = resume_at
         run.dispatched_at = None
         run.status = WorkflowRunStatus.pending
         await session.commit()
@@ -683,6 +689,29 @@ async def _advance(
     run.status = WorkflowRunStatus.pending
     await session.commit()
     _schedule_process_step(run.id)
+
+
+async def _wait_resume_at(
+    session: AsyncSession, *, run: WorkflowRun, node: dict[str, Any]
+) -> datetime:
+    """When a run arriving at this Wait continues. ``duration`` waits
+    count seconds; ``days_at_time`` / ``until`` read the org's timezone
+    (one lookup, only for those modes). Raises
+    :class:`wait_timing.InvalidWaitConfig` for unusable settings."""
+    cfg = node.get("config") or {}
+    now = datetime.now(UTC)
+    if wait_timing.mode_of(cfg) == wait_timing.MODE_DURATION:
+        return now + timedelta(seconds=_extract_wait_seconds(node))
+
+    from src.app.core.tenants import data_access as tenants_da
+
+    org = await tenants_da.get_organization_by_id(session, run.org_id)
+    return wait_timing.resume_at(
+        cfg,
+        now=now,
+        tz=local_time.zone(org.timezone if org is not None else None),
+        spread_minutes=run.id.int % wait_timing.SPREAD_MINUTES,
+    )
 
 
 def _extract_wait_seconds(node: dict[str, Any]) -> int:

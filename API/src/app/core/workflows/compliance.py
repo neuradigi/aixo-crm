@@ -52,6 +52,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
+from src.app.core.workflows import local_time
+
 logger = logging.getLogger(__name__)
 
 
@@ -207,19 +209,8 @@ def _resolve_quiet_hours_defer(settings: _ComplianceSettings, *, now: datetime) 
     if not settings.quiet_hours_enabled:
         return None
 
-    try:
-        from zoneinfo import ZoneInfo
-
-        tz = ZoneInfo(settings.quiet_hours_timezone)
-    except Exception:
-        # Bad tz string in settings → fall back to UTC + log once
-        # at WARN so the operator can fix it.
-        logger.warning(
-            "compliance.quiet_hours bad_timezone tz=%s — defaulting to UTC",
-            settings.quiet_hours_timezone,
-        )
-        tz = UTC
-
+    # Bad tz string in settings → UTC (logged) so the operator can fix it.
+    tz = local_time.zone(settings.quiet_hours_timezone)
     local_now = now.astimezone(tz)
     start = settings.quiet_hours_start
     end = settings.quiet_hours_end
@@ -239,19 +230,12 @@ def _resolve_quiet_hours_defer(settings: _ComplianceSettings, *, now: datetime) 
     if not in_window:
         return None
 
-    # Compute "next end_time in local tz" — if we're past midnight
-    # (now_t < end), that's today; otherwise tomorrow.
-    if start < end:
-        # Within a daytime-only window, end is today.
-        defer_local = datetime.combine(local_now.date(), end, tzinfo=tz)
-    else:
-        if now_t < end:
-            # Past midnight, end is today.
-            defer_local = datetime.combine(local_now.date(), end, tzinfo=tz)
-        else:
-            # Before midnight, end is tomorrow.
-            defer_local = datetime.combine(local_now.date() + timedelta(days=1), end, tzinfo=tz)
-    return defer_local.astimezone(UTC)
+    # "Next end_time in local tz" — today within a daytime window or
+    # past midnight (now_t < end); otherwise tomorrow. DST-safe.
+    end_day = local_now.date()
+    if start > end and now_t >= end:
+        end_day += timedelta(days=1)
+    return local_time.at_local(end_day, end, tz)
 
 
 async def falls_in_quiet_hours(session, *, org_id: uuid.UUID, at: datetime, category: str) -> bool:

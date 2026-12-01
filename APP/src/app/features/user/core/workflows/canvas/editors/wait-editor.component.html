@@ -1,36 +1,128 @@
 <div class="space-y-3">
-  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-    <div>
-      <label class="block text-[11px] font-medium text-muted mb-1">Wait</label>
-      <input
-        type="number"
-        min="1"
-        step="1"
-        [max]="maxAmount()"
-        [ngModel]="amount()"
-        (ngModelChange)="onAmountChange($event)"
-        class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted"
-      />
-    </div>
-    <div>
-      <label class="block text-[11px] font-medium text-muted mb-1">Unit</label>
-      <crm-mobile-select
-        [options]="unitOptions"
-        [value]="unit().value"
-        (valueChange)="onUnitChange($event)"
-        placeholder="Select…"
-      />
-    </div>
+  <div>
+    <label class="block text-[11px] font-medium text-muted mb-1">How long to wait</label>
+    <crm-mobile-select
+      [options]="modeOptions"
+      [value]="mode()"
+      (valueChange)="onModeChange($event)"
+      placeholder="Select…"
+    />
   </div>
-  @if (notSet()) {
-    <p
-      class="rounded border border-amber-500/20 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-400"
-    >
-      No duration saved yet — this step currently waits 1 minute. Choose how long to wait.
-    </p>
-  } @else if (!inRange()) {
-    <p class="text-[10px] text-red-500">A wait must be between 1 minute and 30 days.</p>
-  } @else {
-    <p class="text-[10px] text-muted">Waits {{ summary() }}, then continues.</p>
+
+  @switch (mode()) {
+    @case ('days_at_time') {
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] font-medium text-muted mb-1">Days later</label>
+          <input
+            type="number"
+            min="0"
+            step="1"
+            [max]="maxDays"
+            [ngModel]="days()"
+            (ngModelChange)="onDaysChange($event)"
+            class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted"
+          />
+        </div>
+        <div>
+          <label class="block text-[11px] font-medium text-muted mb-1">At</label>
+          <input
+            type="time"
+            [ngModel]="atTime()"
+            (ngModelChange)="onAtTimeChange($event)"
+            class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted"
+          />
+        </div>
+      </div>
+      <div>
+        <span class="block text-[11px] font-medium text-muted mb-1">
+          Only on <span class="font-normal text-faint">(optional — none picked = any day)</span>
+        </span>
+        <div class="flex flex-wrap gap-1">
+          @for (day of weekdayOptions; track day.iso) {
+            <button
+              type="button"
+              (click)="toggleWeekday(day.iso)"
+              class="rounded border px-2 py-1 text-[11px] transition"
+              [class.border-accent]="isWeekdaySelected(day.iso)"
+              [class.bg-accent]="isWeekdaySelected(day.iso)"
+              [class.text-white]="isWeekdaySelected(day.iso)"
+              [class.border-subtle]="!isWeekdaySelected(day.iso)"
+              [class.text-default]="!isWeekdaySelected(day.iso)"
+              [class.hover:bg-surface-2]="!isWeekdaySelected(day.iso)"
+            >
+              {{ day.label }}
+            </button>
+          }
+        </div>
+      </div>
+      @if (!daysValid()) {
+        <p class="text-[10px] text-red-500">Days later must be a whole number from 0 to 30.</p>
+      } @else if (!atTimeValid()) {
+        <p class="text-[10px] text-red-500">Pick the time of day to continue at.</p>
+      } @else {
+        <p class="text-[10px] text-muted">
+          {{ daysSummary() }} Times are in your organisation's timezone; sends are spread over a few
+          minutes.
+        </p>
+      }
+    }
+    @case ('until') {
+      <div>
+        <label class="block text-[11px] font-medium text-muted mb-1">Until</label>
+        <crm-mobile-datetime [value]="untilLocal()" (valueChange)="onUntilChange($event)" />
+      </div>
+      @if (untilValue() === null) {
+        <p class="text-[10px] text-red-500">Pick the date and time to wait until.</p>
+      } @else if (untilTooFar()) {
+        <p class="text-[10px] text-red-500">The date must be within a year.</p>
+      } @else if (untilPast()) {
+        <p
+          class="rounded border border-amber-500/20 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-400"
+        >
+          This date has passed — anyone reaching this step continues straight away.
+        </p>
+      } @else {
+        <p class="text-[10px] text-muted">
+          Continues on {{ untilValue() | date: 'd MMM y, HH:mm' }} in your organisation's timezone.
+        </p>
+      }
+    }
+    @default {
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] font-medium text-muted mb-1">Wait</label>
+          <input
+            type="number"
+            min="1"
+            step="1"
+            [max]="maxAmount()"
+            [ngModel]="amount()"
+            (ngModelChange)="onAmountChange($event)"
+            class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted"
+          />
+        </div>
+        <div>
+          <label class="block text-[11px] font-medium text-muted mb-1">Unit</label>
+          <crm-mobile-select
+            [options]="unitOptions"
+            [value]="unit().value"
+            (valueChange)="onUnitChange($event)"
+            placeholder="Select…"
+          />
+        </div>
+      </div>
+      @if (notSet()) {
+        <p
+          class="rounded border border-amber-500/20 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-400"
+        >
+          No duration saved yet — this step currently waits 1 minute. Choose how long to wait.
+        </p>
+      } @else if (!durationInRange()) {
+        <p class="text-[10px] text-red-500">A wait must be between 1 minute and 30 days.</p>
+      } @else {
+        <p class="text-[10px] text-muted">Waits {{ durationSummary() }}, then continues.</p>
+      }
+    }
   }
 </div>

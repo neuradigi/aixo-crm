@@ -531,3 +531,51 @@ async def test_run_past_its_lifetime_is_stopped(test_db, org_id, engine_sessions
     assert fresh.status == WorkflowRunStatus.errored
     assert "lifetime limit" in fresh.error
     assert await _step_rows(engine_sessions, run.id) == []
+
+
+# ---------------------------------------------------------------------------
+# Step 5 — a "days later, at a time" Wait parks in the org's timezone
+# ---------------------------------------------------------------------------
+
+
+async def test_days_at_time_wait_parks_in_each_orgs_timezone(test_db, org_id, engine_sessions):
+    other_org = await _new_org(test_db)
+    await test_db.execute(
+        sql_text("UPDATE tbl_organizations SET timezone = :tz WHERE id = :id"),
+        {"tz": "Asia/Kolkata", "id": str(org_id)},
+    )
+    await test_db.execute(
+        sql_text("UPDATE tbl_organizations SET timezone = :tz WHERE id = :id"),
+        {"tz": "America/New_York", "id": str(other_org)},
+    )
+    await test_db.commit()
+    graph = {
+        "nodes": [
+            {"id": "t1", "type": "trigger.lead_created", "config": {}},
+            {
+                "id": "w1",
+                "type": "flow_control.wait",
+                "config": {"mode": "days_at_time", "days": 1, "at_time": "10:00"},
+            },
+            {"id": "end", "type": "flow.end", "config": {}},
+        ],
+        "edges": [
+            {"id": "e1", "source": "t1", "target": "w1"},
+            {"id": "e2", "source": "w1", "target": "end"},
+        ],
+    }
+    parked = {}
+    for org in (org_id, other_org):
+        wf = await _workflow(test_db, org_id=org, **graph)
+        run = await _run(test_db, org_id=org, workflow_id=wf.id, node_id="t1")
+        with patch.object(workflows_engine, "_schedule_process_step"):
+            await workflows_engine.process_step(run.id)
+        parked[org] = await _fresh(engine_sessions, run.id)
+
+    from zoneinfo import ZoneInfo
+
+    for org, tz in ((org_id, "Asia/Kolkata"), (other_org, "America/New_York")):
+        fresh = parked[org]
+        assert fresh.current_node_id == "w1"
+        local = fresh.next_step_at.astimezone(ZoneInfo(tz))
+        assert local.hour == 10 and local.minute < 15
