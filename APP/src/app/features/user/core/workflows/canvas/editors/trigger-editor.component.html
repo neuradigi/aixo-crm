@@ -28,6 +28,34 @@
     }
   </div>
 
+  @if (stopRuleOptions().length) {
+    <div>
+      <span class="block text-[11px] font-medium text-muted mb-1"> Stop this sequence when… </span>
+      <p class="text-[10px] text-muted mb-2">
+        Anyone still in the sequence leaves it straight away. Lead and invoice options apply only to
+        the lead or invoice that started it.
+      </p>
+      <div class="space-y-1">
+        @for (rule of stopRuleOptions(); track rule.key) {
+          <label class="flex items-start gap-2 cursor-pointer text-xs text-default">
+            <input
+              type="checkbox"
+              class="mt-0.5"
+              [checked]="isStopRuleOn(rule.key)"
+              (change)="toggleStopRule(rule.key)"
+            />
+            <span>
+              {{ rule.label }}
+              @if (rule.hint) {
+                <span class="block text-[10px] text-muted">{{ rule.hint }}</span>
+              }
+            </span>
+          </label>
+        }
+      </div>
+    </div>
+  }
+
   <div>
     <label class="block text-[11px] font-medium text-muted mb-1"> Conditions </label>
     <p class="text-[10px] text-muted mb-2">

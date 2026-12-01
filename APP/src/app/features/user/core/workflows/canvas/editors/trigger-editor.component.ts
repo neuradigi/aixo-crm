@@ -18,7 +18,8 @@ import {
   MobileSelectOption,
 } from '../../../shared/forms/mobile-select.component';
 import { CustomEventTypeOption, WorkflowsApiService } from '../../workflows-api.service';
-import { CanvasNode } from '../canvas-state.service';
+import { StopRuleOption, stopRulesFor } from '../../stop-rules';
+import { CanvasNode, CanvasStateService } from '../canvas-state.service';
 import { ConditionsBuilderComponent } from '../conditions-builder.component';
 import { ConditionNode, EVENT_TYPES, variableGroupsForEvent } from './editor-contract';
 
@@ -72,12 +73,30 @@ const RE_ENROLLMENT_OPTIONS: Array<{
 export class TriggerEditorComponent {
   private readonly api = inject(WorkflowsApiService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly state = inject(CanvasStateService);
 
   readonly node = input.required<CanvasNode>();
   readonly configChange = output<Record<string, unknown>>();
   readonly validityChange = output<boolean>();
 
   readonly eventTypes = EVENT_TYPES;
+
+  /** "Stop this sequence when…" options that fit this trigger
+   *  (workflow-level, saved with the workflow — `stop-rules.ts`). */
+  readonly stopRuleOptions = computed<StopRuleOption[]>(() =>
+    this.eventType() ? stopRulesFor(this.eventType()) : [],
+  );
+
+  isStopRuleOn(key: string): boolean {
+    return this.state.stopRules().includes(key);
+  }
+
+  toggleStopRule(key: string): void {
+    const current = this.state.stopRules();
+    this.state.setStopRules(
+      current.includes(key) ? current.filter((k) => k !== key) : [...current, key],
+    );
+  }
   readonly reEnrollmentOptions = RE_ENROLLMENT_OPTIONS;
 
   /** Org-defined events fetched from `GET /workflows/custom-event-types`.

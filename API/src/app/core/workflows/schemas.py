@@ -318,6 +318,9 @@ class WorkflowRunRead(ORMModel):
     current_node_id: str | None
     outcome: Literal["goal_reached", "completed", "canceled", "errored"] | None
     error: str | None
+    # workflow-sequences — why a run ended early (``stop:lead_lost``,
+    # ``archived``, ``removed_by_workflow``, …); shown in run history.
+    end_reason: str | None = None
     started_at: datetime
     next_step_at: datetime | None
     completed_at: datetime | None

@@ -78,6 +78,12 @@
                         @if (run.current_node_id) {
                           · at <span class="font-mono">{{ run.current_node_id }}</span>
                         }
+                        @if (run.status === 'paused') {
+                          · Held: workflow paused
+                        }
+                        @if (endReasonLabel(run.end_reason); as reason) {
+                          · {{ reason }}
+                        }
                       </div>
                     </div>
                   </div>
@@ -128,7 +134,7 @@
                               </div>
                               @if (step.skip_reason) {
                                 <div class="mt-0.5 text-amber-400">
-                                  Skipped: {{ step.skip_reason }}
+                                  {{ skipReasonLabel(step.skip_reason) }}
                                 </div>
                               }
                               @if (step.error) {

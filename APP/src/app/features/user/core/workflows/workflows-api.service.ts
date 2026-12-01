@@ -62,6 +62,8 @@ export interface WorkflowRead {
   goal_node_id: string | null;
   cost_per_run_cents: number;
   enabled_event_types: string[];
+  /** "Stop this sequence when…" rule keys (see `stop-rules.ts`). */
+  stop_rules?: string[];
   ab_sibling_id: string | null;
   // Step 18 — A/B columns surfaced for the canvas banner +
   // comparison page. Null when the workflow isn't part of an A/B
@@ -121,6 +123,7 @@ export interface WorkflowCreatePayload {
   graph?: WorkflowGraph;
   goal_node_id?: string | null;
   cost_per_run_cents?: number;
+  stop_rules?: string[];
 }
 
 export interface WorkflowUpdatePayload {
@@ -134,6 +137,7 @@ export interface WorkflowUpdatePayload {
   graph?: WorkflowGraph;
   goal_node_id?: string | null;
   cost_per_run_cents?: number;
+  stop_rules?: string[];
   /** Step 17 — describes the change saved with this PATCH. Lands on
    *  the new `tbl_workflow_versions` row + drives the version-history
    *  drawer's column. */
@@ -175,6 +179,8 @@ export interface WorkflowRunRead {
   current_node_id: string | null;
   outcome: WorkflowRunOutcome;
   error: string | null;
+  /** Why the run ended early (`stop:lead_lost`, `archived`, …). */
+  end_reason?: string | null;
   started_at: string;
   next_step_at: string | null;
   completed_at: string | null;

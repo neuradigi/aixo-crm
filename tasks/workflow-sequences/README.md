@@ -199,7 +199,9 @@ Welcome D7/D30), Team Onboarding, Daily Digest. Existing orgs: per **O2**.
 - No criteria builder for goals/stops (fixed options above).
 - No per-contact timezone; quiet hours keep their own timezone setting (merging the two settings is a
   product change, not made here).
-- No version pinning of runs (runs follow the live graph; we only warn).
+- No version pinning of runs (runs follow the live graph).
+- Follow-up (moved out of Step 10 for speed, owner 2026-12-01): warn when saving an active
+  workflow that removes a step people are waiting on (count of affected runs).
 - No digest email, no quotes module, no `walk_in.registered` publisher.
 - No hardening of the inbound pipeline (spoofed replies, unsubscribe-link tokens) — separate track.
 - No lateness cutoff: after a beat outage, due messages go out late rather than never.

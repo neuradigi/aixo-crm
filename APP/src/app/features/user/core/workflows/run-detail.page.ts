@@ -19,6 +19,7 @@ import {
   WorkflowRunDetailStep,
   WorkflowsApiService,
 } from './workflows-api.service';
+import { endReasonLabel, skipReasonLabel } from './stop-rules';
 
 /**
  * Step 19 — per-run timeline. URL: `/user/workflows/runs/:run_id`.
@@ -37,6 +38,8 @@ import {
   templateUrl: './run-detail.page.html',
 })
 export class WorkflowRunDetailPageComponent {
+  protected readonly endReasonLabel = endReasonLabel;
+  protected readonly skipReasonLabel = skipReasonLabel;
   private readonly api = inject(WorkflowsApiService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);

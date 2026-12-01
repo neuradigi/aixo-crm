@@ -21,6 +21,7 @@ import { extractApiError } from '@core/services/api-error.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { SettingsApiService } from '../../settings/settings-api.service';
 import { ConfirmDialogService } from '../../shared/confirm-dialog/confirm-dialog.service';
+import { allowedStopRules } from '../stop-rules';
 import { CanvasNode, CanvasStateService } from './canvas-state.service';
 import { ContextMenuComponent, ContextMenuItem } from './context-menu.component';
 import { WorkflowEdgeComponent } from './edge.component';
@@ -580,15 +581,24 @@ export class WorkflowCanvasPageComponent {
     this.saving.set(true);
     this.error.set(null);
 
+    // Only the stop rules that fit the current trigger (the server
+    // refuses the rest).
+    const stop_rules = allowedStopRules(this.state.stopRules(), this.state.triggerEventType());
     const patchBody: {
       name: string;
       graph: typeof graph;
+      stop_rules: string[];
       change_note?: string;
       expected_version?: number;
-    } = { name, graph, expected_version: this.loadedWorkflow()?.current_version };
+    } = {
+      name,
+      graph,
+      stop_rules,
+      expected_version: this.loadedWorkflow()?.current_version,
+    };
     if (opts.changeNote) patchBody.change_note = opts.changeNote;
 
-    const obs = id ? this.api.patch(id, patchBody) : this.api.create({ name, graph });
+    const obs = id ? this.api.patch(id, patchBody) : this.api.create({ name, graph, stop_rules });
 
     obs.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (workflow) => {
@@ -856,7 +866,7 @@ export class WorkflowCanvasPageComponent {
           this.loadedWorkflow.set(workflow);
           this.state.setStatus(workflow.status);
           this.toast.info('Workflow paused', {
-            subtitle: 'No new enrollments until you reactivate.',
+            subtitle: 'No one new enters, and in-progress sequences are held until you resume.',
           });
         },
         error: (err: HttpErrorResponse) => {

@@ -52,7 +52,15 @@
           </div>
           <div>
             <dt class="text-muted">Outcome</dt>
-            <dd class="text-default">{{ d.run.outcome ?? '—' }}</dd>
+            <dd class="text-default">
+              {{ d.run.outcome ?? '—' }}
+              @if (d.run.status === 'paused') {
+                <span class="block text-xs text-muted">Held: workflow paused</span>
+              }
+              @if (endReasonLabel(d.run.end_reason); as reason) {
+                <span class="block text-xs text-muted">{{ reason }}</span>
+              }
+            </dd>
           </div>
           <div>
             <dt class="text-muted">Contact</dt>
@@ -139,8 +147,8 @@
                         Why was this skipped?
                       </h4>
                       <p class="text-xs text-amber-300">
-                        Skip reason:
-                        <span class="font-mono">{{ step.skip_reason }}</span>
+                        {{ skipReasonLabel(step.skip_reason) }}
+                        <span class="font-mono text-faint">({{ step.skip_reason }})</span>
                       </p>
                     </div>
                   }

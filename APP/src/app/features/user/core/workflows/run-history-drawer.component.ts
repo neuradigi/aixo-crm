@@ -15,6 +15,7 @@ import { LucideAngularModule } from 'lucide-angular';
 
 import { extractApiError } from '@core/services/api-error.util';
 
+import { endReasonLabel, skipReasonLabel } from './stop-rules';
 import { WorkflowRunRead, WorkflowStepRunRead, WorkflowsApiService } from './workflows-api.service';
 
 /**
@@ -39,6 +40,8 @@ const PAGE_SIZE = 50;
 })
 export class RunHistoryDrawerComponent {
   private readonly api = inject(WorkflowsApiService);
+  protected readonly endReasonLabel = endReasonLabel;
+  protected readonly skipReasonLabel = skipReasonLabel;
   private readonly destroyRef = inject(DestroyRef);
 
   /** Opening the drawer with a workflow id triggers a fetch.

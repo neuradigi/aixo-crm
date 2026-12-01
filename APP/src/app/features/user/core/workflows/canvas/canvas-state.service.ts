@@ -92,6 +92,7 @@ export class CanvasStateService {
   private readonly panSig = signal<{ x: number; y: number }>({ x: 0, y: 0 });
   private readonly dirtySig = signal<boolean>(false);
   private readonly nameSig = signal<string>('');
+  private readonly stopRulesSig = signal<readonly string[]>([]);
   private readonly statusSig = signal<WorkflowRead['status']>('draft');
   private readonly workflowIdSig = signal<string | null>(null);
   private readonly invalidNodeIdsSig = signal<ReadonlySet<string>>(new Set());
@@ -112,6 +113,9 @@ export class CanvasStateService {
   readonly pan = this.panSig.asReadonly();
   readonly dirty = this.dirtySig.asReadonly();
   readonly name = this.nameSig.asReadonly();
+  /** Workflow-level "Stop this sequence when…" rule keys (saved on the
+   *  workflow, not the graph; not part of undo). */
+  readonly stopRules = this.stopRulesSig.asReadonly();
   readonly status = this.statusSig.asReadonly();
   readonly workflowId = this.workflowIdSig.asReadonly();
   /** Steps whose editor reports missing settings. Screen-only — never
@@ -130,6 +134,7 @@ export class CanvasStateService {
     const graph = fromSaved(workflow.graph ?? emptyGraph());
     this.workflowIdSig.set(workflow.id);
     this.nameSig.set(workflow.name);
+    this.stopRulesSig.set(workflow.stop_rules ?? []);
     this.statusSig.set(workflow.status);
     this.nodesSig.set(graph.nodes);
     this.edgesSig.set(graph.edges);
@@ -147,6 +152,7 @@ export class CanvasStateService {
   loadBlank(name: string): void {
     this.workflowIdSig.set(null);
     this.nameSig.set(name);
+    this.stopRulesSig.set([]);
     this.statusSig.set('draft');
     this.nodesSig.set([]);
     this.edgesSig.set([]);
@@ -189,6 +195,20 @@ export class CanvasStateService {
     if (value === this.nameSig()) return;
     this.nameSig.set(value);
     this.dirtySig.set(true);
+  }
+
+  setStopRules(keys: readonly string[]): void {
+    this.stopRulesSig.set([...keys]);
+    this.dirtySig.set(true);
+  }
+
+  /** The trigger step's event type, or '' when none is picked. */
+  triggerEventType(): string {
+    const trigger = this.nodesSig().find(
+      (n) => n.type === 'trigger' || n.type.startsWith('trigger.'),
+    );
+    const value = trigger?.config?.['event_type'];
+    return typeof value === 'string' ? value : '';
   }
 
   setStatus(value: WorkflowRead['status']): void {
