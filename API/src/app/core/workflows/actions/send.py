@@ -10,13 +10,14 @@ Each handler:
   1. Resolves the recipient via the
      :mod:`core.workflows.recipients` registry. Missing recipient →
      ``ActionResult(skip_reason='recipient_not_found')``.
-  2. Hits the Step-12 compliance gate placeholder
-     (:func:`_compliance_check` — currently a no-op). When Step 12
-     wires the real check it'll return a skip reason for marketing
-     sends blocked by DPDP / quiet hours / frequency cap.
-  3. Loads the template referenced by ``node.config.template_id``
+  2. Loads the template referenced by ``node.config.template_id``
      from :mod:`core.templates.data_access`. Missing template →
      ``ActionResult(skip_reason='template_missing')``.
+  3. Runs the compliance gate (:func:`_gate_or_skip`) with the
+     category the template sets (:func:`_effective_category`):
+     opt-out / frequency cap → skipped; quiet hours →
+     ``ActionResult.defer_until`` and the engine holds the run on
+     this step until morning.
   4. Renders body + subject via the templates module's lenient
      :func:`render` (template-library Step 2).
   5. Ships via the matching channel transport. Email goes through
@@ -65,42 +66,22 @@ _LEGACY_RECIPIENT_ALIASES: dict[str, str] = {
 # --- Internal helpers ---------------------------------------------------
 
 
-async def _compliance_check(
-    session,
-    *,
-    run,
-    node: dict[str, Any],
-    recipient: str | None,
-    channel: str,
-):
-    """Step 12 — composite compliance pre-flight.
+def _effective_category(template, node: dict[str, Any]) -> str:
+    """Compliance category of a send (workflow-sequences Step 3).
 
-    Returns one of three :class:`core.workflows.compliance` objects:
+    The **template** decides: ``transactional`` / ``service`` templates
+    keep their category, everything else is ``marketing``. A node's
+    ``config.category`` may only make it stricter (``"marketing"``),
+    never looser — so nobody editing a workflow can push a promo past
+    opt-out, quiet hours and frequency caps."""
+    from src.app.core.templates.models import TemplateCategory
 
-      * ``Allow``  — proceed with the send.
-      * ``Skip(reason)`` — caller returns
-        ``_result_skipped(reason)``.
-      * ``Defer(until, reason)`` — caller sets
-        ``run.next_step_at = until`` + leaves the run as ``pending``
-        so the beat sweep resumes the same node.
-
-    Per-node ``config.category`` (``marketing | transactional |
-    service``) overrides the workflow-level marketing flag — lets
-    a transactional invoice receipt inside a marketing workflow
-    bypass the DPDP / quiet-hours / freq-cap gates per the
-    legitimate-interest carve-out."""
-    from src.app.core.workflows.compliance import check_send
-
-    cfg = node.get("config") or {}
-    category = cfg.get("category", "marketing")
-    return await check_send(
-        session,
-        run=run,
-        node=node,
-        recipient=recipient,
-        channel=channel,
-        category=category,
-    )
+    if (node.get("config") or {}).get("category") == TemplateCategory.marketing.value:
+        return TemplateCategory.marketing.value
+    category = getattr(template, "category", None)
+    if category in (TemplateCategory.transactional, TemplateCategory.service):
+        return category.value
+    return TemplateCategory.marketing.value
 
 
 async def _gate_or_skip(
@@ -110,24 +91,26 @@ async def _gate_or_skip(
     node: dict[str, Any],
     recipient: str | None,
     channel: str,
+    category: str,
 ):
-    """Helper: run the compliance pre-flight + translate the
-    decision into either ``None`` (proceed) or an
-    :class:`ActionResult` the Send handler returns immediately.
+    """Run the compliance pre-flight (:func:`compliance.check_send`)
+    and translate the decision into either ``None`` (proceed) or an
+    :class:`ActionResult` the Send handler returns immediately:
 
-    ``Defer`` self-parks the run by setting ``next_step_at`` and
-    leaving ``status='pending'``; the beat sweep at every 60s
-    resumes the same node when the wait lands."""
-    from src.app.core.workflows.compliance import Allow, Defer, Skip
+      * ``Skip(reason)`` — skipped step.
+      * ``Defer(until, reason)`` — ``ActionResult.defer_until``; the
+        engine holds the run on this node until then and the send is
+        tried again (with the whole gate) when the sweep resumes it."""
+    from src.app.core.workflows.compliance import Allow, Defer, Skip, check_send
     from src.app.core.workflows.engine import ActionResult
-    from src.app.core.workflows.models import WorkflowRunStatus
 
-    decision = await _compliance_check(
+    decision = await check_send(
         session,
         run=run,
         node=node,
         recipient=recipient,
         channel=channel,
+        category=category,
     )
     if isinstance(decision, Allow):
         return None
@@ -137,11 +120,9 @@ async def _gate_or_skip(
             output={"skip_reason": decision.reason},
         )
     if isinstance(decision, Defer):
-        run.status = WorkflowRunStatus.pending
-        run.next_step_at = decision.until
-        await session.commit()
         return ActionResult(
             skip_reason=decision.reason,
+            defer_until=decision.until,
             output={
                 "skip_reason": decision.reason,
                 "deferred_until": decision.until.isoformat(),
@@ -346,20 +327,22 @@ async def _send_email(session, *, run, step_run, node, context):
     if skip is not None:
         return _result_skipped(skip)
 
+    cfg = node.get("config") or {}
+    template, skip = await _load_template(session, run=run, template_id_raw=cfg.get("template_id"))
+    if skip is not None:
+        return _result_skipped(skip)
+
+    category = _effective_category(template, node)
     gated = await _gate_or_skip(
         session=session,
         run=run,
         node=node,
         recipient=recipient,
         channel="email",
+        category=category,
     )
     if gated is not None:
         return gated
-
-    cfg = node.get("config") or {}
-    template, skip = await _load_template(session, run=run, template_id_raw=cfg.get("template_id"))
-    if skip is not None:
-        return _result_skipped(skip)
 
     rendered_body, rendered_subject = _render_template(template, context)
 
@@ -370,7 +353,7 @@ async def _send_email(session, *, run, step_run, node, context):
     rendered_body, footer_injected = await ensure_unsubscribe_link(
         session,
         org_id=run.org_id,
-        category=cfg.get("category", "marketing"),
+        category=category,
         channel="email",
         body=rendered_body,
     )
@@ -422,16 +405,6 @@ async def _send_whatsapp(session, *, run, step_run, node, context):
     if skip is not None:
         return _result_skipped(skip)
 
-    gated = await _gate_or_skip(
-        session=session,
-        run=run,
-        node=node,
-        recipient=recipient,
-        channel="whatsapp",
-    )
-    if gated is not None:
-        return gated
-
     cfg = node.get("config") or {}
     template, skip = await _load_template(session, run=run, template_id_raw=cfg.get("template_id"))
     if skip is not None:
@@ -450,6 +423,17 @@ async def _send_whatsapp(session, *, run, step_run, node, context):
         return _result_skipped("template_not_approved")
     if not template.is_active:
         return _result_skipped("template_inactive")
+
+    gated = await _gate_or_skip(
+        session=session,
+        run=run,
+        node=node,
+        recipient=recipient,
+        channel="whatsapp",
+        category=_effective_category(template, node),
+    )
+    if gated is not None:
+        return gated
 
     rendered_body, _ = _render_template(template, context)
 
@@ -533,22 +517,23 @@ def _make_adapter_send(channel_name: str, channel_enum):
         if skip is not None:
             return _result_skipped(skip)
 
-        gated = await _gate_or_skip(
-            session=session,
-            run=run,
-            node=node,
-            recipient=recipient,
-            channel=channel_name,
-        )
-        if gated is not None:
-            return gated
-
         cfg = node.get("config") or {}
         template, skip = await _load_template(
             session, run=run, template_id_raw=cfg.get("template_id")
         )
         if skip is not None:
             return _result_skipped(skip)
+
+        gated = await _gate_or_skip(
+            session=session,
+            run=run,
+            node=node,
+            recipient=recipient,
+            channel=channel_name,
+            category=_effective_category(template, node),
+        )
+        if gated is not None:
+            return gated
 
         rendered_body, _ = _render_template(template, context)
 
@@ -601,19 +586,20 @@ async def _send_slack(session, *, run, step_run, node, context):
     if not isinstance(webhook_url, str) or not webhook_url.startswith("https://"):
         return _result_skipped("slack_webhook_missing")
 
+    template, skip = await _load_template(session, run=run, template_id_raw=cfg.get("template_id"))
+    if skip is not None:
+        return _result_skipped(skip)
+
     gated = await _gate_or_skip(
         session=session,
         run=run,
         node=node,
         recipient=webhook_url,
         channel="slack",
+        category=_effective_category(template, node),
     )
     if gated is not None:
         return gated
-
-    template, skip = await _load_template(session, run=run, template_id_raw=cfg.get("template_id"))
-    if skip is not None:
-        return _result_skipped(skip)
 
     rendered_body, _ = _render_template(template, context)
 

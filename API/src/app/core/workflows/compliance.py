@@ -76,11 +76,11 @@ class Skip:
 
 @dataclass(slots=True)
 class Defer:
-    """Send postponed until ``until``. The Send handler sets the
-    run's ``next_step_at`` so the Step-4 beat sweep resumes the
-    same step. ``reason`` lands as ``ActionResult.skip_reason``
-    (e.g. ``deferred_quiet_hours``) on the current step_run; the
-    resumed step overwrites with the success status."""
+    """Send postponed until ``until``. The Send handler returns it as
+    ``ActionResult.defer_until``; the engine records the attempt with
+    ``reason`` as its skip reason (e.g. ``deferred_quiet_hours``) and
+    holds the run on the same step, which the beat sweep runs again
+    (whole gate included) at ``until``."""
 
     until: datetime
     reason: str

@@ -163,11 +163,16 @@ class ActionResult:
         ``status='skipped'`` + ``skip_reason=…`` instead of
         ``status='completed'``. Compliance gates (Step 12) use this to
         record DPDP / quiet-hours / frequency-cap rejections.
+      * ``defer_until`` — "not now, try this step again then" (quiet
+        hours). The engine records the attempt (``skip_reason``, e.g.
+        ``deferred_quiet_hours``) and holds the run on the same step
+        instead of advancing — the message is delayed, never dropped.
     """
 
     next_edge_label: str | None = None
     output: dict[str, Any] | None = None
     skip_reason: str | None = None
+    defer_until: datetime | None = None
 
 
 #: Async handler signature: ``handle(session, *, run, step_run, node,
@@ -398,6 +403,12 @@ async def _execute_current_node(session: AsyncSession, run: WorkflowRun) -> dict
     except Exception as exc:
         return await _finalize_step_error(session, run=run, step_run=step_run, error=str(exc))
 
+    # Quiet hours: hold the run on this step and try again later.
+    if result.defer_until is not None:
+        result = await _hold_on_step(session, run=run, step_run=step_run, result=result)
+        if result is None:
+            return {"status": run.status.value}
+
     # Persist step outcome.
     if result.skip_reason:
         step_run.status = WorkflowStepRunStatus.skipped
@@ -454,6 +465,62 @@ async def _finalize_step_error(
         error,
     )
     return {"status": "errored", "reason": error}
+
+
+#: Quiet-hours hold (workflow-sequences Step 3). A hold must end at
+#: least this far ahead — anything sooner means a misconfigured window
+#: and would retry every sweep.
+_MIN_HOLD = timedelta(seconds=60)
+#: A step held this many times in a row is given up on.
+MAX_CONSECUTIVE_HOLDS = 7
+#: Held runs are released over this many minutes (per-run offset), so a
+#: morning's backlog isn't one burst.
+_HOLD_SPREAD_MINUTES = 15
+_HELD_PREFIX = "deferred_"
+
+
+async def _hold_on_step(
+    session: AsyncSession,
+    *,
+    run: WorkflowRun,
+    step_run: WorkflowStepRun,
+    result: ActionResult,
+) -> ActionResult | None:
+    """Hold the run on its current step until ``result.defer_until``
+    (plus a per-run 0-14 min offset); the sweep re-runs the step then.
+    Commits and returns ``None`` when held. Returns a skip result
+    instead — the run moves on — when the hold is too short to be real
+    (``defer_invalid``) or the step was already held
+    :data:`MAX_CONSECUTIVE_HOLDS` times in a row (``deferred_too_long``)."""
+    now = datetime.now(UTC)
+    defer_until = result.defer_until
+    if defer_until is None or defer_until <= now + _MIN_HOLD:
+        return ActionResult(output={"skip_reason": "defer_invalid"}, skip_reason="defer_invalid")
+
+    recent = await _da.list_recent_steps(
+        session,
+        run_id=run.id,
+        before_step_index=step_run.step_index,
+        limit=MAX_CONSECUTIVE_HOLDS,
+    )
+    held_in_a_row = 0
+    for node_id, skip_reason in recent:
+        if node_id != step_run.node_id or not (skip_reason or "").startswith(_HELD_PREFIX):
+            break
+        held_in_a_row += 1
+    if held_in_a_row >= MAX_CONSECUTIVE_HOLDS:
+        return ActionResult(
+            output={"skip_reason": "deferred_too_long"}, skip_reason="deferred_too_long"
+        )
+
+    step_run.status = WorkflowStepRunStatus.skipped
+    step_run.skip_reason = result.skip_reason or f"{_HELD_PREFIX}until_later"
+    step_run.completed_at = now
+    run.status = WorkflowRunStatus.pending
+    run.next_step_at = defer_until + timedelta(minutes=run.id.int % _HOLD_SPREAD_MINUTES)
+    run.dispatched_at = None
+    await session.commit()
+    return None
 
 
 def _run_limit_error(run: WorkflowRun, *, step_index: int) -> str | None:

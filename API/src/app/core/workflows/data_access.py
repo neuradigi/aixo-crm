@@ -958,6 +958,27 @@ async def count_recent_marketing_sends(
     return int(workflow_count) + int(campaign_count)
 
 
+async def list_recent_steps(
+    session: AsyncSession,
+    *,
+    run_id: uuid.UUID,
+    before_step_index: int,
+    limit: int,
+) -> list[tuple[str, str | None]]:
+    """``(node_id, skip_reason)`` of the run's steps before
+    ``before_step_index``, newest first."""
+    result = await session.execute(
+        select(WorkflowStepRun.node_id, WorkflowStepRun.skip_reason)
+        .where(
+            WorkflowStepRun.run_id == run_id,
+            WorkflowStepRun.step_index < before_step_index,
+        )
+        .order_by(WorkflowStepRun.step_index.desc())
+        .limit(limit)
+    )
+    return [(row.node_id, row.skip_reason) for row in result.all()]
+
+
 async def next_step_index(
     session: AsyncSession,
     *,
@@ -1612,6 +1633,7 @@ __all__ = [
     "list_expired_waits",
     "list_folders",
     "list_orphan_schedules",
+    "list_recent_steps",
     "list_runs",
     "list_runs_due_for_resume",
     "list_stuck_running_runs",
