@@ -17,10 +17,13 @@ user-facing text.
      `pick_free_key` over all keys → insert; `IntegrityError` → 409.
    - `update_event`: name identity change → lock + check (live, excluding itself).
    - `list_for_workflow_picker`: fallback description uses the name.
-   - `list_date_field_catalog` accepts several entity types and an `include_hidden` flag
-     (one batched read); `list_events` uses it to fill `schedule_field_label`
+   - The catalog's entry builder is split out (`_date_field_entries`); `list_events` runs it
+     over one batched custom-field read (hidden included) to fill `schedule_field_label`
      (`Deleted field` when the ref no longer resolves).
-4. Existing tests that send `event_key` updated.
+   - `get_event_by_key` (DAL) is removed — its only caller was the old explicit-key check.
+4. `shared/identifiers.clean_label` replaces the private `_clean_label` in
+   `custom_fields/schemas.py`; a bare reserved word (`Lead`) also gets the `event_` prefix.
+   No existing test sent `event_key`.
 
 ## Tests
 

@@ -9,13 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import {
-  AbstractControl,
-  FormBuilder,
-  ReactiveFormsModule,
-  ValidationErrors,
-  Validators,
-} from '@angular/forms';
+import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 
 import { commonValidators } from '../shared/validators';
 import { MobileSelectComponent } from '../shared/forms/mobile-select.component';
@@ -39,12 +33,6 @@ const FIELD_TYPES: ReadonlyArray<{ value: FieldType; label: string }> = [
   { value: 'currency', label: 'Currency (INR)' },
 ];
 
-const FIELD_KEY_RE = /^[a-z][a-z0-9_]{1,49}$/;
-
-function fieldKeyValidator(c: AbstractControl): ValidationErrors | null {
-  return FIELD_KEY_RE.test(c.value) ? null : { fieldKey: true };
-}
-
 @Component({
   selector: 'app-field-form',
   standalone: true,
@@ -57,7 +45,8 @@ export class FieldFormComponent {
 
   readonly fieldTypes = FIELD_TYPES;
 
-  /** When set, the form switches into edit mode (field_key locked). */
+  /** When set, the form switches into edit mode (field_type locked).
+   *  The key is never shown: the server derives it from the name. */
   @Input() set field(value: CustomField | null) {
     this._field.set(value);
     this.resetForm(value);
@@ -91,7 +80,6 @@ export class FieldFormComponent {
   readonly submitting$ = this._submitting.asReadonly();
 
   readonly form = this.fb.group({
-    field_key: ['', [Validators.required, fieldKeyValidator]],
     field_label: ['', [commonValidators.trimmedRequired, Validators.maxLength(128)]],
     field_type: this.fb.control<FieldType>('text', {
       nonNullable: true,
@@ -118,27 +106,23 @@ export class FieldFormComponent {
   private resetForm(value: CustomField | null): void {
     if (value === null) {
       this.form.reset({
-        field_key: '',
         field_label: '',
         field_type: 'text',
         is_required: false,
         is_hidden: false,
         choices_csv: '',
       });
-      this.form.controls.field_key.enable();
       this.form.controls.field_type.enable();
       return;
     }
     this.form.reset({
-      field_key: value.field_key,
       field_label: value.field_label,
       field_type: value.field_type,
       is_required: value.is_required,
       is_hidden: value.is_hidden,
       choices_csv: (value.options?.choices ?? []).join(', '),
     });
-    // field_key + field_type are immutable on existing rows.
-    this.form.controls.field_key.disable();
+    // field_type is immutable on existing rows.
     this.form.controls.field_type.disable();
   }
 
@@ -164,7 +148,6 @@ export class FieldFormComponent {
       this.save.emit({
         create: {
           entity_type: this.entityType,
-          field_key: v.field_key!,
           field_label: v.field_label!,
           field_type: v.field_type,
           is_required: v.is_required ?? false,

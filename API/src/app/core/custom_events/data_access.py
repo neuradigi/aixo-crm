@@ -13,7 +13,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.custom_events.models import CustomEvent, CustomEventOccurrence
@@ -50,19 +50,15 @@ async def get_event(
     return result.scalar_one_or_none()
 
 
-async def get_event_by_key(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    event_key: str,
-) -> CustomEvent | None:
-    stmt = select(CustomEvent).where(
-        CustomEvent.org_id == org_id,
-        CustomEvent.event_key == event_key,
-        CustomEvent.deleted_at.is_(None),
+async def lock_org_events(session: AsyncSession, *, org_id: uuid.UUID) -> None:
+    """Take a transaction-scoped advisory lock on one org's event
+    definitions. Two concurrent creates / renames of the same name then
+    run one after the other, so the second sees the first's row.
+    Released when the caller commits or rolls back."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+        {"lock_key": f"custom_events:{org_id}"},
     )
-    result = await session.execute(stmt)
-    return result.scalar_one_or_none()
 
 
 def insert_event(session: AsyncSession, event: CustomEvent) -> None:
@@ -218,7 +214,6 @@ async def list_all_scheduled_events(session: AsyncSession) -> list[CustomEvent]:
 __all__ = [
     "count_fires_last_30d",
     "get_event",
-    "get_event_by_key",
     "insert_event",
     "insert_occurrence",
     "list_all_scheduled_events",
@@ -226,4 +221,5 @@ __all__ = [
     "list_occurrences",
     "list_occurrences_for_contact",
     "list_scheduled_events_for_slot",
+    "lock_org_events",
 ]

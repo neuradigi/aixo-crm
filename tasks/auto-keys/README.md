@@ -69,9 +69,12 @@ and the derived key is used.
 - `label_identity(text)` — `normalize_label(text).casefold()`. The one comparison form.
 - `key_from_label(label, *, fallback, max_length, reserved_prefixes=())` — NFKD → drop
   non-ASCII; lowercase; runs of non-`[a-z0-9]` → `_`; trim `_`. If the result is empty,
-  starts with a digit, is shorter than 2 chars, or starts with a reserved prefix, prefix it
-  with `fallback` (`""` → `field`, `2nd phone` → `field_2nd_phone`, `X` → `field_x`,
-  `Lead lost` → `event_lead_lost`). The prefix is added **before** the length cap.
+  starts with a digit, is shorter than 2 chars, or would start with a reserved prefix once a
+  `_N` suffix is added, prefix it with `fallback` (`""` → `field`, `2nd phone` →
+  `field_2nd_phone`, `X` → `field_x`, `Lead lost` → `event_lead_lost`, `Lead` → `event_lead`).
+  The prefix is added **before** the length cap.
+- `clean_label(text, *, max_length)` — `normalize_label` for Pydantic validators; raises when
+  nothing visible is left. Used by both modules' create/update schemas.
 - `pick_free_key(base, taken, *, max_length)` — `base`, else `base_2`, `base_3`, …; the base
   is re-truncated for each suffix's real length, so `_100` and `_1000` still fit.
 
@@ -126,9 +129,9 @@ key, and a test pins it.
   for now (see *Not in this track*).
 - Workflow catalog fallback description uses the event name.
 - The "Auto · …" chip shows the date field's label via a new `schedule_field_label` on
-  list items. It comes from `list_date_field_catalog`, which is extended to take several
-  entity types and include hidden fields in one batched read. If the field no longer
-  exists, the label is `Deleted field`.
+  list items. It reuses the picker catalog's entry builder (`_date_field_entries`, split out
+  of `list_date_field_catalog`) over one batched read of the entities' custom fields, hidden
+  ones included. If the field no longer exists, the label is `Deleted field`.
 
 **D9. Migration:** only the new retired-keys table (D5). Existing fields and events keep
 their keys. Nothing is renamed or backfilled. Fields deleted **before** this track are not
@@ -206,7 +209,7 @@ inside merge tokens like `{{contact.custom.visa_expiry}}` in template bodies.
 - A retired key on Lead does not affect Contact; a retired key in org A does not affect org B.
 
 **Step 4 — custom-events API**
-- POST without a key, name "Visa expired" → 201 with `visa_expired`; "Lead lost" → `event_lead_lost`.
+- POST without a key, name "Visa expired" → 201 with `visa_expired`; "Lead lost" → `event_lead_lost`; "Lead" → `event_lead`.
 - Create, delete, re-create "Visa expired" → `visa_expired_2`.
 - A second live event with the same name (identity variants) → 409; the same name as a deleted event → 201.
 - PATCH renaming to another live event's name → 409.
@@ -214,7 +217,7 @@ inside merge tokens like `{{contact.custom.visa_expiry}}` in template bodies.
 - List item on a custom date field → `schedule_field_label` is that field's label (hidden fields included); on a system date field → its label; field deleted → `Deleted field`.
 
 **Steps 3 and 5 — screens** (no frontend spec harness exists for these components)
-- `ng build`, eslint and prettier pass; `api-types` regenerated.
+- `ng build`, eslint and prettier pass.
 - Manual: no key input or Key column; a duplicate name shows the 409 message inline; Log-event menu shows names only; trigger picker shows "(custom event)" and "Deleted event"; the chip reads "Auto · Visa expiry date".
 
 ---
@@ -225,9 +228,9 @@ inside merge tokens like `{{contact.custom.visa_expiry}}` in template bodies.
 |---|---|---|
 | 1 | Shared names/keys module + custom-fields API: no key in create, derivation, unique names (incl. built-ins), rename check, advisory lock | `shared/identifiers.py` (new), `custom_fields/schemas.py`, `service.py`, `data_access.py`, 2 new test files, 3 existing test files |
 | 2 | Retired field keys: table + migration + RLS; delete writes one; derivation skips them | `custom_fields/models.py`, migration, `data_access.py`, `service.py`, 1 test file |
-| 3 | Custom-fields screen: no key input, column or modal mentions; honest delete copy; 409 inline | `field-form.component.{html,ts}`, `custom-fields-api.service.ts`, `custom-fields.page.html`, `shared/api-types/index.ts` |
-| 4 | Custom-events API: no key in create, derivation (deleted keys + reserved prefixes), unique live names on create/rename, lock, `IntegrityError` catch, name-based catalog description, `schedule_field_label` | `custom_events/schemas.py`, `service.py`, `data_access.py`, 1 new test file, existing tests that send `event_key` |
-| 5 | Custom-events screen, Log-event menu, trigger picker | `custom-events.page.{html,ts}`, `custom-events-api.service.ts`, `log-event-button.component.ts`, `trigger-editor.component.ts`, `shared/api-types/index.ts` |
+| 3 | Custom-fields screen: no key input, column or modal mentions; honest delete copy; 409 inline | `field-form.component.{html,ts}`, `custom-fields-api.service.ts`, `custom-fields.page.html` |
+| 4 | Custom-events API: no key in create, derivation (deleted keys + reserved prefixes), unique live names on create/rename, lock, `IntegrityError` catch, name-based catalog description, `schedule_field_label` | `custom_events/schemas.py`, `service.py`, `data_access.py`, `shared/identifiers.py` (`clean_label`), `custom_fields/schemas.py` (uses it), 1 new test file |
+| 5 | Custom-events screen, Log-event menu, trigger picker | `custom-events.page.{html,ts}`, `custom-events-api.service.ts`, `log-event-button.component.ts`, `trigger-editor.component.ts` |
 
 Order: 1 → 2 → 3 for fields; 4 reuses step 1's module; 5 depends on 4.
 
@@ -253,3 +256,7 @@ Order: 1 → 2 → 3 for fields; 4 reuses step 1's module; 5 depends on 4.
 - Chatbot builder: typed `answers.*` / `contact.custom.*` variables.
 - WhatsApp template name, contact-form Source free text, contact-group filter placeholder `walk-in` vs `walk_in`, chatbot Create-Lead source values.
 - Store profile currency / timezone / locale typed by hand.
+- `APP/.../core/shared/api-types/index.ts` is far behind the API (20.5k generated lines vs 49.8k
+  today; only `ContactListItem` is read from it). Regenerate it as its own change — doing it
+  inside steps 3/5 would be a ~30k-line unrelated diff. Custom fields and events use their own
+  hand-written interfaces, so this track does not need it.

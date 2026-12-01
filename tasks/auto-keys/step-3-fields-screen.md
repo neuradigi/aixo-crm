@@ -13,7 +13,6 @@ hidden. No key anywhere on the page.
 3. `custom-fields.page.html`: drop the Key column (label takes its width); delete modal names
    only the label, pack warning drops the key, copy becomes "Removes the field from every
    form. This cannot be undone."
-4. Regenerate `shared/api-types/index.ts` (`npm run generate:api-types`).
 
 ## Tests
 

@@ -47,9 +47,9 @@ export interface CustomField {
   updated_at: string;
 }
 
+/** The server derives `field_key` from `field_label`. */
 export interface CustomFieldCreate {
   entity_type: string;
-  field_key: string;
   field_label: string;
   field_type: FieldType;
   options?: CustomFieldOptions | null;

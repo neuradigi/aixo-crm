@@ -5,6 +5,8 @@ custom events take only a name from the user; the server derives the key
 (``tasks/auto-keys/`` D1/D2).
 
 * ``normalize_label`` — the form a name is stored in.
+* ``clean_label``     — ``normalize_label`` for Pydantic validators:
+  raises when nothing visible is left.
 * ``label_identity``  — the form two names are compared in.
 * ``key_from_label``  — the base key a name yields.
 * ``pick_free_key``   — the first of ``base``, ``base_2``, ``base_3``, …
@@ -39,6 +41,17 @@ def normalize_label(text: str) -> str:
     return " ".join(visible.split())
 
 
+def clean_label(text: str, *, max_length: int) -> str:
+    """``normalize_label``, raising ``ValueError`` when nothing visible is
+    left or NFKC expanded the name past ``max_length``."""
+    cleaned = normalize_label(text)
+    if not cleaned:
+        raise ValueError("must contain visible characters")
+    if len(cleaned) > max_length:
+        raise ValueError(f"must be at most {max_length} characters")
+    return cleaned
+
+
 def label_identity(text: str) -> str:
     """Comparison form of a name: normalized, then case-folded."""
     return normalize_label(text).casefold()
@@ -55,8 +68,9 @@ def key_from_label(
 
     Accents fold to ASCII (``Café`` → ``cafe``); every other run of
     non-alphanumerics becomes ``_``. When the result is empty, shorter
-    than two characters, starts with a digit, or starts with one of
-    ``reserved_prefixes``, ``fallback`` is put in front of it
+    than two characters, starts with a digit, or would start with one of
+    ``reserved_prefixes`` once a ``_N`` suffix is added (``lead`` as well
+    as ``lead_lost`` for ``lead_``), ``fallback`` is put in front of it
     (``2nd phone`` → ``field_2nd_phone``; a name in a non-Latin script →
     ``field``). The prefix is applied before the length cap.
     """
@@ -64,7 +78,7 @@ def key_from_label(
         unicodedata.normalize("NFKD", label_identity(label)).encode("ascii", "ignore").decode()
     )
     base = _NON_KEY_CHARS_RE.sub("_", ascii_only).strip("_")
-    if len(base) < 2 or base[0].isdigit() or base.startswith(reserved_prefixes):
+    if len(base) < 2 or base[0].isdigit() or f"{base}_".startswith(reserved_prefixes):
         base = f"{fallback}_{base}" if base else fallback
     return base[:max_length].rstrip("_")
 

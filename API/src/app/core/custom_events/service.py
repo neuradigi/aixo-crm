@@ -6,12 +6,15 @@ Five public entry points:
   * ``list_events`` / ``get_event`` — list + one-row reads. The list
     endpoint enriches with ``fires_last_30d`` in one batched query
     (no N+1).
-  * ``create_event`` — Owner/Admin only. Validates unique key per org.
+  * ``create_event`` — Owner/Admin only. Derives ``event_key`` from the
+    name (``tasks/auto-keys/``): never a reserved prefix, never a key any
+    live or deleted event holds. Live names are unique per org.
   * ``update_event`` — patch-style. ``event_key`` is intentionally
-    immutable (renames would silently break subscribed workflows).
-  * ``delete_event`` — soft-delete (``deleted_at``). A future re-create
-    with the same key is allowed because the unique index is partial
-    (``WHERE deleted_at IS NULL``).
+    immutable (renames would silently break subscribed workflows); a
+    rename follows the same unique-name rule.
+  * ``delete_event`` — soft-delete (``deleted_at``). The key stays
+    reserved, so workflows still subscribed to it stay dead even when
+    an event with the same name is created later.
   * ``fire_event`` — the "log this event on a contact" call. Validates
     the contact belongs to the same org, persists an occurrence row,
     then publishes ``custom.<event_key>`` on the bus so subscribed
@@ -29,7 +32,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
@@ -40,9 +43,12 @@ from src.app.core.custom_events import data_access as _da
 from src.app.core.custom_events.entity_registry import (
     ENTITY_REGISTRY,
     SUPPORTED_ENTITY_TYPES,
+    EntitySpec,
 )
 from src.app.core.custom_events.models import CustomEvent, CustomEventOccurrence
 from src.app.core.custom_events.schemas import (
+    EVENT_KEY_FALLBACK,
+    EVENT_KEY_MAX_LENGTH,
     CustomEventCreate,
     CustomEventFireResponse,
     CustomEventListItem,
@@ -51,6 +57,10 @@ from src.app.core.custom_events.schemas import (
     ScheduleConfig,
 )
 from src.app.core.events import bus
+from src.app.shared.identifiers import key_from_label, label_identity, pick_free_key
+
+if TYPE_CHECKING:
+    from src.app.core.custom_fields.models import CustomFieldDefinition
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +70,9 @@ logger = logging.getLogger(__name__)
 # events always publish under the `custom.<key>` prefix, so a raw
 # collision is technically impossible — but reserving these guards
 # against operator confusion (e.g. someone names their event
-# "lead_created" expecting it to fire on real lead creation).
+# "lead_created" expecting it to fire on real lead creation). Key
+# derivation puts `event_` in front of a name that would land in one
+# ("Lead lost" → `event_lead_lost`).
 _RESERVED_KEY_PREFIXES: tuple[str, ...] = (
     "user_",
     "lead_",
@@ -124,7 +136,6 @@ async def list_date_field_catalog(
     supported set — routes catch this via FastAPI's default handler.
     """
     from src.app.core.custom_fields import data_access as cf_da
-    from src.app.core.custom_fields.models import FieldType
 
     if entity_type not in SUPPORTED_ENTITY_TYPES:
         raise HTTPException(
@@ -135,41 +146,97 @@ async def list_date_field_catalog(
             ),
         )
     spec = ENTITY_REGISTRY[entity_type]
-
-    entries: list[dict[str, Any]] = []
-    system_group = f"{spec.label} · System fields"
-    custom_group = f"{spec.label} · Custom fields"
-    for sys_field in spec.system_date_fields:
-        entries.append(
-            {
-                "source": "system",
-                "field_ref": sys_field.column,
-                "label": sys_field.label,
-                "group": system_group,
-                "recurring_hint": sys_field.recurring_hint,
-            }
-        )
-
     definitions = await cf_da.list_fields_query(
         session,
         entity_type=spec.custom_fields_entity_key,
         include_hidden=False,
     )
-    for definition in definitions:
-        if definition.field_type not in (FieldType.date, FieldType.datetime):
-            continue
-        entries.append(
-            {
-                "source": "custom",
-                "field_ref": definition.field_key,
-                "label": definition.field_label or definition.field_key,
-                "group": custom_group,
-                "recurring_hint": "none",
-            }
-        )
+    entries = _date_field_entries(spec, definitions)
     # System group first, then custom, then alphabetical by label.
+    system_group = f"{spec.label} · System fields"
     entries.sort(key=lambda e: (e["group"] != system_group, e["label"].lower()))
     return entries
+
+
+def _date_field_entries(
+    spec: EntitySpec, definitions: list[CustomFieldDefinition]
+) -> list[dict[str, Any]]:
+    """Date-field catalog entries for one entity: its system date columns,
+    then its ``date`` / ``datetime`` custom field definitions. Shared by
+    the picker catalog and the list's ``schedule_field_label``."""
+    from src.app.core.custom_fields.models import FieldType
+
+    system_group = f"{spec.label} · System fields"
+    custom_group = f"{spec.label} · Custom fields"
+    entries: list[dict[str, Any]] = [
+        {
+            "source": "system",
+            "field_ref": sys_field.column,
+            "label": sys_field.label,
+            "group": system_group,
+            "recurring_hint": sys_field.recurring_hint,
+        }
+        for sys_field in spec.system_date_fields
+    ]
+    entries.extend(
+        {
+            "source": "custom",
+            "field_ref": definition.field_key,
+            "label": definition.field_label or definition.field_key,
+            "group": custom_group,
+            "recurring_hint": "none",
+        }
+        for definition in definitions
+        if definition.field_type in (FieldType.date, FieldType.datetime)
+    )
+    return entries
+
+
+DELETED_FIELD_LABEL = "Deleted field"
+
+
+async def _schedule_field_labels(
+    session: AsyncSession, rows: list[CustomEvent]
+) -> dict[uuid.UUID, str]:
+    """Human label of each date-scheduled event's field, keyed by event
+    id. Hidden custom fields still resolve; a field that no longer
+    exists reads ``DELETED_FIELD_LABEL``. One custom-field read for every
+    entity the rows touch."""
+    from src.app.core.custom_fields import data_access as cf_da
+
+    scheduled = [r for r in rows if r.schedule_type == "date_field"]
+    if not scheduled:
+        return {}
+    specs = {r.entity_type: ENTITY_REGISTRY[r.entity_type] for r in scheduled}
+    definitions = await cf_da.list_fields_by_entities(
+        session,
+        entity_types=sorted({spec.custom_fields_entity_key for spec in specs.values()}),
+        include_hidden=True,
+    )
+    labels: dict[tuple[str, str, str], str] = {}
+    for entity_type, spec in specs.items():
+        own = [d for d in definitions if d.entity_type == spec.custom_fields_entity_key]
+        for entry in _date_field_entries(spec, own):
+            labels[(entity_type, entry["source"], entry["field_ref"])] = entry["label"]
+    return {
+        r.id: labels.get(
+            (r.entity_type, r.schedule_source or "", r.schedule_field_ref or ""),
+            DELETED_FIELD_LABEL,
+        )
+        for r in scheduled
+    }
+
+
+def _ensure_name_free(name: str, live_rows: list[CustomEvent]) -> None:
+    """409 when another live event already uses ``name``. Compared by
+    ``label_identity``, so case, spacing and invisible characters don't
+    make a name different."""
+    wanted = label_identity(name)
+    if any(label_identity(row.name) == wanted for row in live_rows):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f'An event called "{name}" already exists.',
+        )
 
 
 def _validate_field_ref(
@@ -227,11 +294,13 @@ async def list_events(
         rows = [r for r in rows if r.entity_type == entity_type]
     ids = [r.id for r in rows]
     fires = await _da.count_fires_last_30d(session, org_id=org_id, event_ids=ids)
+    field_labels = await _schedule_field_labels(session, rows)
     return [
         CustomEventListItem(
             **_to_read(r).model_dump(),
             fires_last_30d=fires.get(r.id, 0),
             workflows_using_count=0,
+            schedule_field_label=field_labels.get(r.id),
         )
         for r in rows
     ]
@@ -256,28 +325,30 @@ async def create_event(
     actor_id: uuid.UUID,
     payload: CustomEventCreate,
 ) -> CustomEventRead:
-    """Insert a new event definition. 409 on duplicate key."""
-    for reserved in _RESERVED_KEY_PREFIXES:
-        if payload.event_key.startswith(reserved):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"event_key {payload.event_key!r} starts with a reserved "
-                    f"prefix. Pick a name that doesn't shadow the built-in "
-                    f"event namespaces (lead.*, contact.*, appointment.*, ...)."
-                ),
-            )
+    """Insert a new event definition. 409 when a live event already has
+    the name.
 
-    existing = await _da.get_event_by_key(session, org_id=org_id, event_key=payload.event_key)
-    if existing is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"An event with key {payload.event_key!r} already exists.",
-        )
+    Under a per-org advisory lock, the name is checked against live
+    events, then the key is the first one derived from the name that no
+    live or deleted event holds.
+    """
+    await _da.lock_org_events(session, org_id=org_id)
+    existing = await _da.list_events(session, org_id=org_id, include_deleted=True)
+    _ensure_name_free(payload.name, [r for r in existing if r.deleted_at is None])
+    event_key = pick_free_key(
+        key_from_label(
+            payload.name,
+            fallback=EVENT_KEY_FALLBACK,
+            max_length=EVENT_KEY_MAX_LENGTH,
+            reserved_prefixes=_RESERVED_KEY_PREFIXES,
+        ),
+        {r.event_key for r in existing},
+        max_length=EVENT_KEY_MAX_LENGTH,
+    )
 
     row = CustomEvent(
         org_id=org_id,
-        event_key=payload.event_key,
+        event_key=event_key,
         name=payload.name,
         description=payload.description,
         created_by_user_id=actor_id,
@@ -297,7 +368,15 @@ async def create_event(
         row.schedule_hour_local = payload.schedule.hour_local
         row.schedule_minute_local = payload.schedule.minute_local
     _da.insert_event(session, row)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # Backstop for a write that bypassed the lock.
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Could not save the event. Please try again.",
+        ) from exc
     await session.refresh(row)
 
     await audit.log(
@@ -322,6 +401,11 @@ async def update_event(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Custom event not found.")
     before = _snapshot(row)
     changes = payload.model_dump(exclude_unset=True)
+    new_name = changes.get("name")
+    if new_name is not None and label_identity(new_name) != label_identity(row.name):
+        await _da.lock_org_events(session, org_id=org_id)
+        live = await _da.list_events(session, org_id=org_id)
+        _ensure_name_free(new_name, [r for r in live if r.id != row.id])
     # Apply plain-scalar edits first (name, description).
     for key in ("name", "description"):
         if key in changes:
@@ -373,8 +457,8 @@ async def delete_event(
     actor_id: uuid.UUID,
     event_id: uuid.UUID,
 ) -> None:
-    """Soft-delete. Occurrences stay for reporting; the partial unique
-    index allows a future recreate of the same event_key."""
+    """Soft-delete. Occurrences stay for reporting. The key stays
+    reserved: ``create_event`` never hands it out again."""
     row = await _da.get_event(session, org_id=org_id, event_id=event_id)
     if row is None:
         # Idempotent — already gone.
@@ -549,7 +633,7 @@ async def list_for_workflow_picker(
                 "event_type": event_type,
                 "label": row.name,
                 "description": row.description
-                or f"Fires when staff logs {row.event_key!r} on a contact.",
+                or f'Fires when staff logs "{row.name}" on a contact.',
                 "sample_payload": {
                     "event_key": row.event_key,
                     "event_definition": {

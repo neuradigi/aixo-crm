@@ -9,7 +9,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-_EVENT_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+from src.app.shared.identifiers import clean_label
+
+# Derived keys match the DB CHECK ``^[a-z][a-z0-9_]{0,63}$``.
+EVENT_KEY_MAX_LENGTH = 64
+EVENT_KEY_FALLBACK = "event"
+EVENT_NAME_MAX_LENGTH = 128
 _FIELD_REF_RE = re.compile(r"^[a-z][a-z0-9_]{0,127}$")
 
 
@@ -53,33 +58,27 @@ class ScheduleConfig(BaseModel):
 class CustomEventCreate(BaseModel):
     """Payload for ``POST /api/v1/custom-events``.
 
-    ``event_key`` — lowercase snake_case, 1..64 chars starting with a
-    letter. This is the stable identifier that publishes on the bus
-    (``custom.<event_key>``); once created it cannot be changed
-    (rename would silently break every workflow that subscribed to
-    the old name). Owners can edit ``name`` + ``description`` freely.
+    There is no ``event_key``: the service derives the stable identifier
+    the bus publishes under (``custom.<event_key>``) from ``name``
+    (``tasks/auto-keys/``). The key never changes afterwards, so
+    renaming an event never breaks a subscribed workflow. ``name`` is
+    stored normalized.
 
     ``schedule_type`` defaults to ``'manual'`` (staff clicks Log Event
     to fire). Set to ``'date_field'`` + supply ``schedule`` to have
     the daily sweeper auto-fire on matching contacts.
     """
 
-    event_key: str = Field(min_length=1, max_length=64)
-    name: str = Field(min_length=1, max_length=128)
+    name: str = Field(min_length=1, max_length=EVENT_NAME_MAX_LENGTH)
     description: str | None = Field(default=None, max_length=2000)
     entity_type: EntityType = "contact"
     schedule_type: ScheduleType = "manual"
     schedule: ScheduleConfig | None = None
 
-    @field_validator("event_key")
+    @field_validator("name")
     @classmethod
-    def _key_shape(cls, v: str) -> str:
-        if not _EVENT_KEY_RE.match(v):
-            raise ValueError(
-                "event_key must be lowercase snake_case, start with a letter, "
-                "and contain only [a-z0-9_] (max 64 chars)."
-            )
-        return v
+    def _normalize_name(cls, v: str) -> str:
+        return clean_label(v, max_length=EVENT_NAME_MAX_LENGTH)
 
     @model_validator(mode="after")
     def _schedule_matches_type(self) -> CustomEventCreate:
@@ -103,10 +102,15 @@ class CustomEventUpdate(BaseModel):
     entity.
     """
 
-    name: str | None = Field(default=None, min_length=1, max_length=128)
+    name: str | None = Field(default=None, min_length=1, max_length=EVENT_NAME_MAX_LENGTH)
     description: str | None = Field(default=None, max_length=2000)
     schedule_type: ScheduleType | None = None
     schedule: ScheduleConfig | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _normalize_name(cls, v: str | None) -> str | None:
+        return None if v is None else clean_label(v, max_length=EVENT_NAME_MAX_LENGTH)
 
     @model_validator(mode="after")
     def _schedule_matches_type(self) -> CustomEventUpdate:
@@ -138,10 +142,16 @@ class CustomEventRead(BaseModel):
 
 class CustomEventListItem(CustomEventRead):
     """List-page row projection. Adds two aggregate counters the settings
-    table renders inline (avoids a per-row lookup from the frontend)."""
+    table renders inline (avoids a per-row lookup from the frontend).
+
+    ``schedule_field_label`` — the human label of a date-scheduled
+    event's field (``"Deleted field"`` once that field is gone); ``None``
+    for manual events. Lets the list name the field without showing
+    its key."""
 
     fires_last_30d: int = 0
     workflows_using_count: int = 0
+    schedule_field_label: str | None = None
 
 
 class CustomEventFireRequest(BaseModel):

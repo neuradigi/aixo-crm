@@ -41,6 +41,18 @@ def test_reserved_prefix_gets_fallback_in_front() -> None:
     )
 
 
+def test_a_bare_reserved_word_also_gets_fallback_in_front() -> None:
+    """`lead` would become `lead_2` on a collision, which is reserved."""
+    assert (
+        key_from_label("Lead", fallback="event", max_length=64, reserved_prefixes=_EVENT_RESERVED)
+        == "event_lead"
+    )
+    assert (
+        key_from_label("Leader", fallback="event", max_length=64, reserved_prefixes=_EVENT_RESERVED)
+        == "leader"
+    )
+
+
 def test_fallback_prefix_is_applied_before_the_cap() -> None:
     key = key_from_label(
         "Lead " + "x" * 123, fallback="event", max_length=64, reserved_prefixes=_EVENT_RESERVED

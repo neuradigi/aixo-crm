@@ -7,7 +7,7 @@
       <p class="mt-1 text-xs text-muted">
         {{
           isEdit()
-            ? 'Field key and type are locked. Label, required, hidden, and choices can change.'
+            ? 'Type is locked. Name, required, hidden, and choices can change.'
             : 'New fields are user-scoped and fully editable later.'
         }}
       </p>
@@ -15,27 +15,7 @@
 
     <form [formGroup]="form" (ngSubmit)="onSubmit()" class="space-y-4 px-4 md:px-6 py-5">
       <div>
-        <label class="block text-xs font-medium text-default" for="field_key"> Field key </label>
-        <input
-          id="field_key"
-          type="text"
-          formControlName="field_key"
-          autocomplete="off"
-          class="mt-1 block w-full rounded-lg border border-subtle bg-surface px-3 py-2 text-sm text-default placeholder-zinc-400 shadow-sm focus:border-muted focus:outline-none focus:ring-1 focus:ring-accent disabled:bg-surface-2 disabled:text-muted"
-          placeholder="e.g. preferred_wood_type"
-        />
-        @if (form.controls.field_key.touched && form.controls.field_key.invalid) {
-          <p class="mt-1 text-xs text-red-600">
-            Must be lowercase, start with a letter, and use only letters, digits, or underscores
-            (2–50 chars).
-          </p>
-        }
-      </div>
-
-      <div>
-        <label class="block text-xs font-medium text-default" for="field_label">
-          Label shown to users
-        </label>
+        <label class="block text-xs font-medium text-default" for="field_label">Field name</label>
         <input
           id="field_label"
           type="text"
@@ -44,7 +24,7 @@
           placeholder="e.g. Preferred wood type"
         />
         @if (form.controls.field_label.touched && form.controls.field_label.invalid) {
-          <p class="mt-1 text-xs text-red-600">A label is required.</p>
+          <p class="mt-1 text-xs text-red-600">A name is required.</p>
         }
       </div>
 

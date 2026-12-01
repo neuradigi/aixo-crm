@@ -4,7 +4,7 @@ Users never send a `field_key`: the service derives it from
 `field_label` (`tasks/auto-keys/` D1). `FIELD_KEY_PATTERN` is the
 SQL-safe shape every derived key matches — lowercase ASCII letter + 1–49
 of letters/digits/`_` — and still validates `entity_type`. Labels are
-stored normalized (`shared.identifiers.normalize_label`).
+stored normalized (`shared.identifiers.clean_label`).
 `select`/`multiselect` types require an `options.choices` list of
 non-empty strings; that validation lives here so the router rejects
 bad payloads before reaching the service.
@@ -19,7 +19,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from src.app.core.custom_fields.models import FieldSource, FieldType
-from src.app.shared.identifiers import normalize_label
+from src.app.shared.identifiers import clean_label
 from src.app.shared.schemas import ORMModel, TimestampedOrgScopedOut
 
 FIELD_KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,49}$")
@@ -30,17 +30,6 @@ _ENTITY_TYPE_HINT = (
     "must be lowercase, start with a letter, and use only letters, digits, "
     "or underscores (2–50 chars total)"
 )
-
-
-def _clean_label(value: str) -> str:
-    """Normalize a label for storage; reject one with nothing visible
-    left, or one NFKC expanded past the column width."""
-    cleaned = normalize_label(value)
-    if not cleaned:
-        raise ValueError("field_label must contain visible characters")
-    if len(cleaned) > FIELD_LABEL_MAX_LENGTH:
-        raise ValueError(f"field_label must be at most {FIELD_LABEL_MAX_LENGTH} characters")
-    return cleaned
 
 
 def _validate_options(field_type: FieldType, options: dict[str, Any] | None) -> None:
@@ -74,7 +63,7 @@ class CustomFieldCreate(BaseModel):
     @field_validator("field_label")
     @classmethod
     def _normalize_label(cls, value: str) -> str:
-        return _clean_label(value)
+        return clean_label(value, max_length=FIELD_LABEL_MAX_LENGTH)
 
     @field_validator("entity_type")
     @classmethod
@@ -106,7 +95,7 @@ class CustomFieldUpdate(BaseModel):
     @field_validator("field_label")
     @classmethod
     def _normalize_label(cls, value: str | None) -> str | None:
-        return None if value is None else _clean_label(value)
+        return None if value is None else clean_label(value, max_length=FIELD_LABEL_MAX_LENGTH)
 
 
 class CustomFieldOut(TimestampedOrgScopedOut):

@@ -14,7 +14,6 @@ Creating, listing, firing and wiring a custom event never shows its key.
 3. `log-event-button.component.ts`: drop the `custom.<key>` line.
 4. `trigger-editor.component.ts`: custom events labelled `<name> (custom event)`; a stored
    `custom.*` trigger with no live event shows `Deleted event`.
-5. Regenerate `shared/api-types/index.ts`.
 
 ## Tests
 
