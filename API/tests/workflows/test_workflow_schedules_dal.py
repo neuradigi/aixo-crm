@@ -9,8 +9,6 @@ Covers, against a real Postgres test DB:
     predicate (active=true only).
   * ``select_due_schedules_for_update_skip_locked`` returns only
     due, active rows joined to active workflows.
-  * ``select_orphaned_pending_runs`` returns only pending runs older
-    than the threshold.
   * ``update_schedule_fields`` bumps ``updated_at`` (ETag source).
   * FK cascade: workflow delete drops schedules; org delete drops
     schedules; contact delete NULLs ``contact_id``.
@@ -38,8 +36,6 @@ from src.app.core.workflows.models import (
     OnMissedPolicy,
     ScheduleKind,
     Workflow,
-    WorkflowRun,
-    WorkflowRunStatus,
     WorkflowSchedule,
     WorkflowStatus,
 )
@@ -351,59 +347,6 @@ async def test_select_due_schedules_respects_cross_tenant_join(test_db, org_id, 
     assert mismatched.id not in picked_ids, (
         "org_id-mismatched schedule must not fire — belt-and-braces"
     )
-
-
-# ---------------------------------------------------------------------------
-# Orphan-run reaper query
-# ---------------------------------------------------------------------------
-
-
-async def test_select_orphaned_pending_runs_older_than_threshold(test_db, org_id):
-    """Only pending runs whose ``started_at < older_than`` — the
-    Step-6 reaper marks these errored."""
-    wf = await _seed_workflow(test_db, org_id=org_id)
-
-    now = datetime.now(UTC)
-
-    old_pending = WorkflowRun(
-        org_id=org_id,
-        workflow_id=wf.id,
-        version=1,
-        status=WorkflowRunStatus.pending,
-        current_node_id="t1",
-        state={},
-        started_at=now - timedelta(hours=2),
-    )
-    fresh_pending = WorkflowRun(
-        org_id=org_id,
-        workflow_id=wf.id,
-        version=1,
-        status=WorkflowRunStatus.pending,
-        current_node_id="t1",
-        state={},
-        started_at=now - timedelta(minutes=5),
-    )
-    old_completed = WorkflowRun(
-        org_id=org_id,
-        workflow_id=wf.id,
-        version=1,
-        status=WorkflowRunStatus.completed,
-        current_node_id="t1",
-        state={},
-        started_at=now - timedelta(hours=3),
-    )
-    for r in (old_pending, fresh_pending, old_completed):
-        test_db.add(r)
-    await test_db.commit()
-    for r in (old_pending, fresh_pending, old_completed):
-        await test_db.refresh(r)
-
-    threshold = now - timedelta(hours=1)
-    orphans = await workflows_da.select_orphaned_pending_runs(test_db, older_than=threshold)
-    orphan_ids = {r.id for r in orphans}
-    assert old_pending.id in orphan_ids
-    assert fresh_pending.id not in orphan_ids, "fresh row must not be reaped"
-    assert old_completed.id not in orphan_ids, "completed row is not an orphan"
 
 
 # ---------------------------------------------------------------------------

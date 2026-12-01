@@ -98,6 +98,6 @@ class StorageBackend(ABC):
         """Yield every key under the org-scoped `prefix`."""
 
     async def check_reachable(self) -> None:
-        """Raise if the backend cannot be reached. Local disk is always
-        reachable; network backends override this."""
+        """Raise if the backend cannot be reached or written. Backends
+        override this with their own probe."""
         return None

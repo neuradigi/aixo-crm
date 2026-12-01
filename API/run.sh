@@ -130,15 +130,17 @@ api_cid() { docker compose $COMPOSE_FILES ps -q api 2>/dev/null | head -n1; }
 # Bind-mounted host dirs (compose `volumes:`) must exist and be owned by the
 # container user (appuser, uid/gid 1000 per the Dockerfile) BEFORE `up`.
 # Otherwise the docker daemon creates them root-owned and the api worker dies
-# on boot (PermissionError: './static/uploads'). Ownership only matters on
-# Linux; Docker Desktop on Mac maps host file permissions itself.
+# on boot (PermissionError: './static/uploads') or, for ./storage, every blob
+# write fails at request time (uploads answer 500 storage_write_failed).
+# Ownership only matters on Linux; Docker Desktop on Mac maps host file
+# permissions itself.
 APP_UID=1000
 APP_GID=1000
 ensure_dirs() {
-    mkdir -p static/uploads logs flower 2>/dev/null \
-        || sudo mkdir -p static/uploads logs flower
+    mkdir -p static/uploads logs flower storage 2>/dev/null \
+        || sudo mkdir -p static/uploads logs flower storage
     [ "$(uname -s)" = "Linux" ] || return 0
-    for d in static logs flower; do
+    for d in static logs flower storage; do
         owner="$(ls -ldn "$d" | awk '{print $3}')"
         if [ "$owner" != "$APP_UID" ]; then
             echo "Fixing ownership of ./$d (uid $owner -> $APP_UID, container appuser)..."

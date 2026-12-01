@@ -1986,57 +1986,6 @@ async def reset_consecutive_empty_fires_service(
     await _da.reset_consecutive_empty_fires(session, org_id=org_id, schedule_id=schedule_id)
 
 
-async def reap_orphaned_pending_runs(
-    *,
-    older_than_minutes: int = 60,
-    limit: int = 100,
-) -> dict[str, int]:
-    """Beat helper — mark ``pending`` runs whose ``started_at`` is
-    older than ``older_than_minutes`` as ``errored`` with
-    ``error='orphaned_pending'``. These are runs the engine
-    committed but the celery worker died before dispatching, so no
-    subsequent hop is coming — leaving them ``pending`` forever
-    pollutes the analytics + prevents contact re-enrolment.
-
-    Called from ``sweep_waits`` after the schedule dispatch phase.
-    Rate-limited to ``limit`` reaps per tick so a large backlog
-    unwinds gradually.
-    """
-    from sqlalchemy import update as _sql_update
-
-    from src.app.shared.db import async_session
-
-    reaped = 0
-    async with async_session() as sess:
-        threshold = datetime.now(UTC) - timedelta(minutes=older_than_minutes)
-        orphans = await _da.select_orphaned_pending_runs(sess, older_than=threshold, limit=limit)
-        if not orphans:
-            return {"reaped": 0}
-        ids = [r.id for r in orphans]
-        # Batch UPDATE — one round-trip regardless of orphan count.
-        from src.app.core.workflows.models import WorkflowRun
-
-        await sess.execute(
-            _sql_update(WorkflowRun)
-            .where(WorkflowRun.id.in_(ids))
-            .values(
-                status=WorkflowRunStatus.errored,
-                error="orphaned_pending",
-                completed_at=datetime.now(UTC),
-            )
-        )
-        await sess.commit()
-        reaped = len(ids)
-        for r in orphans:
-            logger.warning(
-                "workflows.reap_orphan run=%s org=%s workflow=%s",
-                r.id,
-                r.org_id,
-                r.workflow_id,
-            )
-    return {"reaped": reaped}
-
-
 async def sweep_orphan_schedules() -> dict[str, int]:
     """Weekly beat helper — schedule rows whose parent workflow row
     is missing. FK CASCADE should prevent this from ever existing;
@@ -2718,7 +2667,6 @@ __all__ = [
     "increment_consecutive_empty_fires_service",
     "list_schedules_for_workflow_service",
     "preview_next_fires_service",
-    "reap_orphaned_pending_runs",
     "reset_consecutive_empty_fires_service",
     "sweep_orphan_schedules",
     "export_workflow",

@@ -9,6 +9,7 @@ instruction-audit write on every prompt/model/temperature change.
 from __future__ import annotations
 
 import hashlib
+import logging
 import uuid
 from typing import Any
 
@@ -41,6 +42,8 @@ from src.app.core.ai_assistants.schemas import (
 from src.app.shared.audit import log_entity_change
 from src.app.shared.http.safe_fetch import UnsafeUrlError, safe_fetch
 from src.app.shared.storage import get_storage
+
+logger = logging.getLogger(__name__)
 
 # Fields whose changes are captured in the instruction-audit log. If
 # an operator flips any of these, we insert one row per change in the
@@ -470,6 +473,22 @@ def _storage_key(org_id: uuid.UUID, knowledge_id: uuid.UUID) -> str:
     return f"{org_id}/ai_assistants/{knowledge_id}.bin"
 
 
+def _storage_write_failed(key: str) -> HTTPException:
+    """Log the storage error being handled and build the 500 the upload
+    endpoints return. Call from inside the ``except`` block so the
+    traceback (e.g. ``PermissionError`` on a root-owned storage mount)
+    reaches the logs; the client gets a readable ``message`` instead."""
+    logger.exception("ai_assistants: storage write failed for key %s", key)
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail={
+            "reason": "storage_write_failed",
+            "message": "The file could not be saved on the server. "
+            "Please try again or contact support.",
+        },
+    )
+
+
 def _dispatch_ingest(knowledge_id: uuid.UUID) -> None:
     """Fire the Celery task. Isolated so tests can monkey-patch this
     one function rather than touch every call site."""
@@ -586,15 +605,13 @@ async def create_knowledge_from_file(
     # Storage put + commit. If storage.put throws, roll the DB row
     # back so the operator sees a clean "upload failed" without a
     # phantom row referring to a nonexistent blob.
+    key = _storage_key(org_id, row.id)
     try:
         storage = get_storage()
-        await storage.put(_storage_key(org_id, row.id), data, content_type=validated.sniffed_mime)
+        await storage.put(key, data, content_type=validated.sniffed_mime)
     except Exception as exc:
         await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={"reason": "storage_write_failed"},
-        ) from exc
+        raise _storage_write_failed(key) from exc
 
     await db.commit()
     await db.refresh(row)
@@ -982,10 +999,7 @@ async def upload_profile_picture(
         storage = get_storage()
         ref = await storage.put(key, data, content_type=validated.sniffed_mime)
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={"reason": "storage_write_failed"},
-        ) from exc
+        raise _storage_write_failed(key) from exc
 
     # Capture the prior URL BEFORE the update so the best-effort
     # cleanup step below can find it.

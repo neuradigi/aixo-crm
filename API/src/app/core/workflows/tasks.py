@@ -117,17 +117,17 @@ async def _sweep_waits_async() -> dict[str, int]:
         logger.exception("workflows.sweep_waits schedule_sweep_failed")
         sched_stats = {"found": 0, "fired": 0, "skipped": 0, "errored": 0}
 
-    # 3. Orphan-run reaper (workflow-scheduling Step 6). Marks
-    # ``pending`` runs older than 1h as ``errored`` — the safety
-    # net for the sweep-crash-mid-commit case (README Cases §35).
-    # Rate-limited to 100 reaps per tick so a large backlog unwinds
-    # gradually. Isolated try/except so a reaper failure doesn't
-    # squash the schedule-sweep stats.
+    # 3. Interrupted-run reaper (workflow-sequences Step 1). Runs
+    # stuck in ``running`` 15 min after their step was claimed lost
+    # their worker; the step is closed and the run continues. A
+    # ``pending`` run is never reaped — step 1 re-dispatches it when
+    # due. Isolated try/except so a reaper failure doesn't squash the
+    # schedule-sweep stats.
     try:
-        reap_stats = await workflows_service.reap_orphaned_pending_runs(limit=100)
+        reap_stats = await engine.reap_interrupted_runs(limit=100)
     except Exception:
         logger.exception("workflows.sweep_waits reaper_failed")
-        reap_stats = {"reaped": 0}
+        reap_stats = {"rerun": 0, "moved_on": 0, "errored": 0}
 
     return {
         **waits_stats,
@@ -135,7 +135,9 @@ async def _sweep_waits_async() -> dict[str, int]:
         "schedules_fired": sched_stats.get("fired", 0),
         "schedules_skipped": sched_stats.get("skipped", 0),
         "schedules_errored": sched_stats.get("errored", 0),
-        "orphans_reaped": reap_stats.get("reaped", 0),
+        "interrupted_rerun": reap_stats.get("rerun", 0),
+        "interrupted_moved_on": reap_stats.get("moved_on", 0),
+        "interrupted_errored": reap_stats.get("errored", 0),
     }
 
 
@@ -181,37 +183,32 @@ async def _expire_waits_async() -> dict[str, Any]:
     from src.app.shared.db import async_session
 
     resumed = 0
-    deleted = 0
     failed = 0
 
     async with async_session() as session:
         expired = await _wf_da.list_expired_waits(session, limit=200)
-        for wait in expired:
-            # Delete first so a hair-late event publish doesn't
-            # also resume the same wait.
-            try:
-                await _wf_da.delete_event_wait(session, wait)
-                await session.commit()
-                deleted += 1
-            except Exception:
-                logger.exception("workflows.expire_waits delete_failed wait=%s", wait.id)
-                failed += 1
-                continue
 
-            try:
-                await _engine.resume_run(wait.run_id, output_edge_label="timeout")
-                resumed += 1
-            except Exception:
-                logger.exception(
-                    "workflows.expire_waits resume_failed wait=%s run=%s",
-                    wait.id,
-                    wait.run_id,
-                )
-                failed += 1
+    for wait in expired:
+        # ``resume_run`` claims the run and deletes the wait row in one
+        # transaction, so a hair-late event publish can't also resume it.
+        try:
+            await _engine.resume_run(
+                wait.run_id,
+                output_edge_label="timeout",
+                wait_id=wait.id,
+                node_id=wait.node_id,
+            )
+            resumed += 1
+        except Exception:
+            logger.exception(
+                "workflows.expire_waits resume_failed wait=%s run=%s",
+                wait.id,
+                wait.run_id,
+            )
+            failed += 1
 
     return {
         "found": len(expired),
-        "deleted": deleted,
         "resumed": resumed,
         "failed": failed,
     }

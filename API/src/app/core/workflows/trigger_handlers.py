@@ -306,9 +306,7 @@ async def _split_for_ab(
     """
     from src.app.core.workflows.ab_testing import enroll_with_ab_split
 
-    return await enroll_with_ab_split(
-        session, workflow=workflow, contact_id=contact_id
-    )
+    return await enroll_with_ab_split(session, workflow=workflow, contact_id=contact_id)
 
 
 def register_subscribers() -> None:
@@ -359,19 +357,16 @@ async def _resume_matching_waits(
     )
 
     for wait in matches:
+        # ``resume_run`` claims the run and deletes the wait row in one
+        # transaction, so a concurrent event publish (or the timeout
+        # sweep) can't resume the same run twice.
         try:
-            # Delete the wait FIRST so a concurrent event publish
-            # doesn't double-resume the same run.
-            await _da.delete_event_wait(session, wait)
-            await session.commit()
-        except Exception:
-            logger.exception(
-                "workflows._resume_matching_waits delete_failed wait=%s",
-                wait.id,
+            await workflows_engine.resume_run(
+                wait.run_id,
+                output_edge_label="event_received",
+                wait_id=wait.id,
+                node_id=wait.node_id,
             )
-            continue
-        try:
-            await workflows_engine.resume_run(wait.run_id, output_edge_label="event_received")
         except Exception:
             logger.exception(
                 "workflows._resume_matching_waits resume_failed wait=%s run=%s",

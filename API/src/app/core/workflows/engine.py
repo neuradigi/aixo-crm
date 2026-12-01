@@ -1,30 +1,36 @@
 """Workflow execution engine.
 
-Three public entry points + one driver helper:
+Public entry points:
 
   * :func:`start_run` — invoked by the Step-5 trigger handlers. Inserts
-    a run row in ``status='pending'`` pointed at the trigger node + enqueues
-    the first :func:`process_step` Celery dispatch.
-  * :func:`process_step` — Celery task body. Loads the run (with row-level
-    ``FOR UPDATE SKIP LOCKED`` so two workers can't process the same run
-    in parallel), resolves the current node's action handler, runs it,
+    a run row in ``status='pending'``, due now, pointed at the trigger
+    node + enqueues the first :func:`process_step` Celery dispatch.
+  * :func:`process_step` — Celery task body. Claims the current step
+    (compare-and-set ``pending → running`` on a due run, so a duplicate
+    dispatch does nothing), resolves the node's action handler, runs it,
     persists a step_run audit row, then advances to the next node.
     Recursion happens via Celery enqueue, never inline — Celery's
     scheduler-latency budgets the per-hop tail-latency.
   * :func:`resume_after_wait` — beat-driven sweep. Pulls runs whose
-    ``next_step_at <= now()`` and re-dispatches :func:`process_step` so
-    parked wait nodes resume.
+    ``next_step_at <= now()`` and re-dispatches :func:`process_step` —
+    parked waits resume, and a hop whose enqueue was lost is retried.
+  * :func:`resume_run` — wakes a run parked on a wait-for-event node.
+  * :func:`reap_interrupted_runs` — closes steps whose worker died.
 
-Wait-node mechanics (v1):
+Due time (workflow-sequences Step 1):
+
+  Every ``pending`` run carries ``next_step_at`` — when it is due (a
+  DB CHECK enforces it). Normal hops are due immediately; waits later.
+
+Wait-node mechanics:
 
   When the engine advances TO a node whose type is in :data:`_WAIT_TYPES`,
   it sets ``run.next_step_at = now + delay_seconds`` (read from
   ``node.config.delay_seconds`` or, when absent, ``max_wait_seconds``)
   and leaves ``status='pending'``. The beat sweep picks the run up
   later; the next ``process_step`` execution treats the wait node as
-  completed and walks past it. Step 11 will refine this with a proper
-  ``flow.wait`` handler that emits its own ``ActionResult`` — for now
-  the engine handles the parking inline.
+  completed and walks past it. Wait-for-event nodes park themselves
+  with an event-wait row; only :func:`resume_run` wakes those.
 
 Trigger-node mechanics:
 
@@ -99,6 +105,18 @@ _LOOP_STOPPED = (
     "in a row (loop guard)."
 )
 
+#: Run limits (workflow-sequences Step 2): a run that takes this many
+#: steps, or is still going this long after it started, is stopped —
+#: the backstop for loops through wait-for-event timeout edges and for
+#: runs held on a workflow that is never resumed.
+MAX_STEPS_PER_RUN = 500
+MAX_RUN_LIFETIME = timedelta(days=400)
+_STEP_LIMIT_STOPPED = f"Stopped: the run took more than {MAX_STEPS_PER_RUN} steps (step limit)."
+_LIFETIME_LIMIT_STOPPED = (
+    f"Stopped: the run was still going {MAX_RUN_LIFETIME.days} days after it started "
+    "(lifetime limit)."
+)
+
 #: Chain depth of the run whose step is executing, ``None`` outside a
 #: step. The event bus delivers in-process, so a run started by an
 #: event that step published reads its parent's depth here. Loops
@@ -125,15 +143,6 @@ _WAIT_TYPES = frozenset(
 # Wait-for-event variants — handler self-parks; engine should NOT
 # advance past them automatically.
 _WAIT_FOR_EVENT_TYPES = frozenset({"flow.wait_for_event", "flow_control.wait_for_event"})
-
-# Status set that means "engine should not advance this run further".
-_TERMINAL_STATUSES = frozenset(
-    {
-        WorkflowRunStatus.completed,
-        WorkflowRunStatus.canceled,
-        WorkflowRunStatus.errored,
-    }
-)
 
 
 # --- Action handler contract ---------------------------------------------
@@ -234,6 +243,7 @@ async def start_run(
         return _dry_walk(workflow=workflow, start_node_id=trigger_node["id"])
 
     parent_depth = _running_chain_depth.get()
+    now = datetime.now(UTC)
     run = WorkflowRun(
         org_id=workflow.org_id,
         workflow_id=workflow.id,
@@ -243,6 +253,8 @@ async def start_run(
         trigger_payload=trigger_payload or {},
         status=WorkflowRunStatus.pending,
         current_node_id=trigger_node["id"],
+        next_step_at=now,
+        dispatched_at=now,
         state={},
         chain_depth=0 if parent_depth is None else parent_depth + 1,
     )
@@ -251,8 +263,10 @@ async def start_run(
         run.status = WorkflowRunStatus.canceled
         run.outcome = WorkflowRunOutcome.canceled
         run.current_node_id = None
+        run.next_step_at = None
+        run.dispatched_at = None
         run.error = _LOOP_STOPPED
-        run.completed_at = datetime.now(UTC)
+        run.completed_at = now
     _da.insert_run(session, run)
     await session.commit()
     await session.refresh(run)
@@ -282,42 +296,32 @@ async def start_run(
 
 
 async def process_step(run_id: uuid.UUID) -> dict[str, Any]:
-    """Celery-task body. Loads the run (locked) + workflow + current
-    node, runs the action handler, persists a step_run audit row,
-    advances the run. Re-enqueues :func:`process_step` for the next
-    hop unless the next node is a wait (parked) or the run terminates.
+    """Celery-task body. Claims the run's current step, runs the
+    action handler, persists a step_run audit row, advances the run.
+    Re-enqueues :func:`process_step` for the next hop unless the next
+    node is a wait (parked) or the run terminates.
 
-    Safe to call against a missing / already-terminal run — the lock
-    short-circuits cleanly.
+    The claim is a compare-and-set ``pending → running`` on a due run
+    that isn't parked on an event wait, so a duplicate or early
+    dispatch (a stale Celery retry, the sweep re-queuing a run that is
+    already queued) does nothing.
     """
     from src.app.shared.context import RequestContext, reset_context, set_context
     from src.app.shared.db import async_session
 
     async with async_session() as session:
-        run = await _da.get_run_for_processing(session, run_id=run_id)
+        run = await _da.claim_due_run(session, run_id=run_id, now=datetime.now(UTC))
         if run is None:
+            await session.rollback()
             logger.info(
-                "workflows.engine.process_step missing_or_locked run_id=%s",
+                "workflows.engine.process_step not_claimable run_id=%s",
                 run_id,
             )
-            return {"status": "skipped_or_locked"}
-        if run.status in _TERMINAL_STATUSES:
-            logger.info(
-                "workflows.engine.process_step already_terminal run=%s status=%s",
-                run.id,
-                run.status.value,
-            )
-            return {"status": run.status.value}
+            return {"status": "not_claimable"}
+        await session.commit()
 
         token = set_context(RequestContext(org_id=run.org_id, user_id=None))
         try:
-            # Flip to running + release the FOR UPDATE lock by
-            # committing. Subsequent handler work runs on a fresh
-            # acquisition path.
-            run.status = WorkflowRunStatus.running
-            await session.commit()
-            await session.refresh(run)
-
             return await _execute_current_node(session, run)
         finally:
             reset_context(token)
@@ -356,6 +360,11 @@ async def _execute_current_node(session: AsyncSession, run: WorkflowRun) -> dict
 
     # Allocate the next step_index + write the running step_run row.
     step_index = await _da.next_step_index(session, run_id=run.id)
+    limit_error = _run_limit_error(run, step_index=step_index)
+    if limit_error is not None:
+        _mark_run_errored(run, error=limit_error)
+        await session.commit()
+        return {"status": "errored", "reason": "run_limit"}
     step_run = WorkflowStepRun(
         org_id=run.org_id,
         run_id=run.id,
@@ -445,6 +454,15 @@ async def _finalize_step_error(
         error,
     )
     return {"status": "errored", "reason": error}
+
+
+def _run_limit_error(run: WorkflowRun, *, step_index: int) -> str | None:
+    """The "Stopped: …" text when the run hit a run limit, else None."""
+    if step_index >= MAX_STEPS_PER_RUN:
+        return _STEP_LIMIT_STOPPED
+    if run.started_at < datetime.now(UTC) - MAX_RUN_LIFETIME:
+        return _LIFETIME_LIMIT_STOPPED
+    return None
 
 
 def _mark_run_errored(run: WorkflowRun, *, error: str) -> None:
@@ -555,7 +573,8 @@ async def _advance(
     Wait-node parking: when the chosen NEXT node is a wait, set
     ``run.next_step_at = now + delay_seconds`` and leave
     ``status='pending'`` so the beat sweep picks it up later. No
-    Celery enqueue from here for the wait path.
+    Celery enqueue from here for the wait path. A normal hop is due
+    immediately (``next_step_at = now``) and enqueued.
     """
     edges = (workflow.graph or {}).get("edges") or []
     outbound = [e for e in edges if e.get("source") == run.current_node_id]
@@ -582,18 +601,24 @@ async def _advance(
     next_node = nodes_by_id[next_node_id]
     next_type = str(next_node.get("type") or "")
 
-    # Park on wait nodes — the beat sweep will resume.
+    # Park on wait nodes — the beat sweep will resume. Not queued, so
+    # no dispatch lease.
     if next_type in _WAIT_TYPES:
         delay_seconds = _extract_wait_seconds(next_node)
         run.current_node_id = next_node_id
         run.next_step_at = datetime.now(UTC) + timedelta(seconds=delay_seconds)
+        run.dispatched_at = None
         run.status = WorkflowRunStatus.pending
         await session.commit()
         return
 
-    # Normal hop — advance + re-enqueue the next step via Celery.
+    # Normal hop — advance + re-enqueue the next step via Celery. Due
+    # now; the sweep re-dispatches it if this enqueue is lost (after
+    # the dispatch lease).
+    now = datetime.now(UTC)
     run.current_node_id = next_node_id
-    run.next_step_at = None
+    run.next_step_at = now
+    run.dispatched_at = now
     run.status = WorkflowRunStatus.pending
     await session.commit()
     _schedule_process_step(run.id)
@@ -717,6 +742,13 @@ def _dry_walk(
 
 # --- resume_after_wait --------------------------------------------------
 
+#: Per-tick sweep budget: no org gets more than ``SWEEP_PER_ORG`` of
+#: the ``SWEEP_LIMIT`` runs dispatched each minute.
+SWEEP_PER_ORG = 25
+SWEEP_LIMIT = 500
+#: A run the sweep (or a hop) queued isn't queued again for this long.
+DISPATCH_LEASE = timedelta(minutes=5)
+
 
 async def resume_after_wait(now: datetime | None = None) -> dict[str, int]:
     """Beat-driven sweep. Pulls pending runs whose ``next_step_at <=
@@ -726,7 +758,10 @@ async def resume_after_wait(now: datetime | None = None) -> dict[str, int]:
 
     Cross-tenant — opens a session WITHOUT setting
     ``RequestContext.org_id`` so the partial index sweep returns
-    every tenant's due runs in one pass.
+    every tenant's due runs in one pass. Fair: at most
+    :data:`SWEEP_PER_ORG` runs per org per tick. Runs it dispatches
+    are stamped first, so the next ticks skip them for
+    :data:`DISPATCH_LEASE` while they sit on the queue.
     """
     from src.app.shared.db import async_session
 
@@ -734,7 +769,15 @@ async def resume_after_wait(now: datetime | None = None) -> dict[str, int]:
     dispatched = 0
 
     async with async_session() as session:
-        rows = await _da.list_runs_due_for_resume(session, now=now, limit=200)
+        rows = await _da.list_runs_due_for_resume(
+            session,
+            now=now,
+            per_org=SWEEP_PER_ORG,
+            limit=SWEEP_LIMIT,
+            lease_before=now - DISPATCH_LEASE,
+        )
+        await _da.mark_dispatched(session, run_ids=[r.id for r in rows], now=now)
+        await session.commit()
         for run in rows:
             _schedule_process_step(run.id)
             dispatched += 1
@@ -745,6 +788,108 @@ async def resume_after_wait(now: datetime | None = None) -> dict[str, int]:
         dispatched,
     )
     return {"found": len(rows), "dispatched": dispatched}
+
+
+# --- reap_interrupted_runs ----------------------------------------------
+
+#: A run still ``running`` this long after its step was claimed lost
+#: its worker mid-step (crash, deploy restart).
+INTERRUPTED_AFTER = timedelta(minutes=15)
+
+#: Steps with no effect outside the run — safe to execute again after
+#: an interruption. Any other step (send, record change, webhook, …)
+#: may already have taken effect, so it is never repeated: at most one
+#: message per step, and the rest of the sequence still runs.
+_RERUNNABLE_TYPES = frozenset(
+    {
+        "flow.wait",
+        "flow.wait_for_event",
+        "flow.end",
+        "flow_control.wait",
+        "flow_control.wait_for_event",
+        "flow_control.goal",
+        "flow_control.ab_split",
+        "branch.if",
+        "branch.switch",
+    }
+)
+
+
+async def reap_interrupted_runs(now: datetime | None = None, *, limit: int = 100) -> dict[str, int]:
+    """Beat-driven (inside the 60 s sweep). For each run stuck in
+    ``running`` past :data:`INTERRUPTED_AFTER`: close its open step
+    row as errored ``interrupted``, then either re-run the step (flow
+    steps) or move the run past it (steps with outside effects).
+
+    Cross-tenant listing; each run is then re-locked and handled in
+    its own session under its org's context."""
+    from src.app.shared.context import RequestContext, reset_context, set_context
+    from src.app.shared.db import async_session
+
+    now = now or datetime.now(UTC)
+    claimed_before = now - INTERRUPTED_AFTER
+    counts = {"rerun": 0, "moved_on": 0, "errored": 0}
+
+    async with async_session() as session:
+        run_ids = await _da.list_stuck_running_runs(
+            session, claimed_before=claimed_before, limit=limit
+        )
+
+    for run_id in run_ids:
+        async with async_session() as session:
+            run = await _da.lock_run_for_reap(session, run_id=run_id, claimed_before=claimed_before)
+            if run is None:
+                await session.rollback()
+                continue
+            token = set_context(RequestContext(org_id=run.org_id, user_id=None))
+            try:
+                result = await _recover_interrupted_run(session, run, now=now)
+            finally:
+                reset_context(token)
+            counts[result] += 1
+            logger.warning(
+                "workflows.engine.interrupted run=%s org=%s node=%s result=%s",
+                run.id,
+                run.org_id,
+                run.current_node_id,
+                result,
+            )
+
+    return counts
+
+
+async def _recover_interrupted_run(
+    session: AsyncSession, run: WorkflowRun, *, now: datetime
+) -> str:
+    """Close the interrupted step and continue the run. Returns
+    ``rerun`` / ``moved_on`` / ``errored``. Commits."""
+    await _da.mark_open_steps_interrupted(session, run_id=run.id, now=now)
+
+    workflow = await _da.get_workflow(session, org_id=run.org_id, workflow_id=run.workflow_id)
+    nodes_by_id = workflow.graph_nodes_by_id if workflow is not None else {}
+    node = nodes_by_id.get(run.current_node_id or "")
+    if workflow is None or node is None:
+        _mark_run_errored(run, error="interrupted")
+        await session.commit()
+        return "errored"
+
+    node_type = str(node.get("type") or "")
+    if node_type in _RERUNNABLE_TYPES or node_type.startswith(_TRIGGER_PREFIX):
+        run.status = WorkflowRunStatus.pending
+        run.next_step_at = now
+        run.dispatched_at = now
+        await session.commit()
+        _schedule_process_step(run.id)
+        return "rerun"
+
+    await _advance(
+        session,
+        workflow=workflow,
+        run=run,
+        nodes_by_id=nodes_by_id,
+        output_edge_label=None,
+    )
+    return "moved_on"
 
 
 # --- Celery enqueue helpers ---------------------------------------------
@@ -773,24 +918,26 @@ async def resume_run(
     run_id: uuid.UUID,
     *,
     output_edge_label: str,
+    wait_id: uuid.UUID,
+    node_id: str,
 ) -> dict[str, Any]:
-    """Wake a parked run on a specific outbound edge. Called by the
-    Step-5 trigger handler when a matching event arrives at a
-    parked ``flow_control.wait_for_event`` node, AND by the
-    Step-11 beat sweep when the wait expires (on the ``timeout``
-    edge).
+    """Wake a run parked on wait-for-event node ``node_id`` and follow
+    ``output_edge_label``. Called by the trigger handler when a
+    matching event arrives (``event_received``) and by the
+    ``expire_waits`` beat task when the wait lapses (``timeout``).
 
     Mechanics:
 
-      1. Locks the run via ``FOR UPDATE SKIP LOCKED``. If another
-         worker grabbed it, this call no-ops.
-      2. Loads the workflow + current node (must be the wait node
-         being resumed).
+      1. Claims the run (compare-and-set ``pending → running`` while it
+         is still on ``node_id``) and deletes the wait row in the same
+         transaction — so the sweep can never see the run due without
+         its wait row, and of two simultaneous resumes only one runs.
+         A lost claim still deletes the (stale) wait row.
+      2. Loads the workflow + current node.
       3. Writes a step_run row marking the wait as completed with
          ``output_edge_label`` set so the timeline shows whether
          this resume came from the matching event or the timeout.
       4. Calls ``_advance`` to follow the chosen edge.
-      5. Re-enqueues ``process_step`` for the next hop.
 
     Returns ``{"status": "<run_status>"}`` — the same shape as
     ``process_step`` so the caller can log a uniform line.
@@ -803,20 +950,18 @@ async def resume_run(
     from src.app.shared.db import async_session
 
     async with async_session() as session:
-        run = await _da.get_run_for_processing(session, run_id=run_id)
+        run = await _da.claim_parked_run(
+            session, run_id=run_id, node_id=node_id, now=datetime.now(UTC)
+        )
+        await _da.delete_event_wait_by_id(session, wait_id=wait_id)
+        await session.commit()
         if run is None:
             logger.info(
-                "workflows.engine.resume_run missing_or_locked run_id=%s",
+                "workflows.engine.resume_run not_claimable run_id=%s wait=%s",
                 run_id,
+                wait_id,
             )
-            return {"status": "skipped_or_locked"}
-        if run.status in _TERMINAL_STATUSES:
-            logger.info(
-                "workflows.engine.resume_run already_terminal run=%s status=%s",
-                run.id,
-                run.status.value,
-            )
-            return {"status": run.status.value}
+            return {"status": "not_claimable"}
 
         token = set_context(RequestContext(org_id=run.org_id, user_id=None))
         try:
@@ -869,9 +1014,6 @@ async def resume_run(
                 completed_at=datetime.now(UTC),
             )
             _da.insert_step_run(session, step_run)
-
-            run.status = WorkflowRunStatus.running
-            run.next_step_at = None
             await session.commit()
             await session.refresh(run)
 
@@ -888,9 +1030,11 @@ async def resume_run(
 
 
 __all__ = [
+    "INTERRUPTED_AFTER",
     "ActionHandler",
     "ActionResult",
     "process_step",
+    "reap_interrupted_runs",
     "resume_after_wait",
     "resume_run",
     "start_run",

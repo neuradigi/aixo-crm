@@ -15,9 +15,9 @@ Celery tasks + scripts without a context get correct results.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +30,7 @@ from src.app.core.workflows.models import (
     WorkflowSchedule,
     WorkflowStatus,
     WorkflowStepRun,
+    WorkflowStepRunStatus,
     WorkflowVersion,
 )
 
@@ -456,40 +457,187 @@ async def get_run_unscoped(session: AsyncSession, *, run_id: uuid.UUID) -> Workf
     return result.scalar_one_or_none()
 
 
-async def get_run_for_processing(session: AsyncSession, *, run_id: uuid.UUID) -> WorkflowRun | None:
-    """Locked single-row read used by the Celery step processor.
-    Acquires a row-level lock via ``SELECT ... FOR UPDATE SKIP
-    LOCKED`` so two concurrent workers can't process the same run
-    in parallel — the loser gets ``None`` + bails out cleanly.
+def _holds_event_wait():
+    """``EXISTS`` an event-wait row for the outer run — such a run is
+    parked until its event arrives or the wait expires, and only
+    ``claim_parked_run`` may wake it."""
+    return select(WorkflowEventWait.id).where(WorkflowEventWait.run_id == WorkflowRun.id).exists()
 
-    Caller's transaction holds the lock until commit / rollback.
-    """
-    stmt = select(WorkflowRun).where(WorkflowRun.id == run_id).with_for_update(skip_locked=True)
-    result = await session.execute(stmt)
-    return result.scalar_one_or_none()
+
+#: Clock-skew allowance for :func:`claim_due_run`: a hop's due time is
+#: stamped by whichever process advanced the run, and may read a few
+#: seconds "ahead" on the claiming worker's clock.
+CLAIM_SKEW_ALLOWANCE = timedelta(seconds=5)
+
+
+async def claim_due_run(
+    session: AsyncSession, *, run_id: uuid.UUID, now: datetime
+) -> WorkflowRun | None:
+    """Compare-and-set ``pending → running`` for a run that is due and
+    not parked on an event wait; stamps ``claimed_at``. Returns the run,
+    or ``None`` when another worker already claimed it, it isn't due
+    yet, or it is parked. The only way a step starts executing."""
+    stmt = (
+        update(WorkflowRun)
+        .where(
+            WorkflowRun.id == run_id,
+            WorkflowRun.status == WorkflowRunStatus.pending,
+            WorkflowRun.next_step_at <= now + CLAIM_SKEW_ALLOWANCE,
+            ~_holds_event_wait(),
+        )
+        .values(status=WorkflowRunStatus.running, claimed_at=now)
+        .returning(WorkflowRun)
+        .execution_options(populate_existing=True, synchronize_session=False)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def claim_parked_run(
+    session: AsyncSession, *, run_id: uuid.UUID, node_id: str, now: datetime
+) -> WorkflowRun | None:
+    """Compare-and-set ``pending → running`` for a run parked on the
+    wait-for-event node ``node_id`` (event arrived or the wait expired).
+    ``None`` when another resume won or the run moved on."""
+    stmt = (
+        update(WorkflowRun)
+        .where(
+            WorkflowRun.id == run_id,
+            WorkflowRun.status == WorkflowRunStatus.pending,
+            WorkflowRun.current_node_id == node_id,
+        )
+        .values(status=WorkflowRunStatus.running, claimed_at=now)
+        .returning(WorkflowRun)
+        .execution_options(populate_existing=True, synchronize_session=False)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
 
 
 async def list_runs_due_for_resume(
     session: AsyncSession,
     *,
     now: datetime,
-    limit: int = 100,
+    per_org: int = 25,
+    limit: int = 500,
+    lease_before: datetime | None = None,
 ) -> list[WorkflowRun]:
-    """``WHERE status='pending' AND next_step_at <= now()`` for the
-    Celery beat sweep that resumes parked wait-nodes. Backed by the
-    partial index ``ix_workflow_runs_pending_sweep`` from migration
-    0136 so the scan stays cheap even at million-run scale."""
+    """Due ``pending`` runs for the Celery beat sweep, oldest first:
+    at most ``per_org`` per org (so one org's backlog can't starve the
+    others) and ``limit`` overall. Skips runs parked on an event wait
+    (the event or ``expire_waits`` resumes those) and, when
+    ``lease_before`` is given, runs dispatched after it (already on the
+    queue). Backed by the partial index ``ix_workflow_runs_pending_sweep``."""
+    conditions = [
+        WorkflowRun.status == WorkflowRunStatus.pending,
+        WorkflowRun.next_step_at <= now,
+        ~_holds_event_wait(),
+    ]
+    if lease_before is not None:
+        conditions.append(
+            or_(WorkflowRun.dispatched_at.is_(None), WorkflowRun.dispatched_at < lease_before)
+        )
+    ranked = (
+        select(
+            WorkflowRun.id.label("run_id"),
+            func.row_number()
+            .over(partition_by=WorkflowRun.org_id, order_by=WorkflowRun.next_step_at.asc())
+            .label("org_rank"),
+        )
+        .where(*conditions)
+        .subquery()
+    )
     stmt = (
         select(WorkflowRun)
-        .where(
-            WorkflowRun.status == WorkflowRunStatus.pending,
-            WorkflowRun.next_step_at.is_not(None),
-            WorkflowRun.next_step_at <= now,
-        )
+        .join(ranked, ranked.c.run_id == WorkflowRun.id)
+        .where(ranked.c.org_rank <= per_org)
         .order_by(WorkflowRun.next_step_at.asc())
         .limit(limit)
     )
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def mark_dispatched(
+    session: AsyncSession, *, run_ids: list[uuid.UUID], now: datetime
+) -> None:
+    """Stamp ``dispatched_at`` on runs the sweep is about to enqueue.
+    Caller commits."""
+    if not run_ids:
+        return
+    await session.execute(
+        update(WorkflowRun)
+        .where(WorkflowRun.id.in_(run_ids))
+        .values(dispatched_at=now)
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def list_stuck_running_runs(
+    session: AsyncSession, *, claimed_before: datetime, limit: int = 100
+) -> list[uuid.UUID]:
+    """Ids of runs still ``running`` although their step was claimed
+    before ``claimed_before`` — the worker died mid-step. Rows from
+    before claims were stamped fall back to ``started_at``.
+    Cross-tenant, like the resume sweep."""
+    stmt = (
+        select(WorkflowRun.id)
+        .where(
+            WorkflowRun.status == WorkflowRunStatus.running,
+            or_(
+                WorkflowRun.claimed_at < claimed_before,
+                and_(
+                    WorkflowRun.claimed_at.is_(None),
+                    WorkflowRun.started_at < claimed_before,
+                ),
+            ),
+        )
+        .order_by(WorkflowRun.claimed_at.asc().nulls_first())
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def lock_run_for_reap(
+    session: AsyncSession, *, run_id: uuid.UUID, claimed_before: datetime
+) -> WorkflowRun | None:
+    """Re-read one stuck run under ``FOR UPDATE SKIP LOCKED``, still
+    ``running`` and still claimed before ``claimed_before`` — so a step
+    that finished meanwhile isn't touched."""
+    stmt = (
+        select(WorkflowRun)
+        .where(
+            WorkflowRun.id == run_id,
+            WorkflowRun.status == WorkflowRunStatus.running,
+            or_(
+                WorkflowRun.claimed_at < claimed_before,
+                and_(
+                    WorkflowRun.claimed_at.is_(None),
+                    WorkflowRun.started_at < claimed_before,
+                ),
+            ),
+        )
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def mark_open_steps_interrupted(
+    session: AsyncSession, *, run_id: uuid.UUID, now: datetime
+) -> None:
+    """Close the run's still-``running`` step rows as errored
+    ``interrupted``. Caller commits."""
+    await session.execute(
+        update(WorkflowStepRun)
+        .where(
+            WorkflowStepRun.run_id == run_id,
+            WorkflowStepRun.status == WorkflowStepRunStatus.running,
+        )
+        .values(
+            status=WorkflowStepRunStatus.errored,
+            error="interrupted",
+            completed_at=now,
+        )
+        .execution_options(synchronize_session=False)
+    )
 
 
 async def list_runs(
@@ -709,10 +857,14 @@ async def list_expired_waits(
     return list((await session.execute(stmt)).scalars().all())
 
 
-async def delete_event_wait(session: AsyncSession, wait: WorkflowEventWait) -> None:
-    """Hard-delete a wait row. Caller commits. Used after a
-    successful resume so the same wait can't fire twice."""
-    await session.delete(wait)
+async def delete_event_wait_by_id(session: AsyncSession, *, wait_id: uuid.UUID) -> None:
+    """Hard-delete a wait row. Caller commits — in the same transaction
+    as the run's resume claim, so the wait can't fire twice."""
+    await session.execute(
+        delete(WorkflowEventWait)
+        .where(WorkflowEventWait.id == wait_id)
+        .execution_options(synchronize_session=False)
+    )
 
 
 async def list_waits_for_run(
@@ -1420,34 +1572,6 @@ async def list_orphan_schedules(
     return list(result.scalars().all())
 
 
-async def select_orphaned_pending_runs(
-    session: AsyncSession,
-    *,
-    older_than: datetime,
-    limit: int = 100,
-) -> list[WorkflowRun]:
-    """Orphan-run reaper (Step 6). Picks up ``pending`` runs whose
-    ``started_at < older_than`` — typically ``now - 1 hour``. These
-    are the runs left behind when a Celery worker died between
-    ``engine.start_run`` commit and the first hop's dispatch. The
-    reaper marks them ``errored`` with a distinctive
-    ``error_reason='orphaned_pending'``.
-
-    Also cross-org — same tenancy discipline as
-    :func:`select_due_schedules_for_update_skip_locked`."""
-    stmt = (
-        select(WorkflowRun)
-        .where(
-            WorkflowRun.status == WorkflowRunStatus.pending,
-            WorkflowRun.started_at < older_than,
-        )
-        .order_by(WorkflowRun.started_at.asc())
-        .limit(limit)
-    )
-    result = await session.execute(stmt)
-    return list(result.scalars().all())
-
-
 __all__ = [
     "add_folder",
     "add_version",
@@ -1462,14 +1586,16 @@ __all__ = [
     "count_recent_workflow_runs_for_org",
     "count_versions",
     "count_workflows_in_folder",
-    "delete_event_wait",
+    "CLAIM_SKEW_ALLOWANCE",
+    "claim_due_run",
+    "claim_parked_run",
+    "delete_event_wait_by_id",
     "delete_folder",
     "delete_schedule",
     "find_existing_run",
     "find_waits_for_event",
     "get_folder",
     "get_run",
-    "get_run_for_processing",
     "get_run_unscoped",
     "get_run_with_workflow",
     "get_schedule_by_id_and_org",
@@ -1488,6 +1614,10 @@ __all__ = [
     "list_orphan_schedules",
     "list_runs",
     "list_runs_due_for_resume",
+    "list_stuck_running_runs",
+    "lock_run_for_reap",
+    "mark_dispatched",
+    "mark_open_steps_interrupted",
     "list_schedules_for_contact",
     "list_schedules_for_workflow",
     "reset_consecutive_empty_fires",
@@ -1499,7 +1629,6 @@ __all__ = [
     "next_step_index",
     "refresh_cached_counters",
     "select_due_schedules_for_update_skip_locked",
-    "select_orphaned_pending_runs",
     "set_current_org_context",
     "update_schedule_fields",
 ]

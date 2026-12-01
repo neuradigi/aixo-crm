@@ -1,7 +1,8 @@
 """Pin tests for ``tasks/workflow-scheduling`` Step 6 lifecycle
-loops: contact-merge repoint, contact-delete deactivation, orphan-
-run reaper, consecutive-empty auto-deactivation, weekly orphan-
-schedule sweeper.
+loops: contact-merge repoint, contact-delete deactivation,
+consecutive-empty auto-deactivation, weekly orphan-schedule sweeper.
+(The orphan-run reaper was replaced by the interrupted-run reaper —
+``test_run_due_time.py``.)
 """
 
 from __future__ import annotations
@@ -21,8 +22,6 @@ from src.app.core.workflows.models import (
     OnMissedPolicy,
     ScheduleKind,
     Workflow,
-    WorkflowRun,
-    WorkflowRunStatus,
     WorkflowSchedule,
     WorkflowStatus,
 )
@@ -183,74 +182,6 @@ async def test_deactivate_for_empty_fires_sets_reason(test_db, org_id):
     assert refreshed is not None
     assert refreshed.active is False
     assert refreshed.deactivation_reason == DeactivationReason.consecutive_empty
-
-
-# ---------------------------------------------------------------------------
-# Orphan-run reaper
-# ---------------------------------------------------------------------------
-
-
-async def test_reap_orphaned_marks_old_pending_runs_errored(test_db, org_id):
-    wf = await _seed_workflow(test_db, org_id=org_id)
-    old_pending = WorkflowRun(
-        org_id=org_id,
-        workflow_id=wf.id,
-        version=1,
-        status=WorkflowRunStatus.pending,
-        current_node_id="t1",
-        state={},
-        started_at=datetime.now(UTC) - timedelta(hours=3),
-    )
-    fresh_pending = WorkflowRun(
-        org_id=org_id,
-        workflow_id=wf.id,
-        version=1,
-        status=WorkflowRunStatus.pending,
-        current_node_id="t1",
-        state={},
-        started_at=datetime.now(UTC) - timedelta(minutes=5),
-    )
-    test_db.add_all([old_pending, fresh_pending])
-    await test_db.commit()
-    await test_db.refresh(old_pending)
-    await test_db.refresh(fresh_pending)
-
-    # Patch shared.db.async_session to use the test DB session so
-    # ``reap_orphaned_pending_runs`` sees the fixtures we just seeded.
-    from sqlalchemy.ext.asyncio import async_sessionmaker
-
-    import src.app.shared.db as shared_db
-
-    bind = test_db.get_bind()
-    fake_sm = async_sessionmaker(bind, expire_on_commit=False)
-    original = shared_db.async_session
-    shared_db.async_session = fake_sm  # type: ignore[assignment]
-    try:
-        stats = await workflows_service.reap_orphaned_pending_runs(older_than_minutes=60, limit=100)
-    finally:
-        shared_db.async_session = original  # type: ignore[assignment]
-
-    assert stats["reaped"] >= 1
-    # Re-fetch fresh — expire_on_commit=False keeps the ORM instance stale.
-    old_refreshed = (
-        await test_db.execute(
-            sql_text("SELECT status, error FROM tbl_workflow_runs WHERE id = :id"),
-            {"id": str(old_pending.id)},
-        )
-    ).first()
-    assert old_refreshed is not None
-    assert old_refreshed[0] == "errored"
-    assert old_refreshed[1] == "orphaned_pending"
-
-    # Fresh pending untouched.
-    fresh_row = (
-        await test_db.execute(
-            sql_text("SELECT status FROM tbl_workflow_runs WHERE id = :id"),
-            {"id": str(fresh_pending.id)},
-        )
-    ).first()
-    assert fresh_row is not None
-    assert fresh_row[0] == "pending"
 
 
 # ---------------------------------------------------------------------------

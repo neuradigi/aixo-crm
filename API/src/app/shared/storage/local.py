@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -79,6 +80,19 @@ class LocalStorage(StorageBackend):
 
     def url(self, path: str) -> str:
         return f"{self.URL_PREFIX}/{path}"
+
+    async def check_reachable(self) -> None:
+        """Raise `PermissionError` if this process cannot write under the
+        root (or, before the first `put` creates it, its nearest existing
+        parent). A root-owned bind mount otherwise only shows up as a
+        failed upload, long after boot."""
+
+        def _check() -> None:
+            existing = next(p for p in (self._root, *self._root.parents) if p.exists())
+            if not os.access(existing, os.W_OK | os.X_OK):
+                raise PermissionError(f"storage root {self._root} is not writable by this process")
+
+        await asyncio.to_thread(_check)
 
     async def delete(self, path: str) -> bool:
         target = self._resolve_safe(path)

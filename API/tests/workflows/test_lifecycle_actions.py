@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
@@ -343,6 +344,7 @@ async def test_remove_from_workflow_cancels_active_runs(test_db, org_id):
                 trigger_event_id=f"ev-{status.value}",
                 status=status,
                 current_node_id="t1",
+                next_step_at=datetime.now(UTC),
                 state={},
             )
         )

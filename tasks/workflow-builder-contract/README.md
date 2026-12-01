@@ -1,5 +1,8 @@
 # Workflow builder ↔ engine contract (v3)
 
+> **Paused after step 6a (owner, 2026-12-01)** to run `tasks/workflow-sequences` first. Steps 6b-16
+> are parked as planned below; 6a is built (left uncommitted at the owner's request).
+
 **Goal:** every step a user can add on the workflow canvas saves in exactly the shape the
 engine runs, is checked when the workflow is saved (whatever the entry point), asks for people /
 templates / workflows / tags / fields with pickers, and cannot reach across companies or loop.

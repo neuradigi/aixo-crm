@@ -18,6 +18,7 @@ from typing import Any
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -514,12 +515,18 @@ class WorkflowRun(Base, TenantScoped):
     execute next; the per-run ``state`` JSONB accumulates variables
     emitted by record-update actions for downstream nodes to read.
 
-    Three indexes back the three hot reads:
+    Indexes back the hot reads:
       * analytics: ``(org_id, workflow_id, started_at DESC)``
       * scheduler sweep: partial
         ``(org_id, status, next_step_at) WHERE status='pending'``
       * re-enrolment dedupe: ``(workflow_id, contact_id,
-        started_at DESC)``"""
+        started_at DESC)``
+      * interrupted-run reaper: partial ``claimed_at WHERE
+        status='running'``
+
+    A ``pending`` run always carries ``next_step_at`` — when it is due
+    (now for a normal hop, later for a wait). The engine claims a step
+    with a compare-and-set that stamps ``claimed_at``."""
 
     __tablename__ = "tbl_workflow_runs"
     __table_args__ = (
@@ -534,6 +541,15 @@ class WorkflowRun(Base, TenantScoped):
             "workflow_id",
             "contact_id",
             sql_text("started_at DESC"),
+        ),
+        Index(
+            "ix_workflow_runs_running_claimed",
+            "claimed_at",
+            postgresql_where=sql_text("status = 'running'"),
+        ),
+        CheckConstraint(
+            "status <> 'pending' OR next_step_at IS NOT NULL",
+            name="ck_workflow_runs_pending_has_due_time",
         ),
     )
 
@@ -576,6 +592,14 @@ class WorkflowRun(Base, TenantScoped):
         server_default=sql_text("now()"),
     )
     next_step_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # workflow-sequences Step 1 — when a worker claimed the current
+    # step (``pending → running``). A run ``running`` long past it was
+    # interrupted.
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # workflow-sequences Step 2 — when the run was last put on the
+    # queue for its current due time (the sweep's dispatch lease).
+    # Cleared when the run parks on a wait.
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # tasks/workflow-builder-contract D6 — workflow hops that led to this
     # run (0 = started by a person, a schedule or an outside event).
@@ -669,9 +693,11 @@ class WorkflowEventWait(Base, TenantScoped):
     resumes (useful for org-wide events like ``time.daily_tick``).
 
     Cascade-delete on parent run so canceling a run cleans up its
-    parked waits automatically."""
+    parked waits automatically. ``ix_workflow_event_waits_run`` backs
+    the resume sweep's "run holds no event wait" test."""
 
     __tablename__ = "tbl_workflow_event_waits"
+    __table_args__ = (Index("ix_workflow_event_waits_run", "run_id"),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

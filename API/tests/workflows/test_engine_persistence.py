@@ -9,10 +9,8 @@ Complements ``test_engine.py`` which covers the engine's branching
     ``status='pending' AND next_step_at <= now()`` predicate.
   * ``list_runs`` filters by workflow_id + contact_id + status.
   * ``list_step_runs`` returns rows ordered by step_index ASC.
-  * ``get_run_for_processing`` returns the row (single-worker case);
-    the FOR-UPDATE-SKIP-LOCKED concurrent-worker behaviour can't be
-    cleanly tested in-process — documented + verified at DB layer
-    by the migration's partial index.
+  * ``claim_due_run`` claims a due pending run once (the concurrent
+    and parked cases live in ``test_run_due_time.py``).
 """
 
 from __future__ import annotations
@@ -84,7 +82,12 @@ async def _seed_run(
         status=status,
         current_node_id="t1",
         state={},
-        next_step_at=next_step_at,
+        # A pending run always carries its due time (DB CHECK).
+        next_step_at=(
+            next_step_at
+            if next_step_at is not None or status != WorkflowRunStatus.pending
+            else datetime.now(UTC)
+        ),
     )
     test_db.add(run)
     await test_db.commit()
@@ -235,17 +238,19 @@ async def test_list_step_runs_ordered_by_step_index_asc(test_db, org_id):
 
 
 # ---------------------------------------------------------------------------
-# get_run + get_run_for_processing
+# get_run + claim_due_run
 # ---------------------------------------------------------------------------
 
 
-async def test_get_run_for_processing_returns_row_when_unlocked(test_db, org_id):
+async def test_claim_due_run_claims_a_due_pending_run(test_db, org_id):
     wf = await _seed_workflow(test_db, org_id=org_id)
     run = await _seed_run(test_db, org_id=org_id, workflow_id=wf.id)
 
-    row = await workflows_da.get_run_for_processing(test_db, run_id=run.id)
+    row = await workflows_da.claim_due_run(test_db, run_id=run.id, now=datetime.now(UTC))
     assert row is not None
     assert row.id == run.id
+    assert row.status == WorkflowRunStatus.running
+    assert row.claimed_at is not None
 
 
 async def test_get_run_returns_none_for_cross_tenant(test_db, org_id):
