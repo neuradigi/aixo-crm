@@ -260,7 +260,7 @@ export class CanvasStateService {
       type,
       label: extras.label ?? nodeType?.label ?? type,
       position: { x: Math.round(position.x), y: Math.round(position.y) },
-      config: { ...(extras.config ?? {}) },
+      config: { ...(nodeType?.defaultConfig ?? {}), ...(extras.config ?? {}) },
     };
     this.nodesSig.update((arr) => [...arr, node]);
     this.dirtySig.set(true);

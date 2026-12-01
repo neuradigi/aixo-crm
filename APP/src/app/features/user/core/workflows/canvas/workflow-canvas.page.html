@@ -906,6 +906,7 @@
       [open]="scheduleModalOpen()"
       [workflowId]="wfId"
       [editing]="scheduleModalEditing()"
+      [defaultTimezone]="orgTimezone()"
       (close)="onScheduleConfigClose()"
       (saved)="onScheduleConfigSaved($event)"
     />

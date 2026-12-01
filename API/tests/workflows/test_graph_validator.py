@@ -12,7 +12,7 @@ Covers the 10 checks documented in :mod:`core.workflows.graph`:
   * Cycle → InvalidGraph.
   * Orphan node → InvalidGraph.
   * Branch node with no labelled outbound edges → InvalidGraph.
-  * Wait-for-event with max_wait_seconds > 30 days → InvalidGraph.
+  * Wait timing (both spellings): 1 minute – 30 days, required live.
   * Goal node missing from graph → InvalidGraph.
 """
 
@@ -220,27 +220,53 @@ def test_branch_without_labelled_edges_rejected():
     assert "branch" in exc.value.reason.lower()
 
 
-def test_wait_node_over_30_days_rejected():
-    """``max_wait_seconds > 30 days`` would park the run
-    effectively forever — refuse at validation time."""
-    graph = WorkflowGraph(
+def _wait_graph(node_type: str, config: dict) -> WorkflowGraph:
+    return WorkflowGraph(
         nodes=[
             GraphNode(
                 id="t1",
                 type="trigger.lead_created",
                 config={"event_type": "lead.created"},
             ),
-            GraphNode(
-                id="w1",
-                type="flow.wait",
-                config={"max_wait_seconds": 31 * 24 * 60 * 60},
-            ),
+            GraphNode(id="w1", type=node_type, config=config),
         ],
         edges=[GraphEdge(id="e1", source="t1", target="w1")],
     )
+
+
+@pytest.mark.parametrize(
+    ("node_type", "key"),
+    [
+        ("flow.wait", "delay_seconds"),
+        ("flow_control.wait", "delay_seconds"),
+        ("flow.wait_for_event", "max_wait_seconds"),
+        ("flow_control.wait_for_event", "max_wait_seconds"),
+    ],
+)
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("bad", [30, 31 * 24 * 60 * 60, 90.5, "3600", True])
+def test_wait_out_of_range_or_malformed_rejected_in_both_tiers(node_type, key, live, bad):
+    register_action(node_type, lambda: object())
     with pytest.raises(InvalidGraph) as exc:
-        validate_graph(graph)
-    assert "30-day" in exc.value.reason
+        validate_graph(_wait_graph(node_type, {key: bad}), live=live)
+    assert "w1" in exc.value.reason
+
+
+def test_wait_without_duration_saves_as_draft_but_not_live():
+    register_action("flow_control.wait", lambda: object())
+    graph = _wait_graph("flow_control.wait", {})
+    validate_graph(graph, live=False)
+    with pytest.raises(InvalidGraph) as exc:
+        validate_graph(graph, live=True)
+    assert "no duration" in exc.value.reason
+
+
+def test_wait_with_valid_duration_passes_live():
+    register_action("flow_control.wait", lambda: object())
+    validate_graph(
+        _wait_graph("flow_control.wait", {"amount": 1, "unit": "hours", "delay_seconds": 3600}),
+        live=True,
+    )
 
 
 def test_goal_node_missing_rejected():

@@ -5,6 +5,8 @@
       <input
         type="number"
         min="1"
+        step="1"
+        [max]="maxAmount()"
         [ngModel]="amount()"
         (ngModelChange)="onAmountChange($event)"
         class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted"
@@ -13,15 +15,22 @@
     <div>
       <label class="block text-[11px] font-medium text-muted mb-1">Unit</label>
       <crm-mobile-select
-        [options]="unitOptions()"
-        [value]="unit()"
+        [options]="unitOptions"
+        [value]="unit().value"
         (valueChange)="onUnitChange($event)"
         placeholder="Select…"
       />
     </div>
   </div>
-  <p class="text-[10px] text-muted">
-    Resolves to <strong>{{ delaySeconds() }}</strong> seconds. Sub-minute precision is not
-    guaranteed — beat cadence is 60s.
-  </p>
+  @if (notSet()) {
+    <p
+      class="rounded border border-amber-500/20 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-400"
+    >
+      No duration saved yet — this step currently waits 1 minute. Choose how long to wait.
+    </p>
+  } @else if (!inRange()) {
+    <p class="text-[10px] text-red-500">A wait must be between 1 minute and 30 days.</p>
+  } @else {
+    <p class="text-[10px] text-muted">Waits {{ summary() }}, then continues.</p>
+  }
 </div>

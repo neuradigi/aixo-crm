@@ -54,6 +54,9 @@ export interface WorkflowNodeType {
   inputPorts: 0 | 1;
   /** Ordered output port list. Empty for terminal-only nodes. */
   outputs: NodeOutputPort[];
+  /** Config a newly added node starts with, so what the editor shows
+   *  is what gets saved (e.g. Wait = 1 hour). */
+  defaultConfig?: Readonly<Record<string, unknown>>;
 }
 
 // --- Triggers ----------------------------------------------------------
@@ -396,6 +399,7 @@ const FLOW_CONTROL_NODES: WorkflowNodeType[] = [
     colorClass: 'bg-surface-2 border-subtle',
     inputPorts: 1,
     outputs: [{ label: null, display: 'out' }],
+    defaultConfig: { amount: 1, unit: 'hours', delay_seconds: 3600 },
   },
   {
     type: 'branch.if',

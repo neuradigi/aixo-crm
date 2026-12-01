@@ -31,8 +31,11 @@ Checks (per the Step-2 spec):
   6. ``goal_node_id`` (when set) references a node in the graph.
   7. Branch / switch nodes have at least one outbound edge with a
      non-null label.
-  8. Wait-for-event nodes have a numeric
-     ``config.max_wait_seconds`` ≤ 30 days.
+  8. Wait steps (both spellings) carry their timing —
+     ``delay_seconds`` for a delay, ``max_wait_seconds`` for
+     wait-for-event — as a whole number of seconds from 1 minute to
+     30 days. Missing timing fails the live tier only; a malformed or
+     out-of-range value fails both.
   9. Every non-trigger node's type is checked against the action
      registry: registered + available (live tier) and its config
      valid for the type's config model (both tiers, see above).
@@ -57,17 +60,18 @@ from src.app.core.events.conditions import (
     validate as validate_conditions,
 )
 from src.app.core.workflows.actions import get_spec
+from src.app.core.workflows.constants import (
+    DELAY_WAIT_TYPES,
+    EVENT_WAIT_TYPES,
+    MAX_WAIT_SECONDS,
+    MIN_WAIT_SECONDS,
+)
 from src.app.core.workflows.exceptions import InvalidGraph
 from src.app.core.workflows.schemas import WorkflowGraph
-
-# 30-day max wait per the spec — anything longer parks the run
-# indefinitely + is almost certainly a config bug.
-_MAX_WAIT_SECONDS = 30 * 24 * 60 * 60
 
 # Node-type prefixes the validator special-cases.
 _TRIGGER_TYPE = "trigger"
 _BRANCH_TYPES = frozenset({"branch.if", "branch.switch"})
-_WAIT_TYPES = frozenset({"flow.wait", "flow.wait_for_event"})
 # Wait-for-event nodes emit one labelled `timeout` edge that may
 # legally back-flow to a previously-traversed node. The cycle
 # detector skips edges with this label.
@@ -87,6 +91,21 @@ def _config_error(model: type[BaseModel], config: dict[str, Any], *, live: bool)
             where = ".".join(str(part) for part in err["loc"]) or "config"
             return f"{where}: {err['msg']}"
     return None
+
+
+def _check_wait_timing(node_id: str, config: dict[str, Any], key: str, *, live: bool) -> None:
+    """A wait's ``key`` must be a whole number of seconds from 1 minute
+    to 30 days. Missing is fine while drafting — the engine runs a
+    delay without one as 1 minute — but a live workflow needs it."""
+    value = config.get(key)
+    if value is None:
+        if live:
+            raise InvalidGraph(f"wait node '{node_id}' has no duration set ({key})")
+        return
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise InvalidGraph(f"wait node '{node_id}' {key} must be a whole number of seconds")
+    if not MIN_WAIT_SECONDS <= value <= MAX_WAIT_SECONDS:
+        raise InvalidGraph(f"wait node '{node_id}' must wait between 1 minute and 30 days")
 
 
 def validate_graph(
@@ -211,18 +230,12 @@ def validate_graph(
                     "fallback when no branch matches"
                 )
 
-    # --- 8. Wait-for-event max_wait_seconds bound --------------------
+    # --- 8. Wait timing (both spellings, both tiers) ------------------
     for n in nodes:
-        if n.type in _WAIT_TYPES:
-            max_wait = (n.config or {}).get("max_wait_seconds")
-            if max_wait is None or not isinstance(max_wait, (int, float)):
-                raise InvalidGraph(f"wait node '{n.id}' missing numeric config.max_wait_seconds")
-            if max_wait <= 0:
-                raise InvalidGraph(f"wait node '{n.id}' config.max_wait_seconds must be > 0")
-            if max_wait > _MAX_WAIT_SECONDS:
-                raise InvalidGraph(
-                    f"wait node '{n.id}' config.max_wait_seconds exceeds 30-day maximum"
-                )
+        if n.type in DELAY_WAIT_TYPES:
+            _check_wait_timing(n.id, n.config or {}, "delay_seconds", live=live)
+        elif n.type in EVENT_WAIT_TYPES:
+            _check_wait_timing(n.id, n.config or {}, "max_wait_seconds", live=live)
 
     # --- 9. Every step type against the engine's contract -------------
     for n in nodes:

@@ -82,6 +82,7 @@ from src.app.core.workflows.actions import (
 from src.app.core.workflows.actions import (
     resolve as resolve_action,
 )
+from src.app.core.workflows.constants import DELAY_WAIT_TYPES, EVENT_WAIT_TYPES
 from src.app.core.workflows.models import (
     Workflow,
     WorkflowRun,
@@ -127,22 +128,15 @@ _running_chain_depth: ContextVar[int | None] = ContextVar("workflow_chain_depth"
 
 # Node-type prefixes the engine recognises for routing.
 _TRIGGER_PREFIX = "trigger"
-# Wait-node type set. The Step-11 ``flow_control.wait_for_event``
-# variant is handled differently — its action handler writes a row
-# to ``tbl_workflow_event_waits`` + sets ``next_step_at`` itself,
-# so we don't double-park it here. The vanilla ``flow_control.wait``
-# (delay only) IS post-parked by ``_advance`` so the engine's
-# ``next_step_at`` is the source of truth.
-_WAIT_TYPES = frozenset(
-    {
-        "flow.wait",
-        "flow.wait_for_event",
-        "flow_control.wait",
-    }
-)
-# Wait-for-event variants — handler self-parks; engine should NOT
-# advance past them automatically.
-_WAIT_FOR_EVENT_TYPES = frozenset({"flow.wait_for_event", "flow_control.wait_for_event"})
+# Types parked on arrival by ``_advance`` (``next_step_at = now +
+# delay``): delay waits, plus the legacy ``flow.wait_for_event``
+# spelling, whose built-in handler is a pass-through. The canvas's
+# ``flow_control.wait_for_event`` is handled differently — its action
+# handler writes a row to ``tbl_workflow_event_waits`` + parks itself.
+_WAIT_TYPES = DELAY_WAIT_TYPES | {"flow.wait_for_event"}
+# Wait-for-event variants — the engine doesn't advance past them;
+# ``resume_run`` does.
+_WAIT_FOR_EVENT_TYPES = EVENT_WAIT_TYPES
 
 
 # --- Action handler contract ---------------------------------------------
@@ -867,18 +861,10 @@ INTERRUPTED_AFTER = timedelta(minutes=15)
 #: an interruption. Any other step (send, record change, webhook, …)
 #: may already have taken effect, so it is never repeated: at most one
 #: message per step, and the rest of the sequence still runs.
-_RERUNNABLE_TYPES = frozenset(
-    {
-        "flow.wait",
-        "flow.wait_for_event",
-        "flow.end",
-        "flow_control.wait",
-        "flow_control.wait_for_event",
-        "flow_control.goal",
-        "flow_control.ab_split",
-        "branch.if",
-        "branch.switch",
-    }
+_RERUNNABLE_TYPES = (
+    DELAY_WAIT_TYPES
+    | EVENT_WAIT_TYPES
+    | {"flow.end", "flow_control.goal", "flow_control.ab_split", "branch.if", "branch.switch"}
 )
 
 

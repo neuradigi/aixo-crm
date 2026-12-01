@@ -19,6 +19,7 @@ import { LucideAngularModule } from 'lucide-angular';
 import { extractApiError } from '@core/services/api-error.util';
 
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { SettingsApiService } from '../../settings/settings-api.service';
 import { ConfirmDialogService } from '../../shared/confirm-dialog/confirm-dialog.service';
 import { CanvasNode, CanvasStateService } from './canvas-state.service';
 import { ContextMenuComponent, ContextMenuItem } from './context-menu.component';
@@ -138,6 +139,7 @@ export class WorkflowCanvasPageComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly toast = inject(ToastService);
   private readonly confirmDialog = inject(ConfirmDialogService);
+  private readonly settingsApi = inject(SettingsApiService);
 
   @ViewChild('canvasRoot', { static: false })
   canvasRoot!: ElementRef<SVGSVGElement>;
@@ -277,6 +279,9 @@ export class WorkflowCanvasPageComponent {
   readonly scheduleModalOpen = signal(false);
   readonly scheduleModalEditing = signal<Schedule | null>(null);
   readonly schedulesRefreshToken = signal(0);
+  /** New schedules default to the org's timezone (browser zone until
+   *  the org settings load). */
+  readonly orgTimezone = signal(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
   onScheduleConfigOpen(editing: Schedule | null): void {
     this.scheduleModalEditing.set(editing);
     this.scheduleModalOpen.set(true);
@@ -403,6 +408,17 @@ export class WorkflowCanvasPageComponent {
     };
     compactQuery.addEventListener('change', onCompactChange);
     this.destroyRef.onDestroy(() => compactQuery.removeEventListener('change', onCompactChange));
+
+    this.settingsApi
+      .get()
+      .pipe(takeUntilDestroyed())
+      .subscribe({
+        next: (settings) => {
+          if (settings.timezone) this.orgTimezone.set(settings.timezone);
+        },
+        // Keep the browser zone; the modal's picker still lets the user choose.
+        error: () => undefined,
+      });
 
     // Boot — load existing workflow OR initialise a blank one.
     this.route.paramMap.pipe(takeUntilDestroyed()).subscribe((params) => {

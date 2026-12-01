@@ -10,6 +10,7 @@ import {
   input,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
@@ -143,8 +144,8 @@ export class ScheduleConfigModalComponent {
   readonly workflowId = input.required<string>();
   /** When set, modal is in edit mode; when null, create mode. */
   readonly editing = input<Schedule | null>(null);
-  /** Default timezone hint (org tz, resolved by parent). Falls back
-   *  to the browser's tz. */
+  /** Default timezone for new schedules — the org's, resolved by the
+   *  parent (browser zone until it loads). */
   readonly defaultTimezone = input<string>('UTC');
 
   readonly close = output<void>();
@@ -159,9 +160,14 @@ export class ScheduleConfigModalComponent {
   readonly intervalUnitOptions = INTERVAL_UNIT_OPTIONS;
   readonly onMissedOptions = ON_MISSED_OPTIONS;
   readonly concurrencyOptions = CONCURRENCY_OPTIONS;
-  readonly kindSelectOptions = computed<MobileSelectOption[]>(() =>
-    this.kindOptions.map((o) => ({ value: o.value, label: o.label })),
-  );
+  /** Cron confuses most users, so it's offered only to keep editing a
+   *  schedule that already uses it (the server still accepts it). */
+  readonly kindSelectOptions = computed<MobileSelectOption[]>(() => {
+    const editingCron = this.editing()?.schedule_kind === 'cron';
+    return this.kindOptions
+      .filter((o) => o.value !== 'cron' || editingCron)
+      .map((o) => ({ value: o.value, label: o.label }));
+  });
 
   readonly form = this.fb.nonNullable.group({
     name: ['', [Validators.required, Validators.maxLength(200)]],
@@ -211,17 +217,21 @@ export class ScheduleConfigModalComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.formValue.set(this.form.getRawValue()));
 
-    // Prefill when the parent opens the modal.
+    // Prefill when the parent opens the modal. Only `open` / `editing`
+    // re-trigger it — a default timezone that arrives later must not
+    // wipe what the user has typed.
     effect(() => {
       const opened = this.open();
       if (!opened) return;
-      this.error.set(null);
       const editing = this.editing();
-      if (editing) {
-        this.prefillFromSchedule(editing);
-      } else {
-        this.resetForCreate();
-      }
+      untracked(() => {
+        this.error.set(null);
+        if (editing) {
+          this.prefillFromSchedule(editing);
+        } else {
+          this.resetForCreate();
+        }
+      });
     });
   }
 

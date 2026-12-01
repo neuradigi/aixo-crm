@@ -114,12 +114,9 @@ import logging  # noqa: E402
 import uuid as _uuid_mod  # noqa: E402
 from datetime import UTC, datetime, timedelta  # noqa: E402
 
+from src.app.core.workflows.constants import MAX_WAIT_SECONDS  # noqa: E402
+
 _logger = logging.getLogger(__name__)
-
-
-# Cap from the graph validator: wait nodes must have
-# max_wait_seconds ≤ 30 days.
-_MAX_WAIT_SECONDS = 30 * 24 * 60 * 60
 
 
 async def _wait_handler(session, *, run, step_run, node, context):
@@ -213,7 +210,7 @@ async def _wait_for_event_handler(session, *, run, step_run, node, context):
             skip_reason="validation_failed",
             output={"skip_reason": "invalid_max_wait_seconds"},
         )
-    max_wait = min(int(max_wait), _MAX_WAIT_SECONDS)
+    max_wait = min(int(max_wait), MAX_WAIT_SECONDS)
 
     contact_match = bool(cfg.get("contact_match", True))
     wait_contact_id = getattr(run, "contact_id", None) if contact_match else None
