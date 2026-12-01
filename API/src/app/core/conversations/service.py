@@ -74,6 +74,7 @@ from src.app.core.events import bus as events_bus
 from src.app.core.events.event_catalog import WHATSAPP_MESSAGE_RECEIVED
 from src.app.core.notifications.service import notify, push_event
 from src.app.core.permissions.service import role_has_permission
+from src.app.core.users import data_access as users_da
 from src.app.shared.db.queries import ensure_found
 from src.app.shared.storage import get_storage
 
@@ -368,6 +369,19 @@ async def ensure_can_write_conversation(
     )
 
 
+async def eligible_assignees(
+    session: AsyncSession, *, org_id: uuid.UUID, user_uuids: list[uuid.UUID]
+) -> list[uuid.UUID]:
+    """The entries of ``user_uuids`` that may own a conversation of
+    ``org_id``: active members of that org with an active login, in
+    input order. Every path that hands a conversation to someone other
+    than the signed-in caller (assignment rules, keyword rules, bot
+    hand-off, manual transfer, email default assignee) checks through
+    here with the CONVERSATION's org — an assignee outside it would be
+    pushed that org's inbound messages."""
+    return await users_da.filter_active_member_uuids(session, org_id=org_id, user_uuids=user_uuids)
+
+
 async def ensure_can_assign_conversation(
     session: AsyncSession,
     *,
@@ -386,7 +400,8 @@ async def ensure_can_assign_conversation(
       caller is setting the assignee to themselves.
     * **Owner-side transfer** — the current assignee is transferring
       *their own* chat to another user (or unassigning it). The
-      transfer target can be anyone.
+      transfer target can be any eligible member (``eligible_assignees``
+      is enforced by the caller).
 
     Every other transition (reassigning someone else's chat,
     stealing another user's chat, setting the assignee to a third
@@ -1995,6 +2010,13 @@ async def patch_conversation(
             caller_role_id=caller_role_id,
             new_assignee_id=payload.assigned_to_id,
         )
+        if not await eligible_assignees(
+            session, org_id=conv.org_id, user_uuids=[payload.assigned_to_id]
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="The selected assignee is not an active member of this organisation.",
+            )
     if payload.status is not None or payload.ai_handling is not None:
         await ensure_can_write_conversation(
             session,

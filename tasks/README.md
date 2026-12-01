@@ -31,6 +31,7 @@ normative: the `tbl_` naming map, now at [`API/docs/TABLE_NAMING_MAP.md`](../API
 
 | Track | Steps | Last touched | What it is |
 |---|---|---|---|
+| [whatsapp-assignment-scope](whatsapp-assignment-scope/README.md) | 2 | 2026-12-01 | Security: conversations are only ever assigned to active staff of their own org (rules, keywords, bot hand-off, manual transfer, email default) |
 | [auto-keys](auto-keys/README.md) | 5 | 2026-12-01 | Custom fields + custom events: users type only a name; the server derives the key (never reused after delete); keys hidden from every screen |
 | [templates-page-refresh](templates-page-refresh/README.md) | 11 | 2026-11-30 | AiSensy-style templates page (status tabs, channel chips, Health); one Meta template sync behind every path; WABA-claim fix |
 | [update-status-refresh](update-status-refresh/README.md) | 5 | 2026-11-30 | Auto-send offers only templates it can fill (WhatsApp + email rule); Update Status form in three sections with quick picks |

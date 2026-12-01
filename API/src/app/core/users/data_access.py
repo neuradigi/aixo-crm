@@ -13,6 +13,7 @@ spec (manager-locked 2026-06-25):
      ``email_exists``).
   * ``tbl_organization_members`` + ``tbl_roles`` lookups
     (``get_membership``, ``count_active_members``,
+     ``filter_active_member_uuids``,
      ``get_role_by_id_in_org``, ``get_role_by_id``, ``get_owner_role``,
      ``get_admin_role``). Raising / business-rule wrappers
      (``require_membership``, ``get_role_in_org``,
@@ -27,6 +28,7 @@ spec (manager-locked 2026-06-25):
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
@@ -158,6 +160,28 @@ async def count_active_members(session: AsyncSession, org_id: uuid.UUID) -> int:
         )
     )
     return int(result.scalar_one())
+
+
+async def filter_active_member_uuids(
+    session: AsyncSession, *, org_id: uuid.UUID, user_uuids: Sequence[uuid.UUID]
+) -> list[uuid.UUID]:
+    """The entries of ``user_uuids`` (legacy UUIDs) that hold an active
+    membership in ``org_id`` AND an active login, in input order. One
+    query however many candidates."""
+    if not user_uuids:
+        return []
+    result = await session.execute(
+        select(User.legacy_uuid)
+        .join(OrganizationMember, OrganizationMember.user_member_id == User.id)
+        .where(
+            User.legacy_uuid.in_(list(user_uuids)),
+            User.is_active.is_(True),
+            OrganizationMember.organization_id == org_id,
+            OrganizationMember.is_active.is_(True),
+        )
+    )
+    eligible = set(result.scalars().all())
+    return [uid for uid in user_uuids if uid in eligible]
 
 
 # --- role lookups -------------------------------------------------------
@@ -421,6 +445,7 @@ __all__ = [
     "compute_open_records_counts",
     "count_active_members",
     "email_exists",
+    "filter_active_member_uuids",
     "get_admin_role",
     "get_membership",
     "get_owner_role",

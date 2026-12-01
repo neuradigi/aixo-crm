@@ -1,90 +1,101 @@
-# WhatsApp assignment stays inside the company
+# Conversations are only ever assigned inside their own company
 
-**Goal:** a WhatsApp conversation can only ever be auto-assigned to an active staff member of
-the conversation's own organization.
+**Goal:** a conversation (any channel) can only be handed to an active staff member of the
+conversation's own organization — by any path.
 
-**Why (security):** the team-based strategy picks "a random active member" with **no org
-filter** (`API/src/app/core/integrations/whatsapp/assignment_engine.py:253-285`), so org A's
-customer chat can be assigned to a user of org B. Every other strategy filters candidates
-only by `User.is_active` (`_active_user_ids`, `:74-96`), and the keyword action
-`assign_to_user` (`keyword_engine.py:340-353`) assigns any UUID it is given — neither checks
-org membership. `tbl_organization_members` is not `TenantScoped` and has no RLS, so nothing
-below the code catches it.
-
-There is no teams concept anywhere in the backend (no model, no table); `team_id` is a
-placeholder the engine ignores.
+**Why (security):** nothing checks org membership before a conversation is handed to a
+third-party user, so org A's customer chat can be assigned to a user of org B. Once that
+happens, every later inbound message (first 160 chars) is pushed to that user through
+`notify` (`conversations/service.py:1258-1269`, `ai_assistants/dispatch.py:293-307`) — a
+content leak, not just a wrong owner field. `tbl_organization_members` is not
+`TenantScoped` and has no RLS, so nothing below the code catches it.
 
 ---
 
 ## Current state (verified 2026-12-01)
 
-| Path | Org check today |
+| Path that writes `Conversation.assigned_to_id` with a third-party user | Org check today |
 |---|---|
-| `team_based` (`_pick_team_based`) | **None** — any active member of any org |
-| `round_robin`, `load_balanced`, `tag_based` → `_active_user_ids` | **None** — only `User.is_active` |
-| keyword `assign_to_user` | **None** — any UUID |
-| `AssignmentRuleUpsert` (`whatsapp/schemas.py:384-446`) | Validates UUID shape only; accepts `team_based` |
-| `AssignmentRuleRead.strategy` | `str` — reads any stored value |
-| Rule editor (`APP/.../whatsapp/automation/assignment-rule-editor.component.ts:101,195-209`) | "Team-based" button + free-text "team UUID" |
+| WhatsApp rules, `team_based` (`integrations/whatsapp/assignment_engine.py:253-285`) | **None** — any active member of any org |
+| WhatsApp rules, `round_robin` / `load_balanced` / `tag_based` (`_active_user_ids`, `:74-96`) | **None** — only `User.is_active` |
+| WhatsApp rule loading (`dispatch_assignment`, `:308-321`) and `_load_counts` (`:111-122`) | No explicit `org_id` filter — relies on the ambient request context |
+| Keyword action `assign_to_user` (`keyword_engine.py:340-356`) | **None** — any UUID |
+| Chatbot `handoff_to_human` (`chatbots/nodes/handoff_to_human.py:48-80`) | **None** — configured `user_id` or `random.choice(team_ids)` |
+| Manual `PATCH /conversations/{id}` (`conversations/service.py:1990-2016`; `ensure_can_assign_conversation` says "the transfer target can be anyone") | **None** |
+| Forwarded-email default assignee (`email/mailgun/ingest_forwarded.py:299-302`) | **None** |
+| Bulk assign (`conversations/service.py:2085-2093`) | Checks membership ✓ |
+| Self-assign on reply / take-over (`:594`, `:738`, `:1050`, `:2556`) | Assignee is the signed-in caller ✓ |
 
-Reusable reads: `conversations.data_access.list_active_member_uuids(org_id)` (active members'
-legacy UUIDs) and `contacts.data_access.is_user_active_member_of_org(user_uuid, org_id)`.
+Local dev DB (2026-12-01): 0 conversations assigned outside their org; 0 WhatsApp assignment rules.
 
 ---
 
 ## Decisions
 
-**D1. One org filter for every strategy.** A new `_eligible_user_ids(session, org_id,
-candidate_ids)` keeps only candidates that are active members of the rule's org
-(`list_active_member_uuids`) **and** have an active login (the existing `_active_user_ids`).
-`round_robin`, `load_balanced` and `tag_based` call it instead of `_active_user_ids`.
-`org_id` comes from the rule row (`TenantScoped`), never from a client.
+**D1. One eligibility check.** New `users.data_access.filter_active_member_uuids(session, *,
+org_id, user_uuids)` — one query joining `User` + `OrganizationMember`: active membership in
+`org_id` **and** active login, `legacy_uuid IN (...)`, input order kept. The users module owns
+membership, so the check lives there.
 
-**D2. Team-based is retired, not deleted.** No teams exist, so:
-- `AssignmentRuleUpsert` no longer accepts `team_based` (new or edited rules get a 422).
-- Existing `team_based` rules keep running, but pick only from the rule's own org's active
-  members — what the strategy's docstring always claimed.
-- The DB enum value stays (no migration); `AssignmentRuleRead.strategy` is already `str`, so
-  existing rules still list.
+**D2. One conversation-side policy.** New `conversations.service.eligible_assignees(session, *,
+org_id, user_uuids)` wraps D1. Every third-party assignment path above calls it with the
+**conversation's** `org_id` (never the rule's, never the request's).
 
-**D3. Keyword `assign_to_user` checks membership.** It assigns only when the configured user
-is an active member of the conversation's org (`is_user_active_member_of_org`); otherwise it
-leaves the conversation unassigned and logs a warning.
+**D3. Each path:**
+- WhatsApp engine: every strategy picks only from `eligible_assignees(conv.org_id, …)`; the
+  rule query and `_load_counts` get an explicit `org_id == conversation.org_id` filter.
+  `team_based` picks from the org's own eligible members (behaviour otherwise unchanged in
+  this step — its future is Step 2).
+- Keyword `assign_to_user`, chatbot hand-off, forwarded-email default assignee: assign only
+  when the configured user is eligible; otherwise leave the conversation unassigned (the
+  WhatsApp rules engine then runs as usual) and log the rule/node id + user id only — never
+  the message text or phone number.
+- Manual `PATCH`: a non-null `assigned_to_id` that isn't eligible → 422 "The selected
+  assignee is not an active member of this organisation." (same text as bulk assign).
 
-**D4. Editor.** The "Team-based" button and the team-UUID input are removed. Opening an
-existing team-based rule shows: "Team-based assignment is no longer available. Pick another
-strategy to save this rule."
+**D4. Existing bad data is the user's call.** No automatic migration: the report gives SQL to
+find conversations assigned outside their org and to unassign them (plus stray notification
+rows), to run on production after review.
 
-**D5. No save-time membership validation.** The editor already offers only the org's staff
-(checkbox list / dropdowns from `StaffApiService`); D1/D3 enforce the boundary at the only
-place it matters — when a user is actually assigned. Rejecting foreign IDs on save is a
-follow-up nicety, not the security fix.
+**Deferred to Step 2 (optional, after the workflow-builder track):** save-time rejection of
+foreign user IDs in rules / keyword / chatbot configs; replacing `team_based` with "everyone
+in the company, taking turns"; rule editor and list-toggle changes.
 
-Benchmark: not applicable (security fix). Inbox tools (Intercom, Wati, Respond.io) assign only
-to teammates of the same workspace — **unsourced**.
+**Not doing (recorded):** composite FK `(org_id, assigned_to_id)` — members are keyed by the
+bigint login id, so no `(org_id, legacy_uuid)` unique pair exists to reference; role/permission
+filtering of candidates; a membership check inside `notify` (touches every notification —
+separate change); merging the six routing mechanisms; offboarding transfer of conversations.
+
+Benchmark: inbox tools (Intercom, Wati, Respond.io) assign only to members of the same
+workspace — **unsourced**. Here a user can belong to several orgs, so the boundary must be
+enforced explicitly.
 
 ---
 
 ## Cases
 
-- **Rule lists a user from another org** (hand-edited API call, or a user who left and joined another org) → never picked.
-- **Staff member deactivated** (membership or login) → skipped, as today.
-- **Team-based rule in an org whose members are all inactive** → no pick; the next rule runs.
-- **Admin edits an existing team-based rule** → must pick another strategy; saving `team_based` is 422.
-- **Keyword rule points at a user from another org** → conversation stays unassigned; warning logged.
+- **Rule / keyword / bot config names a user of another org** → never assigned.
+- **User left org A and joined org B** → never newly assigned in A.
+- **Membership active but login disabled**, or the reverse → not eligible.
+- **Rules of org B exist and no request context is set** → never applied to an org-A conversation (explicit filter).
+- **Keyword assignment refused** → conversation unassigned; the rules engine runs next.
+- **Admin transfers a chat to someone outside the org** → 422, nothing changes.
 - **Two webhooks for the same org at once** → unchanged (round-robin row lock).
-- **What is asserted by the caller?** Nothing new: org comes from the rule / conversation row.
+- **What is asserted by the caller?** Nothing: the org always comes from the conversation row.
 
 ---
 
 ## Tests (named before the code)
 
-- Team-based: with active members in org A and org B, 30 picks for an org-A rule return only org-A members.
-- Round-robin whose `eligible_user_ids` mixes an org-B user and an org-A user → only the org-A user is ever picked.
-- Tag-based mapping a matching tag to an org-B user → no pick.
-- Keyword `assign_to_user` with an org-B user → `assigned_to_id` unchanged; with an org-A member → set.
-- `AssignmentRuleUpsert(strategy="team_based", …)` → `ValidationError`; `AssignmentRuleRead` of a stored team-based row still serializes.
-- Frontend: `ng build`, eslint, prettier pass; manual — no Team-based button; an existing team-based rule shows the notice.
+- `filter_active_member_uuids` keeps only active members with active logins of the given org, in input order.
+- Round-robin whose list mixes an org-B user and an org-A user → only the org-A user is picked.
+- Load-balanced with only an org-B user → no pick.
+- Tag-based mapping to an org-B user → no pick.
+- Team-based → the candidate set is exactly org A's eligible members (random choice patched).
+- An enabled org-B rule never fires on an org-A conversation, with no request context set.
+- Keyword `assign_to_user` with an org-B user → unassigned; with an org-A member → assigned.
+- Chatbot hand-off to an org-B user → unassigned.
+- `PATCH /conversations/{id}` to an org-B user → 422; to an org-A member → 200.
 
 ---
 
@@ -92,4 +103,5 @@ to teammates of the same workspace — **unsourced**.
 
 | # | Step | Files |
 |---|---|---|
-| 1 | Org-scoped picks + retire team-based + keyword membership check + editor | `assignment_engine.py`, `keyword_engine.py`, `whatsapp/schemas.py`, `tests/test_assignment_engine.py`, 1 new test file, `assignment-rule-editor.component.ts`, `whatsapp-automation-api.service.ts` |
+| 1 | Eligibility check + every assignment path guarded + explicit org filters | `users/data_access.py`, `conversations/service.py`, `integrations/whatsapp/assignment_engine.py`, `integrations/whatsapp/keyword_engine.py`, `chatbots/nodes/handoff_to_human.py`, `email/mailgun/ingest_forwarded.py`, 1 new test file |
+| 2 | (Optional, later) save-time validation, "everyone taking turns" strategy, editor + list toggle | TBD |

@@ -25,12 +25,15 @@ returns a user wins. Four strategies:
     or pre-existing) are intersected with the mapping; first hit
     wins. Skips silently when no tag matches.
 
-  * ``team_based``    — assigns to a user from the team's
-    `tbl_organization_members` list. Falls back to NULL when the
-    team is empty or the teams concept isn't installed.
+  * ``team_based``    — there are no teams: picks a random eligible
+    member of the conversation's org. Falls back to NULL when the org
+    has none.
 
-Offline filter: every strategy skips users whose `tbl_user_login.is_active`
-is False. Future steps can extend with `last_seen_at`.
+Eligibility: every strategy picks only users that
+``conversations.service.eligible_assignees`` accepts for the
+CONVERSATION's org — an active membership there and an active login.
+Rules are loaded for that org explicitly, never from the ambient
+request context alone. Future steps can extend with `last_seen_at`.
 
 Business-hours skip: when `rule.skip_outside_hours=True` and the
 current time falls outside the org's Step-11 schedule, the rule
@@ -49,12 +52,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core import audit
+from src.app.core.conversations import data_access as conversations_da
 from src.app.core.conversations.models import (
     Conversation,
     ConversationChannel,
     ConversationStatus,
     ConversationTagAssignment,
 )
+from src.app.core.conversations.service import eligible_assignees
 from src.app.core.integrations.whatsapp.auto_reply import (
     is_within_business_hours,
 )
@@ -64,47 +69,21 @@ from src.app.core.integrations.whatsapp.models import (
     WhatsAppAccountConfig,
     WhatsAppAssignmentRule,
 )
-from src.app.core.users.models import OrganizationMember, User
 
 logger = logging.getLogger(__name__)
 
 
-# --- eligibility filter ------------------------------------------------
-
-
-async def _active_user_ids(
-    session: AsyncSession,
-    *,
-    candidate_ids: list[uuid.UUID],
-) -> list[uuid.UUID]:
-    """Filter candidate user UUIDs down to those whose
-    `tbl_user_login.is_active = TRUE`. Preserves the input order
-    (round-robin needs the list to be stable across calls)."""
-    if not candidate_ids:
-        return []
-    rows = (
-        (
-            await session.execute(
-                select(User.legacy_uuid).where(
-                    User.legacy_uuid.in_(candidate_ids),
-                    User.is_active.is_(True),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    active_set = set(rows)
-    return [uid for uid in candidate_ids if uid in active_set]
+# --- load counts -------------------------------------------------------
 
 
 async def _load_counts(
     session: AsyncSession,
     *,
+    org_id: uuid.UUID,
     user_ids: list[uuid.UUID],
 ) -> dict[uuid.UUID, int]:
-    """Return ``{user_id: open_conversation_count}`` for the active
-    org's WhatsApp conversations. Users with zero open conversations
+    """Return ``{user_id: open_conversation_count}`` for ``org_id``'s
+    WhatsApp conversations. Users with zero open conversations
     do NOT appear in the result; the caller must default to 0."""
     if not user_ids:
         return {}
@@ -114,6 +93,7 @@ async def _load_counts(
                 Conversation.assigned_to_id,
                 func.count(Conversation.id),
             )
+            .where(Conversation.org_id == org_id)
             .where(Conversation.channel == ConversationChannel.whatsapp)
             .where(Conversation.assigned_to_id.in_(user_ids))
             .where(Conversation.status == ConversationStatus.open)
@@ -161,6 +141,7 @@ async def _pick_round_robin(
     session: AsyncSession,
     *,
     rule: WhatsAppAssignmentRule,
+    org_id: uuid.UUID,
 ) -> uuid.UUID | None:
     """Locks the rule row, advances the cursor, returns the next
     active eligible user.
@@ -176,7 +157,7 @@ async def _pick_round_robin(
         )
     ).scalar_one()
     eligible = _coerce_uuid_list((locked.config or {}).get("eligible_user_ids"))
-    active = await _active_user_ids(session, candidate_ids=eligible)
+    active = await eligible_assignees(session, org_id=org_id, user_uuids=eligible)
     if not active:
         return None
     last = locked.last_assigned_user_id
@@ -193,14 +174,15 @@ async def _pick_load_balanced(
     session: AsyncSession,
     *,
     rule: WhatsAppAssignmentRule,
+    org_id: uuid.UUID,
 ) -> uuid.UUID | None:
     """Pick the eligible user with the fewest open conversations.
     Tiebreak: alphabetic by user id. Respects `cap_per_user` when set."""
     eligible = _coerce_uuid_list((rule.config or {}).get("eligible_user_ids"))
-    active = await _active_user_ids(session, candidate_ids=eligible)
+    active = await eligible_assignees(session, org_id=org_id, user_uuids=eligible)
     if not active:
         return None
-    counts = await _load_counts(session, user_ids=active)
+    counts = await _load_counts(session, org_id=org_id, user_ids=active)
     cap_raw = (rule.config or {}).get("cap_per_user")
     cap = int(cap_raw) if isinstance(cap_raw, int) and cap_raw > 0 else None
     # Sort: count asc, then user_id string asc (stable tiebreak).
@@ -217,6 +199,7 @@ async def _pick_tag_based(
     session: AsyncSession,
     *,
     rule: WhatsAppAssignmentRule,
+    org_id: uuid.UUID,
     conversation_id: uuid.UUID,
 ) -> uuid.UUID | None:
     """Map the conversation's current tags through ``mapping`` and
@@ -242,47 +225,26 @@ async def _pick_tag_based(
     # First-match order is "any matching tag" → no stable ordering
     # guaranteed for multi-tag conversations; we sort by tag UUID
     # for determinism.
-    for tag_id in sorted(parsed.keys() & conv_tags, key=str):
-        candidate = parsed[tag_id]
-        active = await _active_user_ids(session, candidate_ids=[candidate])
-        if active:
-            return active[0]
-    return None
+    candidates = [parsed[tag_id] for tag_id in sorted(parsed.keys() & conv_tags, key=str)]
+    active = await eligible_assignees(session, org_id=org_id, user_uuids=candidates)
+    return active[0] if active else None
 
 
 async def _pick_team_based(
     session: AsyncSession,
     *,
     rule: WhatsAppAssignmentRule,
+    org_id: uuid.UUID,
 ) -> uuid.UUID | None:
-    """Pick a random active member of the team's `tbl_organization_members`
-    set. The teams concept isn't fully wired yet — this implementation
-    treats `team_id` as a placeholder org-membership filter, picking
-    any active org member. Future Phase work can swap in the real
-    teams join without a schema change."""
-    raw = (rule.config or {}).get("team_id")
-    if not raw:
+    """Pick a random eligible member of ``org_id``. There is no teams
+    concept — ``team_id`` is a placeholder the rule still requires."""
+    if not (rule.config or {}).get("team_id"):
         return None
-    rows = (
-        (
-            await session.execute(
-                select(User.legacy_uuid)
-                .join(
-                    OrganizationMember,
-                    OrganizationMember.user_member_id == User.id,
-                )
-                .where(
-                    OrganizationMember.is_active.is_(True),
-                    User.is_active.is_(True),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if not rows:
+    members = await conversations_da.list_active_member_uuids(session, org_id=org_id)
+    active = await eligible_assignees(session, org_id=org_id, user_uuids=members)
+    if not active:
         return None
-    return random.choice(list(rows))
+    return random.choice(active)
 
 
 # --- pipeline ----------------------------------------------------------
@@ -309,6 +271,7 @@ async def dispatch_assignment(
         (
             await session.execute(
                 select(WhatsAppAssignmentRule)
+                .where(WhatsAppAssignmentRule.org_id == conversation.org_id)
                 .where(WhatsAppAssignmentRule.enabled.is_(True))
                 .order_by(
                     WhatsAppAssignmentRule.priority.asc(),
@@ -345,18 +308,20 @@ async def dispatch_assignment(
 
         chosen: uuid.UUID | None = None
         try:
+            org_id = conversation.org_id
             if rule.strategy == AssignmentStrategy.round_robin:
-                chosen = await _pick_round_robin(session, rule=rule)
+                chosen = await _pick_round_robin(session, rule=rule, org_id=org_id)
             elif rule.strategy == AssignmentStrategy.load_balanced:
-                chosen = await _pick_load_balanced(session, rule=rule)
+                chosen = await _pick_load_balanced(session, rule=rule, org_id=org_id)
             elif rule.strategy == AssignmentStrategy.tag_based:
                 chosen = await _pick_tag_based(
                     session,
                     rule=rule,
+                    org_id=org_id,
                     conversation_id=conversation.id,
                 )
             elif rule.strategy == AssignmentStrategy.team_based:
-                chosen = await _pick_team_based(session, rule=rule)
+                chosen = await _pick_team_based(session, rule=rule, org_id=org_id)
         except Exception:
             logger.exception(
                 "assignment_engine: rule %s strategy %s raised",
@@ -386,7 +351,6 @@ async def dispatch_assignment(
 
 
 __all__ = [
-    "_active_user_ids",
     "_load_counts",
     "_pick_load_balanced",
     "_pick_round_robin",

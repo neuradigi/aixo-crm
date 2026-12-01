@@ -39,11 +39,6 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.app.shared.rate_limit_shared import (
-    acquire_cooldown as _acquire_cooldown,
-    is_on_cooldown as _is_on_cooldown,
-)
-
 from src.app.core import audit
 from src.app.core.conversations.adapters.whatsapp import (
     WhatsAppNotConnected,
@@ -54,6 +49,7 @@ from src.app.core.conversations.models import (
     Message,
     MessageDirection,
 )
+from src.app.core.conversations.service import eligible_assignees
 from src.app.core.conversations.tags_service import assign_tag
 from src.app.core.integrations.whatsapp.models import (
     KeywordActionType,
@@ -61,6 +57,12 @@ from src.app.core.integrations.whatsapp.models import (
     WhatsAppKeywordAction,
     WhatsAppKeywordRule,
     WhatsAppTemplate,
+)
+from src.app.shared.rate_limit_shared import (
+    acquire_cooldown as _acquire_cooldown,
+)
+from src.app.shared.rate_limit_shared import (
+    is_on_cooldown as _is_on_cooldown,
 )
 
 logger = logging.getLogger(__name__)
@@ -108,9 +110,7 @@ async def _try_acquire_cooldown(rule_id: uuid.UUID, contact_key: str) -> bool:
     then-set with two separate calls; under horizontal scale that
     left a small race where two workers could both pass the check
     before either set the flag."""
-    return await _acquire_cooldown(
-        _cooldown_key(rule_id, contact_key), _COOLDOWN_SECONDS
-    )
+    return await _acquire_cooldown(_cooldown_key(rule_id, contact_key), _COOLDOWN_SECONDS)
 
 
 # --- match helpers --------------------------------------------------------
@@ -337,21 +337,30 @@ async def _action_tag_conversation(
         )
 
 
-def _action_assign_to_user(
+async def _action_assign_to_user(
+    session: AsyncSession,
     *,
     conversation: Conversation,
     config: dict[str, Any],
+    rule_id: uuid.UUID,
 ) -> None:
-    """In-place mutation — caller commits. Resolving the target user
-    against `tbl_organization_members` is the operator's job at
-    config time; if they configured a stale id, the conversation
-    just shows an unknown assignee badge (the UI handles that)."""
+    """In-place mutation — caller commits. Assigns only a user that
+    ``eligible_assignees`` accepts for the conversation's org; anyone
+    else (left the org, login disabled, another org's user) leaves the
+    conversation unassigned so the assignment rules run next."""
     raw_id = (config or {}).get("user_id")
     if not isinstance(raw_id, str):
         return
     try:
         user_uuid = uuid.UUID(raw_id)
     except (TypeError, ValueError):
+        return
+    if not await eligible_assignees(session, org_id=conversation.org_id, user_uuids=[user_uuid]):
+        logger.warning(
+            "keyword_engine: assign_to_user skipped — user %s not eligible (rule %s)",
+            user_uuid,
+            rule_id,
+        )
         return
     conversation.assigned_to_id = user_uuid
 
@@ -418,7 +427,9 @@ async def dispatch_keyword_rules(
                     actor_id=None,
                 )
             elif action_type == KeywordActionType.assign_to_user:
-                _action_assign_to_user(conversation=conversation, config=config)
+                await _action_assign_to_user(
+                    session, conversation=conversation, config=config, rule_id=rule.id
+                )
             elif action_type == KeywordActionType.escalate_to_ai:
                 _action_escalate_to_ai(conversation)
         except WhatsAppNotConnected:

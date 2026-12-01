@@ -50,6 +50,7 @@ from src.app.core.conversations.adapters.email_threading import (
     extract_thread_keys,
 )
 from src.app.core.conversations.models import Conversation
+from src.app.core.conversations.service import eligible_assignees
 from src.app.core.email.mailgun import service as mailgun_service
 
 logger = logging.getLogger(__name__)
@@ -294,11 +295,18 @@ async def handle_forwarded_address(
     # Post-hoc: apply the endpoint's default_assignee to a FRESH
     # conversation. When the message threaded onto an existing
     # conversation, we leave the current assignee alone (the
-    # operator may already be triaging it).
+    # operator may already be triaging it). A default assignee who is
+    # no longer eligible for the conversation's org is skipped.
     # ------------------------------------------------------------------
     if message is not None and details.default_assignee_user_id is not None:
         conv = await session.get(Conversation, message.conversation_id)
-        if conv is not None and conv.assigned_to_id is None:
+        if (
+            conv is not None
+            and conv.assigned_to_id is None
+            and await eligible_assignees(
+                session, org_id=conv.org_id, user_uuids=[details.default_assignee_user_id]
+            )
+        ):
             conv.assigned_to_id = details.default_assignee_user_id
             await session.commit()
 
