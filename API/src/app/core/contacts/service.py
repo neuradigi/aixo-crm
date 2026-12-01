@@ -561,6 +561,7 @@ async def update_contact(
     contact_id: uuid.UUID,
     payload: ContactUpdate,
     org_id: uuid.UUID | None = None,
+    merge_custom_data: bool = False,
 ) -> Contact:
     """Partial update.
 
@@ -570,18 +571,34 @@ async def update_contact(
     ``contacts.write`` cannot reassign a contact to a user that isn't
     an active member of their own org (would otherwise leak referential
     integrity across tenants because ``tbl_users`` is org-agnostic).
+
+    ``custom_data`` normally REPLACES the stored object (the edit form
+    sends it whole). ``merge_custom_data=True`` (requires ``org_id``) is
+    for callers that set single keys (workflow steps): the contact is
+    loaded row-locked within ``org_id`` and the incoming keys are merged
+    into what is stored, so other keys survive and two concurrent merges
+    can't drop each other's key.
     """
-    contact = ensure_found(await data_access.get_contact(session, contact_id), entity="contact")
+    if merge_custom_data:
+        if org_id is None:
+            raise ValueError("merge_custom_data requires org_id")
+        locked = await data_access.lock_contacts(session, org_id=org_id, contact_ids=[contact_id])
+        contact = ensure_found(locked[0] if locked else None, entity="contact")
+    else:
+        contact = ensure_found(await data_access.get_contact(session, contact_id), entity="contact")
 
     before = _snapshot(contact)
     changes = payload.model_dump(exclude_unset=True)
 
     if "custom_data" in changes:
-        changes["custom_data"] = await validate_custom_data(
+        validated = await validate_custom_data(
             session,
             entity_type=_CONTACT_ENTITY,
             payload=changes["custom_data"] or {},
             require_all_required=False,
+        )
+        changes["custom_data"] = (
+            {**(contact.custom_data or {}), **validated} if merge_custom_data else validated
         )
 
     if "tags" in changes and changes["tags"] is not None:
@@ -1489,9 +1506,7 @@ async def stage_tag_delta(
     (bulk): those contacts are skipped and the rest are changed.
     """
     unique_ids = list(dict.fromkeys(contact_ids))
-    contacts = await data_access.lock_contacts(
-        session, org_id=org_id, contact_ids=unique_ids
-    )
+    contacts = await data_access.lock_contacts(session, org_id=org_id, contact_ids=unique_ids)
     if strict and len(contacts) != len(unique_ids):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="contact not found")
 

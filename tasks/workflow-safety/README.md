@@ -80,10 +80,20 @@ org-level Slack connection (secret stored encrypted, node picks a channel) — H
 and Zoho all work that way (unsourced); a raw webhook URL per node is a bearer secret copied
 into every workflow version and export.
 
-**D4. "Update field" merges and is limited.** Custom fields merge into the record's current
-`custom_data` (read → set one key → write) instead of replacing it. `field_path` must be
-`custom_data.<key>` or a column on a per-entity allowlist of user-editable fields; anything
-else → skip `validation_failed` (`field_not_editable`). (Step 2.)
+**D4. "Update field" merges and is limited (as built, step 2).**
+- **Merge in the owning service, row-locked:** `contacts.service.update_contact(merge_custom_data=True)`
+  and `leads.service.update_lead(merge_into_org=…)` load the record locked (`FOR UPDATE`, scoped to
+  the run's org) and merge the validated keys into the stored `custom_data`, so other keys survive
+  and two concurrent merges can't drop each other's key. Validation, audit and `*.updated` events
+  are unchanged. The edit form keeps replace semantics.
+- **Writable paths:** `custom_data.<key>` (the service rejects a key the org hasn't defined) or a
+  plain field of the entity's update schema; references (`*_id`), the whole `custom_data` object,
+  nested or empty keys and unknown paths → skip `field_not_editable` (no more silent drops).
+- **Update stage** goes through `leads.service.move_stage_for_lead` (status kept in sync, won/lost
+  stamped, `lead.status_changed`); a Lost stage needs `lost_reason`.
+- **Not done here (deliberately):** moving the chatbot save-target rules to a shared home — it
+  touches ~8 chatbot files; done with the builder rebuild, where the canvas field picker needs
+  one shared list anyway.
 
 **D5. Built-in workflows install as drafts for new orgs.** `auto_activate` becomes `False` on
 the three system defaults; existing orgs are untouched and the report gives SQL to list (and,

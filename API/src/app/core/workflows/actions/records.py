@@ -56,7 +56,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from src.app.core.workflows.actions import register_action
 from src.app.core.workflows.exceptions import ActionNotImplemented
@@ -148,21 +148,27 @@ def _resolve_target_lead_id(*, node: dict[str, Any], context: dict[str, Any]) ->
     return None
 
 
-def _apply_field_path(target: dict[str, Any], path: str, value: Any) -> None:
-    """Mutate ``target`` so ``target[<path>]`` becomes ``value``.
+_CUSTOM_DATA_PREFIX = "custom_data."
 
-    Supports the dot-prefixed ``custom_data.<key>`` shorthand by
-    splitting on the first dot — anything before becomes a top-level
-    column name on the target payload, anything after becomes a key
-    inside the custom_data dict.
+
+def _field_patch(path: str, value: Any, schema: type[BaseModel]) -> dict[str, Any] | None:
+    """The update payload that sets ``path`` to ``value``, or ``None``
+    when a workflow may not write that path.
+
+    Writable: ``custom_data.<key>`` (one custom field — the service
+    merges it and rejects a key the org hasn't defined), or a plain
+    field of the entity's update schema. References (``*_id`` — owner,
+    contact) and the whole ``custom_data`` object are not writable
+    here; an unknown path is refused rather than silently dropped.
     """
-    if path.startswith("custom_data."):
-        key = path[len("custom_data.") :]
-        cd = dict(target.get("custom_data") or {})
-        cd[key] = value
-        target["custom_data"] = cd
-        return
-    target[path] = value
+    if path.startswith(_CUSTOM_DATA_PREFIX):
+        key = path[len(_CUSTOM_DATA_PREFIX) :]
+        if not key or "." in key:
+            return None
+        return {"custom_data": {key: value}}
+    if path == "custom_data" or path.endswith("_id") or path not in schema.model_fields:
+        return None
+    return {path: value}
 
 
 def _classify_exception(exc: BaseException) -> tuple[str, str]:
@@ -207,8 +213,9 @@ async def _update_contact_field(session, *, run, step_run, node, context):
         return _result_skipped("validation_failed", reason="missing_field_path")
 
     new_value = _render(cfg.get("value"), context)
-    update_payload: dict[str, Any] = {}
-    _apply_field_path(update_payload, field_path, new_value)
+    update_payload = _field_patch(field_path, new_value, ContactUpdate)
+    if update_payload is None:
+        return _result_skipped("validation_failed", reason="field_not_editable")
 
     try:
         patch = ContactUpdate(**update_payload)
@@ -217,7 +224,11 @@ async def _update_contact_field(session, *, run, step_run, node, context):
 
     try:
         updated = await contacts_service.update_contact(
-            session, contact_id=contact_id, payload=patch
+            session,
+            contact_id=contact_id,
+            payload=patch,
+            org_id=run.org_id,
+            merge_custom_data="custom_data" in update_payload,
         )
     except Exception as exc:
         reason, msg = _classify_exception(exc)
@@ -246,8 +257,9 @@ async def _update_lead_field(session, *, run, step_run, node, context):
         return _result_skipped("validation_failed", reason="missing_field_path")
 
     new_value = _render(cfg.get("value"), context)
-    update_payload: dict[str, Any] = {}
-    _apply_field_path(update_payload, field_path, new_value)
+    update_payload = _field_patch(field_path, new_value, LeadUpdate)
+    if update_payload is None:
+        return _result_skipped("validation_failed", reason="field_not_editable")
 
     try:
         patch = LeadUpdate(**update_payload)
@@ -255,7 +267,12 @@ async def _update_lead_field(session, *, run, step_run, node, context):
         return _result_skipped("validation_failed", error=str(exc))
 
     try:
-        updated = await leads_service.update_lead(session, lead_id=lead_id, payload=patch)
+        updated = await leads_service.update_lead(
+            session,
+            lead_id=lead_id,
+            payload=patch,
+            merge_into_org=run.org_id if "custom_data" in update_payload else None,
+        )
     except Exception as exc:
         reason, msg = _classify_exception(exc)
         return _result_skipped(reason, error=msg)
@@ -270,11 +287,12 @@ async def _update_lead_field(session, *, run, step_run, node, context):
 
 
 async def _update_lead_stage(session, *, run, step_run, node, context):
-    """Convenience wrapper — mutates ``pipeline_stage`` so a single
-    operator-friendly node sets the pipeline + lets the leads
-    service's downstream stage-changed publisher fire."""
+    """Move the lead to ``pipeline_stage`` through the pipeline engine
+    (``leads.service.move_stage_for_lead``) — the same path as a kanban
+    drag: status kept in sync, won / lost stamped, activity logged,
+    ``lead.status_changed`` published. A Lost stage needs
+    ``lost_reason`` in the node config."""
     from src.app.core.leads import service as leads_service
-    from src.app.core.leads.schemas import LeadUpdate
 
     cfg = node.get("config") or {}
     lead_id = _resolve_target_lead_id(node=node, context=context)
@@ -286,12 +304,13 @@ async def _update_lead_stage(session, *, run, step_run, node, context):
         return _result_skipped("validation_failed", reason="missing_pipeline_stage")
 
     try:
-        patch = LeadUpdate(pipeline_stage=new_stage.strip())
-    except ValidationError as exc:
-        return _result_skipped("validation_failed", error=str(exc))
-
-    try:
-        updated = await leads_service.update_lead(session, lead_id=lead_id, payload=patch)
+        updated = await leads_service.move_stage_for_lead(
+            session,
+            lead_id=lead_id,
+            to_stage=new_stage.strip(),
+            user_id=getattr(run, "created_by_user_id", None),
+            lost_reason=cfg.get("lost_reason"),
+        )
     except Exception as exc:
         reason, msg = _classify_exception(exc)
         return _result_skipped(reason, error=msg)
@@ -299,7 +318,7 @@ async def _update_lead_stage(session, *, run, step_run, node, context):
     return _result_sent(
         {
             "lead_id": str(updated.id),
-            "pipeline_stage": new_stage,
+            "pipeline_stage": updated.pipeline_stage,
         }
     )
 

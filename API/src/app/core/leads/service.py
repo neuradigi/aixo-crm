@@ -466,6 +466,7 @@ async def update_lead(
     lead_id: uuid.UUID,
     payload: LeadUpdate,
     caller: Any | None = None,
+    merge_into_org: uuid.UUID | None = None,
 ) -> Lead:
     """Partial update.
 
@@ -476,8 +477,19 @@ async def update_lead(
     the same way GET does (no existence leak). Also asserts any
     incoming `assigned_to_id` belongs to an active member of the
     caller's org (cross-tenant guard, mirrors reassign_lead).
+
+    ``custom_data`` normally REPLACES the stored object (the edit form
+    sends it whole). ``merge_into_org`` switches to merge semantics for
+    callers that set single keys (workflow steps): the lead is loaded
+    row-locked within that org and the incoming keys are merged into
+    what is stored, so other keys survive and two concurrent merges
+    can't drop each other's key.
     """
-    if caller is not None:
+    if merge_into_org is not None:
+        lead = ensure_found(
+            await _da.lock_lead(session, org_id=merge_into_org, lead_id=lead_id), entity="lead"
+        )
+    elif caller is not None:
         lead = await get_lead_visible_to(session, caller=caller, lead_id=lead_id)
     else:
         lead = ensure_found(await get_lead(session, lead_id), entity="lead")
@@ -496,11 +508,14 @@ async def update_lead(
         )
 
     if "custom_data" in changes:
-        changes["custom_data"] = await validate_custom_data(
+        validated = await validate_custom_data(
             session,
             entity_type=_LEAD_ENTITY,
             payload=changes["custom_data"] or {},
             require_all_required=False,
+        )
+        changes["custom_data"] = (
+            {**(lead.custom_data or {}), **validated} if merge_into_org is not None else validated
         )
 
     for key, value in changes.items():
@@ -1021,7 +1036,7 @@ async def move_stage_for_lead(
     *,
     lead_id: uuid.UUID,
     to_stage: str,
-    user_id: uuid.UUID,
+    user_id: uuid.UUID | None,
     lost_reason: str | None = None,
     lost_reason_other: str | None = None,
     won_value: Any = None,

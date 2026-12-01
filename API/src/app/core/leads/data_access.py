@@ -51,6 +51,20 @@ async def get_lead_by_id(session: AsyncSession, lead_id: uuid.UUID) -> Lead | No
     return result.scalar_one_or_none()
 
 
+async def lock_lead(session: AsyncSession, *, org_id: uuid.UUID, lead_id: uuid.UUID) -> Lead | None:
+    """Load and row-lock one of ``org_id``'s leads so a merge into its
+    ``custom_data`` works from a snapshot no concurrent writer can
+    move. ``populate_existing`` refreshes a row already in the
+    session's identity map."""
+    result = await session.execute(
+        select(Lead)
+        .where(Lead.org_id == org_id, Lead.id == lead_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
+
+
 async def count_leads_with_where(
     session: AsyncSession,
     *,
@@ -324,6 +338,7 @@ def build_keyset_clause(
 
 __all__ = [
     "build_keyset_clause",
+    "lock_lead",
     "bulk_delete_leads_by_ids",
     "contact_exists_in_org",
     "count_leads_with_where",

@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy import text as sql_text
 
 from src.app.core.contacts.models import Contact
+from src.app.core.custom_fields.models import CustomFieldDefinition, FieldSource, FieldType
 from src.app.core.leads.models import Lead, LeadStatus
 from src.app.core.tasks.models import Task
 from src.app.core.workflows.actions import (
@@ -34,6 +35,7 @@ from src.app.core.workflows.actions import (
 )
 from src.app.core.workflows.exceptions import ActionNotImplemented
 from src.app.shared.context import RequestContext, reset_context, set_context
+from tests.test_leads_crud import _seed_leads_pipeline
 
 pytestmark = pytest.mark.asyncio
 
@@ -224,7 +226,7 @@ async def test_update_lead_field_happy(test_db, org_id):
     }
     context = {
         "contact": None,
-        "trigger_payload": {"source": "AdWords-Diwali"},
+        "trigger_payload": {"source": "google_ads"},
         "run_state": {},
     }
 
@@ -242,10 +244,11 @@ async def test_update_lead_field_happy(test_db, org_id):
 
     assert result.skip_reason is None
     refreshed = (await test_db.execute(select(Lead).where(Lead.id == lead.id))).scalar_one()
-    assert refreshed.source == "AdWords-Diwali"
+    assert refreshed.source == "google_ads"
 
 
 async def test_update_lead_stage_happy(test_db, org_id):
+    await _seed_leads_pipeline(org_id)
     contact_id = await _make_contact(test_db, org_id=org_id)
     lead = await _make_lead(test_db, org_id=org_id, contact_id=contact_id)
     run = _run_for(org_id, contact_id=contact_id)
@@ -253,7 +256,7 @@ async def test_update_lead_stage_happy(test_db, org_id):
     node = {
         "id": "us",
         "type": "record.update_lead_stage",
-        "config": {"pipeline_stage": "negotiation", "lead_id": str(lead.id)},
+        "config": {"pipeline_stage": "won", "lead_id": str(lead.id)},
     }
 
     token = set_context(RequestContext(org_id=org_id))
@@ -273,8 +276,142 @@ async def test_update_lead_stage_happy(test_db, org_id):
         reset_context(token)
 
     assert result.skip_reason is None
-    refreshed = (await test_db.execute(select(Lead).where(Lead.id == lead.id))).scalar_one()
-    assert refreshed.pipeline_stage == "negotiation"
+    lead_id = lead.id
+    test_db.expire_all()
+    refreshed = (await test_db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one()
+    assert refreshed.pipeline_stage == "won"
+    # The pipeline engine keeps status in sync — a plain field write didn't.
+    assert refreshed.status == LeadStatus.won
+
+
+async def test_update_lead_stage_to_lost_needs_a_reason(test_db, org_id):
+    await _seed_leads_pipeline(org_id)
+    contact_id = await _make_contact(test_db, org_id=org_id)
+    lead = await _make_lead(test_db, org_id=org_id, contact_id=contact_id)
+    node = {
+        "id": "us",
+        "type": "record.update_lead_stage",
+        "config": {"pipeline_stage": "lost", "lead_id": str(lead.id)},
+    }
+
+    result = await _run_step(test_db, org_id, node, _run_for(org_id, contact_id=contact_id))
+
+    assert result.skip_reason == "validation_failed"
+
+
+# ---------------------------------------------------------------------------
+# Update field — custom fields merge; only writable paths
+# ---------------------------------------------------------------------------
+
+
+async def _define_custom_fields(test_db, org_id, entity_type: str, *keys: str) -> None:
+    for key in keys:
+        test_db.add(
+            CustomFieldDefinition(
+                org_id=org_id,
+                entity_type=entity_type,
+                field_key=key,
+                field_label=key.title(),
+                field_type=FieldType.text,
+                source=FieldSource.user,
+            )
+        )
+    await test_db.commit()
+
+
+async def _run_step(test_db, org_id, node, run):
+    handler = resolve_action(node["type"])
+    token = set_context(RequestContext(org_id=org_id))
+    try:
+        return await handler(
+            test_db,
+            run=run,
+            step_run=_FakeStepRun(),
+            node=node,
+            context={"contact": None, "trigger_payload": {}, "run_state": {}},
+        )
+    finally:
+        reset_context(token)
+
+
+async def test_update_contact_custom_field_keeps_the_other_custom_fields(test_db, org_id):
+    await _define_custom_fields(test_db, org_id, "contact", "visa_type", "visa_expiry")
+    contact_id = await _make_contact(test_db, org_id=org_id)
+    await test_db.execute(
+        sql_text("UPDATE tbl_contacts SET custom_data = :cd WHERE id = :id"),
+        {"cd": '{"visa_type": "work"}', "id": str(contact_id)},
+    )
+    await test_db.commit()
+    node = {
+        "id": "uc",
+        "type": "record.update_contact_field",
+        "config": {"field_path": "custom_data.visa_expiry", "value": "2027-01-31"},
+    }
+
+    result = await _run_step(test_db, org_id, node, _run_for(org_id, contact_id=contact_id))
+
+    assert result.skip_reason is None
+    test_db.expire_all()
+    refreshed = (
+        await test_db.execute(select(Contact).where(Contact.id == contact_id))
+    ).scalar_one()
+    assert refreshed.custom_data == {"visa_type": "work", "visa_expiry": "2027-01-31"}
+
+
+async def test_update_lead_custom_field_keeps_the_other_custom_fields(test_db, org_id):
+    await _define_custom_fields(test_db, org_id, "lead", "budget_band", "callback_slot")
+    contact_id = await _make_contact(test_db, org_id=org_id)
+    lead = await _make_lead(test_db, org_id=org_id, contact_id=contact_id)
+    lead_id = lead.id
+    lead.custom_data = {"budget_band": "high"}
+    await test_db.commit()
+    node = {
+        "id": "ul",
+        "type": "record.update_lead_field",
+        "config": {
+            "field_path": "custom_data.callback_slot",
+            "value": "evening",
+            "lead_id": str(lead_id),
+        },
+    }
+
+    result = await _run_step(test_db, org_id, node, _run_for(org_id, contact_id=contact_id))
+
+    assert result.skip_reason is None
+    test_db.expire_all()
+    refreshed = (await test_db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one()
+    assert refreshed.custom_data == {"budget_band": "high", "callback_slot": "evening"}
+
+
+async def test_update_field_refuses_an_undefined_custom_field(test_db, org_id):
+    contact_id = await _make_contact(test_db, org_id=org_id)
+    node = {
+        "id": "uc",
+        "type": "record.update_contact_field",
+        "config": {"field_path": "custom_data.not_defined", "value": "x"},
+    }
+
+    result = await _run_step(test_db, org_id, node, _run_for(org_id, contact_id=contact_id))
+
+    assert result.skip_reason == "validation_failed"
+
+
+@pytest.mark.parametrize(
+    "field_path",
+    ["org_id", "assigned_to_id", "custom_data", "custom_data.", "custom_data.a.b", "no_such_field"],
+)
+async def test_update_field_refuses_paths_a_workflow_may_not_write(test_db, org_id, field_path):
+    contact_id = await _make_contact(test_db, org_id=org_id)
+    node = {
+        "id": "uc",
+        "type": "record.update_contact_field",
+        "config": {"field_path": field_path, "value": "x"},
+    }
+
+    result = await _run_step(test_db, org_id, node, _run_for(org_id, contact_id=contact_id))
+
+    assert result.skip_reason == "validation_failed"
+    assert result.output["reason"] == "field_not_editable"
 
 
 # ---------------------------------------------------------------------------
