@@ -219,10 +219,13 @@ async def start_run(
     trigger_event_id: str | None,
     trigger_payload: dict[str, Any] | None = None,
     dry_run: bool = False,
+    entity: tuple[str, uuid.UUID] | None = None,
 ) -> WorkflowRun | DryRunResult:
     """Enrol a contact into a workflow. Inserts the run row pointed
     at the trigger node + enqueues the first :func:`process_step`
-    Celery dispatch.
+    Celery dispatch. ``entity`` is the lead / invoice the triggering
+    event is about, already checked to exist in the workflow's org
+    (``trigger_handlers``) — stop rules end only that record's runs.
 
     Raises :class:`ValueError` when the workflow's graph has no
     trigger node (the Step-2 validator should have caught this on
@@ -255,6 +258,8 @@ async def start_run(
         current_node_id=trigger_node["id"],
         next_step_at=now,
         dispatched_at=now,
+        entity_type=entity[0] if entity else None,
+        entity_id=entity[1] if entity else None,
         state={},
         chain_depth=0 if parent_depth is None else parent_depth + 1,
     )

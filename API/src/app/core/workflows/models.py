@@ -344,6 +344,7 @@ class Workflow(Base, TenantScoped):
             "org_id",
             "status",
         ),
+        CheckConstraint("jsonb_typeof(stop_rules) = 'array'", name="ck_workflows_stop_rules_array"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -441,6 +442,12 @@ class Workflow(Base, TenantScoped):
         ARRAY(Text),
         nullable=False,
         server_default=sql_text("ARRAY[]::text[]"),
+    )
+    # workflow-sequences Step 7 — "stop this sequence when…" rule keys
+    # (``core.workflows.stop_rules.RULES``), checked against the trigger
+    # on every save.
+    stop_rules: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=sql_text("'[]'::jsonb")
     )
     # Step 19 — list-page mini-stats. Refreshed every 5 minutes by
     # ``tasks.refresh_workflow_cached_counters``; the full analytics
@@ -547,6 +554,20 @@ class WorkflowRun(Base, TenantScoped):
             "claimed_at",
             postgresql_where=sql_text("status = 'running'"),
         ),
+        # Stop rules: find a lead's / invoice's / contact's active runs.
+        Index(
+            "ix_workflow_runs_active_entity",
+            "org_id",
+            "entity_type",
+            "entity_id",
+            postgresql_where=sql_text("status IN ('pending', 'running', 'paused')"),
+        ),
+        Index(
+            "ix_workflow_runs_active_contact",
+            "org_id",
+            "contact_id",
+            postgresql_where=sql_text("status IN ('pending', 'running', 'paused')"),
+        ),
         CheckConstraint(
             "status <> 'pending' OR next_step_at IS NOT NULL",
             name="ck_workflow_runs_pending_has_due_time",
@@ -600,6 +621,15 @@ class WorkflowRun(Base, TenantScoped):
     # queue for its current due time (the sweep's dispatch lease).
     # Cleared when the run parks on a wait.
     dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # workflow-sequences Step 7 — the lead / invoice a run started by a
+    # core ``lead.*`` / ``invoice.*`` event is about (checked to exist in
+    # the run's org), so stop rules end only that record's runs. No FK:
+    # a deleted record is caught by the pre-send check.
+    entity_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    entity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # Fixed code for a run that didn't finish naturally — ``stop:<rule>``,
+    # ``archived``, ``removed_by_workflow``, … (shown in run history).
+    end_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # tasks/workflow-builder-contract D6 — workflow hops that led to this
     # run (0 = started by a person, a schedule or an outside event).

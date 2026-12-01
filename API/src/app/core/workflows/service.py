@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.permissions.service import role_has_permission
 from src.app.core.workflows import data_access as _da
+from src.app.core.workflows import stop_rules
 from src.app.core.workflows._croniter_timeout import (
     RecurrenceTimeout,
     run_with_timeout,
@@ -103,6 +104,17 @@ def _extract_event_types(graph: WorkflowGraph) -> list[str]:
     return out
 
 
+def _checked_stop_rules(rules: list[str], graph: WorkflowGraph) -> list[str]:
+    """``rules`` checked against the graph's trigger (workflow-sequences
+    Step 7) — a "lead lost" rule needs a lead trigger, etc. Raises
+    :class:`InvalidGraph` (422) with a user-facing reason."""
+    trigger_event_type = next(iter(_extract_event_types(graph)), None)
+    try:
+        return stop_rules.validate(rules, trigger_event_type=trigger_event_type)
+    except stop_rules.InvalidStopRules as exc:
+        raise InvalidGraph(f"Stop rules: {exc}") from exc
+
+
 def _is_marketing_locked(workflow: Workflow) -> bool:
     """Active marketing workflows lock against edits. Operator
     pauses + edits + reactivates so an in-flight enrolment doesn't
@@ -152,6 +164,7 @@ async def create_workflow(
         goal_node_id=payload.goal_node_id,
         cost_per_run_cents=payload.cost_per_run_cents,
         enabled_event_types=_extract_event_types(payload.graph),
+        stop_rules=_checked_stop_rules(list(payload.stop_rules), payload.graph),
         created_by_user_id=user_id,
         updated_by_user_id=user_id,
     )
@@ -423,6 +436,14 @@ async def update_workflow(
             await _ensure_step_permissions(
                 session, graph=new_graph_obj, caller_role_id=caller_role_id
             )
+
+    # Stop rules must still fit the trigger when either changes.
+    new_rules = changes.get("stop_rules")
+    if new_rules is not None or new_graph_obj is not None:
+        workflow.stop_rules = _checked_stop_rules(
+            list(new_rules if new_rules is not None else workflow.stop_rules or []),
+            new_graph_obj or WorkflowGraph.model_validate(workflow.graph or {}),
+        )
 
     # Apply scalar fields.
     #
@@ -864,6 +885,7 @@ async def export_workflow(
         "is_marketing": bool(workflow.is_marketing),
         "goal_node_id": workflow.goal_node_id,
         "cost_per_run_cents": int(workflow.cost_per_run_cents or 0),
+        "stop_rules": list(workflow.stop_rules or []),
         "schema_version": 1,
     }
 

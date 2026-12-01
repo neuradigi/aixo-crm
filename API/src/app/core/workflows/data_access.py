@@ -33,6 +33,7 @@ from src.app.core.workflows.models import (
     WorkflowStepRunStatus,
     WorkflowVersion,
 )
+from src.app.core.workflows.stop_rules import STOP_REASON_PREFIX
 
 # --- workflow reads ------------------------------------------------------
 
@@ -745,6 +746,7 @@ async def find_existing_run(
     contact_id: uuid.UUID | None,
     since_started_at: datetime | None = None,
     trigger_event_id: str | None = None,
+    entity: tuple[str, uuid.UUID] | None = None,
 ) -> WorkflowRun | None:
     """Re-enrollment + idempotency dedupe query.
 
@@ -755,28 +757,40 @@ async def find_existing_run(
         event hit this branch and refuse the duplicate enrolment
         regardless of re-enrollment rule.
       * ``since_started_at`` set: re-enrollment ``daily`` mode —
-        find any run for ``(workflow_id, contact_id)`` started on
-        or after the supplied boundary.
-      * Neither: re-enrollment ``once`` mode — any prior run for
-        ``(workflow_id, contact_id)`` that isn't ``canceled``.
+        find any run for the key started on or after the boundary.
+      * Neither: re-enrollment ``once`` mode — any prior run for the
+        key that isn't ``canceled``.
 
-    ``canceled`` runs never block re-enrollment per the Step-5
-    spec ("future-version-publishes-re-enrollment-eligible-contacts
-    pattern").
+    The key is ``(workflow_id, entity)`` when ``entity`` is given (a
+    lead-triggered workflow runs once per lead — workflow-sequences
+    O1), else ``(workflow_id, contact_id)``.
+
+    ``canceled`` runs don't block re-enrollment per the Step-5 spec
+    ("future-version-publishes-re-enrollment-eligible-contacts
+    pattern") — except runs a stop rule ended: a lost lead or an
+    unsubscribed customer doesn't start over.
     """
     stmt = select(WorkflowRun).where(WorkflowRun.workflow_id == workflow_id)
 
     if trigger_event_id is not None:
         stmt = stmt.where(WorkflowRun.trigger_event_id == trigger_event_id)
     else:
-        if contact_id is None:
+        if entity is not None:
+            stmt = stmt.where(
+                WorkflowRun.entity_type == entity[0], WorkflowRun.entity_id == entity[1]
+            )
+        elif contact_id is None:
             # Without a contact_id and without a trigger_event_id
             # there's no dedupe key — treat as "no prior run".
             stmt = stmt.where(WorkflowRun.contact_id.is_(None))
         else:
             stmt = stmt.where(WorkflowRun.contact_id == contact_id)
-        # Canceled runs do not block re-enrollment.
-        stmt = stmt.where(WorkflowRun.status != WorkflowRunStatus.canceled)
+        stmt = stmt.where(
+            or_(
+                WorkflowRun.status != WorkflowRunStatus.canceled,
+                WorkflowRun.end_reason.startswith(STOP_REASON_PREFIX),
+            )
+        )
         if since_started_at is not None:
             stmt = stmt.where(WorkflowRun.started_at >= since_started_at)
 

@@ -57,6 +57,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.app.core.events import bus as events_bus
 from src.app.core.events.conditions import evaluate_safe
 from src.app.core.workflows import data_access as _da
+from src.app.core.workflows import stop_rules
 from src.app.core.workflows.models import (
     Workflow,
     WorkflowReEnrollmentRule,
@@ -177,6 +178,7 @@ async def _on_event(envelope: dict[str, Any]) -> None:
                     contact_id=contact_id,
                     trigger_event_id=event_id_str,
                     trigger_payload=trigger_payload,
+                    event_type=event_type,
                 )
             except Exception:
                 logger.exception(
@@ -194,13 +196,24 @@ async def _maybe_start_run(
     contact_id: uuid.UUID | None,
     trigger_event_id: str | None,
     trigger_payload: dict[str, Any],
+    event_type: str | None = None,
 ) -> None:
     """Re-enrollment + idempotency gate. Calls
     :func:`core.workflows.engine.start_run` when the gate opens;
     otherwise logs the refusal at INFO so operators can trace
     "why didn't my workflow fire?" via the Step 19 diagnostics
-    surface."""
+    surface.
+
+    A run started by a core ``lead.*`` / ``invoice.*`` event records
+    that record (workflow-sequences Step 7); a lead-triggered
+    workflow's "once" / "daily" rule then counts per lead, so a
+    person's second lead gets its own sequence (owner decision O1)."""
     from src.app.core.workflows import engine
+
+    entity = await _resolve_entity(
+        session, org_id=workflow.org_id, event_type=event_type, payload=trigger_payload
+    )
+    dedupe_entity = entity if entity and entity[0] == stop_rules.ENTITY_LEAD else None
 
     # 1) Idempotency on (workflow_id, trigger_event_id) — replays
     # of the same publish drop here. Wins over re-enrollment
@@ -230,6 +243,7 @@ async def _maybe_start_run(
                 session,
                 workflow_id=workflow.id,
                 contact_id=contact_id,
+                entity=dedupe_entity,
             )
             if existing is not None:
                 logger.info(
@@ -247,6 +261,7 @@ async def _maybe_start_run(
                 workflow_id=workflow.id,
                 contact_id=contact_id,
                 since_started_at=today_utc_midnight,
+                entity=dedupe_entity,
             )
             if existing is not None:
                 logger.info(
@@ -263,7 +278,33 @@ async def _maybe_start_run(
         contact_id=contact_id,
         trigger_event_id=trigger_event_id,
         trigger_payload=trigger_payload,
+        entity=entity,
     )
+
+
+async def _resolve_entity(
+    session,
+    *,
+    org_id: uuid.UUID,
+    event_type: str | None,
+    payload: dict[str, Any],
+) -> tuple[str, uuid.UUID] | None:
+    """The lead / invoice a core event is about, only when that record
+    exists in ``org_id`` — an id in the payload is never trusted on its
+    own (``custom.*`` events never get one)."""
+    ref = stop_rules.entity_ref(event_type, payload)
+    if ref is None:
+        return None
+    kind, record_id = ref
+    if kind == stop_rules.ENTITY_LEAD:
+        from src.app.core.leads import data_access as leads_da
+
+        record = await leads_da.get_lead_by_id(session, record_id)
+    else:
+        from src.app.core.billing import data_access as billing_da
+
+        record = await billing_da.get_invoice_by_id(session, record_id)
+    return ref if record is not None and record.org_id == org_id else None
 
 
 def _trigger_conditions_match(workflow: Workflow, payload: dict[str, Any]) -> bool:

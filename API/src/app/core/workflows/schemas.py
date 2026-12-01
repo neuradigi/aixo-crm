@@ -144,6 +144,17 @@ class WorkflowGraph(BaseModel):
 
 _WorkflowStatusLiteral = Literal["draft", "active", "paused", "archived"]
 _ReEnrollmentLiteral = Literal["once", "daily", "never"]
+#: Keys of ``core.workflows.stop_rules.RULES`` — kept literal here so a
+#: request with any other value is a 422 before the service runs.
+_StopRuleKey = Literal[
+    "lead_won",
+    "lead_lost",
+    "lead_worked",
+    "meeting_booked",
+    "invoice_paid",
+    "replied",
+    "email_bounced",
+]
 _ABWinnerMetricLiteral = Literal["goal_conversion", "reply_rate", "open_rate", "custom"]
 
 
@@ -161,6 +172,9 @@ class WorkflowCreate(BaseModel):
     graph: WorkflowGraph = Field(default_factory=WorkflowGraph)
     goal_node_id: str | None = Field(default=None, max_length=64)
     cost_per_run_cents: int = Field(default=0, ge=0)
+    # workflow-sequences — "stop this sequence when…" rule keys; checked
+    # against the trigger by the service (``stop_rules.validate``).
+    stop_rules: list[_StopRuleKey] = Field(default_factory=list, max_length=8)
 
 
 class WorkflowUpdate(BaseModel):
@@ -180,6 +194,7 @@ class WorkflowUpdate(BaseModel):
     graph: WorkflowGraph | None = None
     goal_node_id: str | None = Field(default=None, max_length=64)
     cost_per_run_cents: int | None = Field(default=None, ge=0)
+    stop_rules: list[_StopRuleKey] | None = Field(default=None, max_length=8)
     # Step 17 — operator-supplied description of the change, lands on
     # the new ``tbl_workflow_versions`` row + drives the version-
     # history drawer's column.
@@ -223,6 +238,7 @@ class WorkflowRead(ORMModel):
     goal_node_id: str | None
     cost_per_run_cents: int
     enabled_event_types: list[str]
+    stop_rules: list[str] = Field(default_factory=list)
     ab_sibling_id: uuid.UUID | None
     # Step 18 — A/B-test columns; surfaced so the canvas banner +
     # comparison page can render without a second round-trip.
@@ -409,6 +425,7 @@ class WorkflowExport(BaseModel):
     is_marketing: bool = True
     goal_node_id: str | None = None
     cost_per_run_cents: int = 0
+    stop_rules: list[_StopRuleKey] = Field(default_factory=list, max_length=8)
     schema_version: int = Field(default=1, ge=1, le=1)
 
 

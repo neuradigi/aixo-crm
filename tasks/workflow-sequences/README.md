@@ -5,8 +5,8 @@
 >
 > **Revised 2026-12-01 after the Part C reviewer gate** (Attacker · Architect · Absence). The owner
 > accepted the fixes listed in the review summary ("ok, start"); disagreements are recorded under
-> Decisions. Two owner choices are still open and are asked again before the step that needs them:
-> **O1** (one person, two leads — before Step 7) and **O2** (existing orgs' seeds — before Step 12).
+> Decisions. One owner choice is still open and is asked again before the step that needs it:
+> **O2** (existing orgs' seeds — before Step 12). O1 was decided before Step 7.
 
 Owner request (2026-12-01): the seeded **"New Customer Welcome (5-touch over 30 days)"** workflow
 should really send its day 1 / 3 / 7 / 30 messages; a sequence must **stop for a person when their
@@ -23,10 +23,9 @@ Owner decisions (2026-12-01, in conversation):
 - The **cron expression** option confuses users — hide it.
 - Start with the scheduler fixes (A, B); seeds last.
 
-Open owner choices:
-- **O1 — one person, two leads, both enter the same sequence.** Recommended: one sequence per lead,
-  and the same email never goes to the same person twice on the same day. Alternative: one
-  sequence per person.
+Owner choices:
+- **O1 — decided (owner, 2026-12-01): one sequence per lead**, and the same email never goes to the
+  same person twice on the same day.
 - **O2 — existing orgs' installed seeds.** Builder D17 says installed copies are not rewritten (SQL in
   the report). Recommended here: upgrade only untouched **draft** copies of the four sequences (drafts
   never run, so nothing live changes); SQL to list the dead ones, owner decides.
@@ -128,7 +127,8 @@ first occurrence; invalid zone → UTC + log) used by waits **and** the quiet-ho
 reads the org timezone once per park.
 
 **D — "Stop when", goals, and pause holds.**
-- `tbl_workflows.stop_events` JSONB list on the row (builder D10), carried by clone / export / import;
+- `tbl_workflows.stop_rules` JSONB list of rule keys on the row (builder D10), carried by clone /
+  export / import;
   validated at save **and** intersected with the allowlist at runtime (exact match, never `custom.*`,
   unique, ≤ 8). Allowlist, each with an outcome:
 
@@ -150,8 +150,10 @@ reads the org timezone once per park.
   `archived`, `removed_by_workflow`, `interrupted`, limits). Guarded backfill of active runs from
   `trigger_payload` (UUID regex + trigger type, never a bare cast). Partial indexes
   `(org_id, entity_type, entity_id)` and `(org_id, contact_id)` on active statuses.
-- **Enrolment key** (O1): dedupe and "once" on `(workflow, entity)` when the run has one, else
-  `(workflow, contact)`; runs ended by a stop still count as enrolled.
+- **Enrolment key** (O1): a **lead**-triggered workflow's "once" / "daily" counts per lead; every
+  other workflow per person — an invoice-triggered Welcome must not restart on each paid invoice
+  (per-invoice reminders use "never"; the event's own id already blocks duplicates). Runs ended by a
+  stop rule still count as enrolled.
 - **Stopping**: in `_on_event`, before enrolment, one `cancel_active_runs` statement (filtered by the
   server-resolved `org_id`) ends matching `pending · running · paused` runs with the option's outcome.
   The same DAL function serves archive and `remove_from_workflow` (which learns `paused`).
@@ -184,7 +186,7 @@ per org at seed **and** clone time. Template seeds are one data-driven list in
 | New Customer Welcome | `invoice.paid`, once | D0 welcome (1 h after payment, after the receipt preset), D1 getting started, D3 tips, D7 how's it going, D30 review request | — (opt-out gate) |
 | New Lead Nurture (replaces Hot Lead Nurture) | `lead.created`, `source ≠ bulk_import` | D1, D3, D7 (D0 is the Lead Confirmation preset) | won (goal), lost, replied, meeting booked (goal) |
 | Stale Lead Recovery | `lead.stale_30d` | D60, D90 (D30 is the Lead Stale 30d preset) | won, lost, replied, lead worked |
-| Invoice Payment Reminders | `invoice.overdue_7d` | D14, D30 (D7 is the Invoice Overdue 7d preset); transactional templates; copy names the invoice number, never an amount | invoice paid (goal) |
+| Invoice Payment Reminders | `invoice.overdue_7d`, re-enrol never | D14, D30 (D7 is the Invoice Overdue 7d preset); transactional templates; copy names the invoice number, never an amount | invoice paid (goal) |
 
 Gallery + new-org seeding keeps Lead Auto-Triage and Deal Won Alert (builder D17: Notify user,
 draft). **Removed** (trigger never fires, or duplicates another): Quote Follow-Up, Quote Thank-You,
@@ -338,7 +340,7 @@ Welcome D7/D30), Team Onboarding, Daily Digest. Existing orgs: per **O2**.
 | 3 | B — quiet hours hold on the node; category from the template | backend |
 | 4 | E + G — wait validator + shared type names + editor default; schedule modal | backend + frontend |
 | 5 + 6 | F — wait modes: `local_time` + `wait_timing` (shared with quiet hours / the validator), engine park, editor mode picker — done together (owner, 2026-12-01) | backend + frontend |
-| 7 | D — data: `stop_events`, run entity + `end_reason`, indexes, guarded backfill, allowlist, enrolment key (O1) | backend |
+| 7 | D — data: `stop_rules`, run entity + `end_reason`, indexes, guarded backfill, allowlist, enrolment key (O1) | backend |
 | 8 | D — `transition_run` / `cancel_active_runs`, stop on event with outcomes, archive, remove-from-workflow | backend |
 | 9 | D — live record in context, pre-send checks, `duplicate_today` (O1), pause holds / resume / sweep release | backend |
 | 10 | D — "Stop when" picker, run-history reasons, pause copy, removed-step warning | frontend + small backend |
@@ -346,5 +348,5 @@ Welcome D7/D30), Team Onboarding, Daily Digest. Existing orgs: per **O2**.
 | 12 | C — existing orgs (O2) | backend |
 
 Order: 1 → 2 → 3 before anything that waits or sends late; 5 before 11 (seeds use `days_at_time`);
-7–9 before 11 (seeds set `stop_events`). Migration numbers follow whatever is head when each step
+7–9 before 11 (seeds set `stop_rules`). Migration numbers follow whatever is head when each step
 lands (currently `0251`).

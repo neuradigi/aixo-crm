@@ -758,6 +758,7 @@ async def clone_workflow_endpoint(
             graph=WorkflowGraph.model_validate(source.graph),
             goal_node_id=source.goal_node_id,
             cost_per_run_cents=source.cost_per_run_cents,
+            stop_rules=list(source.stop_rules or []),
         )
         clone = await workflows_service.create_workflow(
             db,
@@ -1083,6 +1084,7 @@ async def import_workflow_endpoint(
         graph=body.graph,
         goal_node_id=body.goal_node_id,
         cost_per_run_cents=body.cost_per_run_cents,
+        stop_rules=body.stop_rules,
     )
     try:
         workflow, cleared = await workflows_service.import_workflow(
