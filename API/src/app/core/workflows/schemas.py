@@ -370,9 +370,8 @@ class RollbackRequest(BaseModel):
 
 class WorkflowExport(BaseModel):
     """Schema for the portable JSON export. Internal UUIDs (template
-    references, contact ids) are kept verbatim — the importer
-    remaps unknown references to ``null`` so the new draft surfaces
-    the missing-template validation marker per the Step-15 editor.
+    references, user ids, …) are kept verbatim — the importer clears
+    the ones not found in the importing organization and lists them.
 
     ``schema_version`` is 1 today. If we evolve the graph shape, the
     importer will need a per-version migration step before persisting.
@@ -399,6 +398,22 @@ class WorkflowImportRequest(BaseModel):
     json_body: WorkflowExport = Field(..., alias="json")
     target_folder_id: uuid.UUID | None = Field(default=None)
     name: str | None = Field(default=None, max_length=120)
+
+
+class ClearedSetting(BaseModel):
+    """A step setting the importer emptied: the id it held isn't in this
+    organization (``tasks/workflow-builder-contract`` D4)."""
+
+    node_id: str
+    step: str
+    setting: str
+
+
+class WorkflowImportResult(WorkflowRead):
+    """`POST /workflows/import` response — the new draft, plus what had
+    to be cleared so the user knows which steps to pick again."""
+
+    cleared: list[ClearedSetting] = Field(default_factory=list)
 
 
 # --- Step 18: A/B testing ----------------------------------------------

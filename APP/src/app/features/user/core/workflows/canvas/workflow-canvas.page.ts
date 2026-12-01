@@ -33,6 +33,7 @@ import { ScheduleConfigModalComponent } from './schedule-config-modal.component'
 import { SchedulesDrawerComponent } from './schedules-drawer.component';
 import { VersionHistoryDrawerComponent } from './version-history-drawer.component';
 import {
+  ClearedSetting,
   Schedule,
   WorkflowExportBody,
   WorkflowGraph,
@@ -79,6 +80,13 @@ type PendingEdge = {
 };
 
 const AUTOSAVE_INTERVAL_MS = 30_000;
+
+/** "Not in this organization: Assign (user), Welcome (template_id) +2 more". */
+function clearedSummary(cleared: ClearedSetting[]): string {
+  const shown = cleared.slice(0, 3).map((c) => `${c.step} (${c.setting})`);
+  const more = cleared.length > 3 ? ` +${cleared.length - 3} more` : '';
+  return `Not in this organization: ${shown.join(', ')}${more}`;
+}
 
 @Component({
   selector: 'app-workflow-canvas',
@@ -725,6 +733,12 @@ export class WorkflowCanvasPageComponent {
           this.importBusy.set(false);
           this.showImportModal.set(false);
           this.router.navigate(['/user/workflows', workflow.id]);
+          if (workflow.cleared.length > 0) {
+            this.toast.warn('Imported — some steps need picking again', {
+              subtitle: clearedSummary(workflow.cleared),
+              durationMs: 10000,
+            });
+          }
         },
         error: (err: HttpErrorResponse) => {
           this.importBusy.set(false);

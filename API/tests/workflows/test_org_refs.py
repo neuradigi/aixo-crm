@@ -1,7 +1,7 @@
 """Every id a step holds belongs to the company (`tasks/workflow-builder-contract`
-step 4a, D4): config fields typed with an id kind are found without a hand-kept
-list, checked with one query per kind when a workflow goes live, and left alone
-by drafts."""
+steps 4a / 4b, D4): config fields typed with an id kind are found without a
+hand-kept list, checked with one query per kind when a workflow goes live, left
+alone by drafts, and cleared (and listed) by import."""
 
 from __future__ import annotations
 
@@ -22,7 +22,11 @@ from src.app.core.workflows.actions import (
     unregister_action,
 )
 from src.app.core.workflows.exceptions import InvalidGraph
-from src.app.core.workflows.graph_service import ID_FILTERS, validate_graph_with_db
+from src.app.core.workflows.graph_service import (
+    ID_FILTERS,
+    clear_foreign_ids,
+    validate_graph_with_db,
+)
 from src.app.core.workflows.models import Workflow, WorkflowStatus
 from src.app.core.workflows.schemas import GraphEdge, GraphNode, WorkflowGraph
 from tests.test_conversation_assignee_scope import _make_member, _make_org
@@ -59,14 +63,25 @@ def _graph(config: dict) -> WorkflowGraph:
     )
 
 
+def _refs_node(graph: WorkflowGraph) -> GraphNode:
+    return next(node for node in graph.nodes if node.id == "n1")
+
+
 # --- finding ids -------------------------------------------------------------------
 
 
-def test_finds_single_optional_list_and_nested_ids():
-    a, b, c, d = (uuid.uuid4() for _ in range(4))
-    config = _RefsConfig(user=a, roles=[b], rows=[_Row(owner=c)], template=d, note="x")
+def test_finds_single_optional_list_and_nested_ids_in_saved_config():
+    a, b, c, d = (str(uuid.uuid4()) for _ in range(4))
+    config = {
+        "user": a,
+        "roles": [b],
+        "workflow": "{{trigger.workflow_id}}",
+        "template": d,
+        "rows": [{"owner": c}],
+        "note": "x",
+    }
 
-    assert list(iter_org_refs(config)) == [
+    assert [(r.field, r.kind, str(r.value)) for r in iter_org_refs(_RefsConfig, config)] == [
         ("user", IdKind.user, a),
         ("roles[0]", IdKind.role, b),
         ("template", IdKind.template, d),
@@ -159,3 +174,45 @@ async def test_drafts_keep_ids_that_are_gone(test_db, orgs):
     just can't go live until the step is fixed."""
     home, _, other_ids = orgs
     await validate_graph_with_db(test_db, org_id=home, graph=_graph(_config(other_ids)))
+
+
+# --- import --------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_import_clears_ids_from_another_org_and_lists_them(test_db, orgs):
+    home, home_ids, other_ids = orgs
+    config = {
+        **_config(home_ids),
+        "roles": [home_ids["role"], other_ids["role"]],
+        "workflow": other_ids["workflow"],
+        "rows": [{"owner": other_ids["user"]}],
+    }
+    graph = _graph(config)
+    _refs_node(graph).label = "Assign"
+
+    cleaned, cleared = await clear_foreign_ids(test_db, org_id=home, graph=graph)
+
+    kept = _refs_node(cleaned).config
+    assert kept["user"] == home_ids["user"]
+    assert kept["template"] == home_ids["template"]
+    assert kept["roles"] == [home_ids["role"]]
+    assert "workflow" not in kept
+    assert kept["rows"] == [{}]
+    assert sorted((c.node_id, c.step, c.setting) for c in cleared) == [
+        ("n1", "Assign", "roles[1]"),
+        ("n1", "Assign", "rows[0].owner"),
+        ("n1", "Assign", "workflow"),
+    ]
+    assert _refs_node(graph).config["workflow"] == other_ids["workflow"], "input left as is"
+
+
+@pytest.mark.asyncio
+async def test_import_of_own_ids_clears_nothing(test_db, orgs):
+    home, home_ids, _ = orgs
+    graph = _graph(_config(home_ids))
+
+    cleaned, cleared = await clear_foreign_ids(test_db, org_id=home, graph=graph)
+
+    assert cleared == []
+    assert _refs_node(cleaned).config == _config(home_ids)

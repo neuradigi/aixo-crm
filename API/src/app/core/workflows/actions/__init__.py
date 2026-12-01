@@ -28,8 +28,8 @@ same specs to the canvas.
 A config field that holds the id of something in the organization is
 typed :data:`UserId` / :data:`RoleId` / :data:`WorkflowId` /
 :data:`TemplateId` (D4). :func:`iter_org_refs` finds them, so the
-live-tier org check (``workflows.graph_service``) needs no list of
-which steps hold which ids.
+live-tier org check and the importer (``workflows.graph_service``)
+need no list of which steps hold which ids.
 """
 
 from __future__ import annotations
@@ -106,20 +106,66 @@ def _field_kind(field: FieldInfo) -> IdKind | None:
     return _annotation_kind(field.annotation)
 
 
-def iter_org_refs(config: BaseModel) -> Iterator[tuple[str, IdKind, uuid.UUID]]:
-    """``(field path, kind, id)`` for every org id a validated config
-    holds — single, optional or list fields, and nested row models."""
-    for name, field in type(config).model_fields.items():
-        value = getattr(config, name)
-        items = value if isinstance(value, list) else [value]
+def _row_model(annotation: Any) -> type[BaseModel] | None:
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation
+    for arg in get_args(annotation):
+        model = _row_model(arg)
+        if model is not None:
+            return model
+    return None
+
+
+def _as_uuid(value: Any) -> uuid.UUID | None:
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError):
+        return None
+
+
+ConfigPath = tuple[str | int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class OrgIdRef:
+    """One org id held in a step's config, at ``path`` inside it."""
+
+    path: ConfigPath
+    kind: IdKind
+    value: uuid.UUID
+
+    @property
+    def field(self) -> str:
+        """``path`` for people: ``rows[0].owner``."""
+        text = ""
+        for part in self.path:
+            text += f"[{part}]" if isinstance(part, int) else (f".{part}" if text else part)
+        return text
+
+
+def iter_org_refs(model: type[BaseModel], config: dict[str, Any]) -> Iterator[OrgIdRef]:
+    """Every org id in a step's saved ``config`` (raw JSON, so half-built
+    drafts work too), found from ``model``'s id-typed fields — single,
+    optional or list fields, and nested row models. Values that aren't
+    ids are left to the config check."""
+    for name, field in model.model_fields.items():
+        if name not in config:
+            continue
+        value = config[name]
+        indexed = list(enumerate(value)) if isinstance(value, list) else [(None, value)]
         kind = _field_kind(field)
-        for index, item in enumerate(items):
-            path = f"{name}[{index}]" if isinstance(value, list) else name
-            if kind is not None and isinstance(item, uuid.UUID):
-                yield path, kind, item
-            elif isinstance(item, BaseModel):
-                for sub_path, sub_kind, sub_id in iter_org_refs(item):
-                    yield f"{path}.{sub_path}", sub_kind, sub_id
+        row = _row_model(field.annotation) if kind is None else None
+        for index, item in indexed:
+            path: ConfigPath = (name,) if index is None else (name, index)
+            if kind is not None:
+                ident = _as_uuid(item)
+                if ident is not None:
+                    yield OrgIdRef(path, kind, ident)
+            elif row is not None and isinstance(item, dict):
+                for ref in iter_org_refs(row, item):
+                    yield OrgIdRef(path + ref.path, ref.kind, ref.value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,7 +314,9 @@ __all__ = [
     "ActionFactory",
     "ActionNotRegistered",
     "ActionSpec",
+    "ConfigPath",
     "IdKind",
+    "OrgIdRef",
     "OrgRef",
     "RoleId",
     "TemplateId",

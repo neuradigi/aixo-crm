@@ -3,7 +3,8 @@
 :func:`validate_graph_with_db` is the validation entry point for every
 save path: the pure checks of :func:`graph.validate_graph`, then — in
 the live tier — every id a step holds must belong to the organization.
-The ids come from the config models' annotations
+:func:`clear_foreign_ids` is the importer's side of the same rule. The
+ids come from the config models' annotations
 (:func:`actions.iter_org_refs`) and are read with one query per kind.
 A draft may still hold an id that's gone (a person who left, a deleted
 template); it can't go live until the step is fixed.
@@ -21,10 +22,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.app.core.templates import data_access as templates_da
 from src.app.core.users import data_access as users_da
 from src.app.core.workflows import data_access as _da
-from src.app.core.workflows.actions import IdKind, get_spec, iter_org_refs
+from src.app.core.workflows.actions import ConfigPath, IdKind, get_spec, iter_org_refs
 from src.app.core.workflows.exceptions import InvalidGraph
 from src.app.core.workflows.graph import validate_graph
-from src.app.core.workflows.schemas import WorkflowGraph
+from src.app.core.workflows.schemas import ClearedSetting, GraphNode, WorkflowGraph
 
 IdFilter = Callable[[AsyncSession, uuid.UUID, list[uuid.UUID]], Awaitable[Collection[uuid.UUID]]]
 
@@ -56,56 +57,61 @@ ID_FILTERS: dict[IdKind, IdFilter] = {
 
 @dataclass(frozen=True, slots=True)
 class _Ref:
-    node_id: str
-    node_type: str
+    node: GraphNode
+    path: ConfigPath
     field: str
     kind: IdKind
-    value: uuid.UUID
+    #: ``None`` when the saved value isn't an id at all.
+    value: uuid.UUID | None
 
 
-def _send_template_ref(node_id: str, node_type: str, config: dict) -> _Ref:
+def _send_template_ref(node: GraphNode, *, live: bool) -> _Ref | None:
     """Send steps get their config model with the template picker
     (plan step 14); until then their ``template_id`` is read here."""
-    raw = config.get("template_id")
+    raw = node.config.get("template_id")
     if raw is None or raw == "":
-        raise InvalidGraph(f"send node '{node_id}' missing config.template_id")
+        if live:
+            raise InvalidGraph(f"send node '{node.id}' missing config.template_id")
+        return None
     try:
-        value = uuid.UUID(str(raw))
+        value: uuid.UUID | None = uuid.UUID(str(raw))
     except (ValueError, TypeError) as exc:
-        raise InvalidGraph(f"send node '{node_id}' has malformed template_id") from exc
-    return _Ref(node_id, node_type, "template_id", IdKind.template, value)
+        if live:
+            raise InvalidGraph(f"send node '{node.id}' has malformed template_id") from exc
+        value = None
+    return _Ref(node, ("template_id",), "template_id", IdKind.template, value)
 
 
-def _org_refs(graph: WorkflowGraph) -> list[_Ref]:
-    """Every org id in a graph that passed the live tier."""
+def _org_refs(graph: WorkflowGraph, *, live: bool) -> list[_Ref]:
+    """Every org id the graph's steps hold."""
     refs: list[_Ref] = []
     for node in graph.nodes:
         spec = get_spec(node.type)
-        config = node.config or {}
         if spec is not None and spec.config_model is not None:
-            model = spec.config_model.model_validate(config)
             refs.extend(
-                _Ref(node.id, node.type, path, kind, value)
-                for path, kind, value in iter_org_refs(model)
+                _Ref(node, ref.path, ref.field, ref.kind, ref.value)
+                for ref in iter_org_refs(spec.config_model, node.config)
             )
         elif node.type.startswith("send."):
-            refs.append(_send_template_ref(node.id, node.type, config))
+            ref = _send_template_ref(node, live=live)
+            if ref is not None:
+                refs.append(ref)
     return refs
 
 
-async def _first_foreign(
+async def _foreign_refs(
     session: AsyncSession, *, org_id: uuid.UUID, refs: list[_Ref]
-) -> _Ref | None:
+) -> list[_Ref]:
+    """The refs whose id isn't in ``org_id`` — one query per kind."""
     by_kind: dict[IdKind, list[_Ref]] = defaultdict(list)
     for ref in refs:
         by_kind[ref.kind].append(ref)
+    foreign: list[_Ref] = []
     for kind, kind_refs in by_kind.items():
-        ids = list({ref.value for ref in kind_refs})
-        found = set(await ID_FILTERS[kind](session, org_id, ids))
-        for ref in kind_refs:
-            if ref.value not in found:
-                return ref
-    return None
+        ids = list({ref.value for ref in kind_refs if ref.value is not None})
+        found = set(await ID_FILTERS[kind](session, org_id, ids)) if ids else set()
+        foreign.extend(ref for ref in kind_refs if ref.value not in found)
+    return foreign
 
 
 async def validate_graph_with_db(
@@ -122,15 +128,53 @@ async def validate_graph_with_db(
     validate_graph(graph, goal_node_id=goal_node_id, live=live)
     if not live:
         return
-    refs = _org_refs(graph)
+    refs = _org_refs(graph, live=True)
     if not refs:
         return
-    foreign = await _first_foreign(session, org_id=org_id, refs=refs)
-    if foreign is not None:
+    foreign = await _foreign_refs(session, org_id=org_id, refs=refs)
+    if foreign:
+        first = foreign[0]
         raise InvalidGraph(
-            f"node '{foreign.node_id}' ('{foreign.node_type}') {foreign.field}: "
+            f"node '{first.node.id}' ('{first.node.type}') {first.field}: "
             "not found in this organization"
         )
 
 
-__all__ = ["ID_FILTERS", "validate_graph_with_db"]
+def _remove(config: dict, path: ConfigPath) -> None:
+    container = config
+    for part in path[:-1]:
+        container = container[part]
+    last = path[-1]
+    if isinstance(last, int):
+        del container[last]
+    else:
+        container.pop(last, None)
+
+
+async def clear_foreign_ids(
+    session: AsyncSession, *, org_id: uuid.UUID, graph: WorkflowGraph
+) -> tuple[WorkflowGraph, list[ClearedSetting]]:
+    """For import: drop every id the graph holds that isn't in
+    ``org_id`` — another company's, deleted, or not an id — and say
+    which settings were cleared. List entries are removed, single
+    settings emptied; the step needs picking again before going live."""
+    foreign = await _foreign_refs(session, org_id=org_id, refs=_org_refs(graph, live=False))
+    if not foreign:
+        return graph, []
+    data = graph.model_dump()
+    configs = {node["id"]: node["config"] for node in data["nodes"]}
+    # Highest list index first, so a removal can't shift a later path.
+    for ref in sorted(foreign, key=lambda r: (r.node.id, r.path), reverse=True):
+        _remove(configs[ref.node.id], ref.path)
+    cleared = [
+        ClearedSetting(
+            node_id=ref.node.id,
+            step=ref.node.label or str(ref.node.config.get("label") or ref.node.type),
+            setting=ref.field,
+        )
+        for ref in foreign
+    ]
+    return WorkflowGraph.model_validate(data), cleared
+
+
+__all__ = ["ID_FILTERS", "clear_foreign_ids", "validate_graph_with_db"]

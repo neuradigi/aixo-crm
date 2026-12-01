@@ -11,8 +11,8 @@ Covers:
     :class:`WorkflowLocked`.
   * :func:`export_workflow` returns the documented schema.
   * Round-trip: export then import yields the same graph.
-  * :func:`import_workflow` remaps unknown ``template_id`` references
-    on send nodes to ``null`` + stamps ``__valid=false``.
+  * :func:`import_workflow` clears unknown ``template_id`` references
+    on send nodes and lists them.
   * Import auto-suffixes the name on collision.
   * Saving with a ``change_note`` lands the note on the version row.
   * After rollback the workflow's ``current_version`` is monotonically
@@ -293,9 +293,8 @@ async def test_export_workflow_returns_documented_schema(test_db, org_id):
 
 
 async def test_export_then_import_round_trips_graph(test_db, org_id):
-    """Export a workflow, import the JSON back → the new draft's
-    graph matches verbatim (sans the `__valid=false` stamp on send
-    nodes whose template_id wasn't a real one in this org)."""
+    """Export a workflow, import the JSON back → the new draft keeps
+    the same nodes and edges."""
     token = set_context(RequestContext(org_id=org_id))
     try:
         source = await _make_workflow(test_db, org_id=org_id, name="Round Trip Source")
@@ -314,7 +313,7 @@ async def test_export_then_import_round_trips_graph(test_db, org_id):
             goal_node_id=body["goal_node_id"],
             cost_per_run_cents=body["cost_per_run_cents"],
         )
-        imported = await workflows_service.import_workflow(
+        imported, _ = await workflows_service.import_workflow(
             test_db,
             org_id=org_id,
             user_id=None,
@@ -333,10 +332,9 @@ async def test_export_then_import_round_trips_graph(test_db, org_id):
     assert len(source.graph["edges"]) == len(imported.graph["edges"])
 
 
-async def test_import_remaps_unknown_template_id_to_null_and_invalid(test_db, org_id):
-    """A send node whose `template_id` doesn't exist in the org
-    must land as `template_id` absent + `__valid=false` so the
-    Step-15 editor surfaces it for fix-up."""
+async def test_import_clears_unknown_template_id_and_lists_it(test_db, org_id):
+    """A send node whose `template_id` doesn't exist in the org lands
+    without it, and the import says which step lost which setting."""
     fake_tid = str(uuid.uuid4())
     graph_with_template = {
         "nodes": [
@@ -366,7 +364,7 @@ async def test_import_remaps_unknown_template_id_to_null_and_invalid(test_db, or
     )
     token = set_context(RequestContext(org_id=org_id))
     try:
-        imported = await workflows_service.import_workflow(
+        imported, cleared = await workflows_service.import_workflow(
             test_db,
             org_id=org_id,
             user_id=None,
@@ -380,7 +378,9 @@ async def test_import_remaps_unknown_template_id_to_null_and_invalid(test_db, or
     send_node = next(n for n in imported.graph["nodes"] if n.get("type") == "send.email")
     cfg = send_node.get("config") or {}
     assert "template_id" not in cfg, "import path must strip unknown template_ids"
-    assert cfg.get("__valid") is False
+    assert [(c.node_id, c.step, c.setting) for c in cleared] == [
+        ("s1", "Will be remapped", "template_id")
+    ]
 
 
 async def test_import_auto_suffixes_duplicate_name(test_db, org_id):
@@ -399,7 +399,7 @@ async def test_import_auto_suffixes_duplicate_name(test_db, org_id):
             goal_node_id="g1",
             cost_per_run_cents=0,
         )
-        second = await workflows_service.import_workflow(
+        second, _ = await workflows_service.import_workflow(
             test_db,
             org_id=org_id,
             user_id=None,

@@ -78,6 +78,7 @@ from src.app.core.workflows.schemas import (
     WorkflowFolderCreate,
     WorkflowFolderRead,
     WorkflowImportRequest,
+    WorkflowImportResult,
     WorkflowRead,
     WorkflowRunRead,
     WorkflowStepRunRead,
@@ -1035,18 +1036,17 @@ async def export_workflow_endpoint(
 
 @router.post(
     "/import",
-    response_model=WorkflowRead,
+    response_model=WorkflowImportResult,
     status_code=status.HTTP_201_CREATED,
 )
 async def import_workflow_endpoint(
     payload: WorkflowImportRequest,
     user: User = Depends(require_permissions(PERM_WRITE)),
     db: AsyncSession = Depends(get_db),
-) -> WorkflowRead:
+) -> WorkflowImportResult:
     """Create a draft workflow from a previously-exported JSON body.
-    Unknown ``template_id`` references on send + record.create_*
-    nodes are remapped to ``null`` + stamped ``__valid=false`` so
-    the Step-15 editor surfaces them. Name collisions auto-suffix
+    Ids not found in this org (another company's, deleted) are
+    cleared and listed in ``cleared``. Name collisions auto-suffix
     `(2)` / `(3)` / …"""
     ctx = get_context()
     org_id = ctx.org_id if ctx is not None else None
@@ -1070,7 +1070,7 @@ async def import_workflow_endpoint(
         cost_per_run_cents=body.cost_per_run_cents,
     )
     try:
-        workflow = await workflows_service.import_workflow(
+        workflow, cleared = await workflows_service.import_workflow(
             db,
             org_id=org_id,
             user_id=getattr(user, "legacy_uuid", None),
@@ -1080,7 +1080,7 @@ async def import_workflow_endpoint(
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
-    return WorkflowRead.model_validate(workflow)
+    return WorkflowImportResult.model_validate(workflow).model_copy(update={"cleared": cleared})
 
 
 # --- Step 18: A/B test pairing + unpair + stats ----------------------

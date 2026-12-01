@@ -53,7 +53,7 @@ from src.app.core.workflows.exceptions import (
     WorkflowNotFound,
 )
 from src.app.core.workflows.graph import validate_graph
-from src.app.core.workflows.graph_service import validate_graph_with_db
+from src.app.core.workflows.graph_service import clear_foreign_ids, validate_graph_with_db
 from src.app.core.workflows.models import (
     ConcurrencyPolicy,
     DeactivationReason,
@@ -69,6 +69,7 @@ from src.app.core.workflows.models import (
     WorkflowVersion,
 )
 from src.app.core.workflows.schemas import (
+    ClearedSetting,
     WorkflowCreate,
     WorkflowFolderCreate,
     WorkflowGraph,
@@ -807,7 +808,7 @@ async def export_workflow(
     """Pure dict serializer for the JSON-export endpoint. Shape
     matches :class:`schemas.WorkflowExport`. Internal UUIDs
     (template_id references, etc.) are kept verbatim; the importer
-    remaps unknown references to ``null``."""
+    clears the ones not found in its organization."""
     workflow = await get_workflow(session, org_id=org_id, workflow_id=workflow_id)
     return {
         "name": workflow.name,
@@ -834,7 +835,7 @@ async def import_workflow(
     payload: WorkflowCreate,
     target_folder_id: uuid.UUID | None = None,
     override_name: str | None = None,
-) -> Workflow:
+) -> tuple[Workflow, list[ClearedSetting]]:
     """Persist an imported workflow as a draft.
 
     Caller (router) has already validated the JSON shape via
@@ -844,74 +845,27 @@ async def import_workflow(
         payload's name);
       * auto-uniqifies the name if it clashes with an existing
         workflow in the org (``(2)``, ``(3)``, … suffix);
-      * remaps unknown ``template_id`` references on send +
-        record.create_* nodes to ``null`` + stamps
-        ``__valid=false`` so the Step-15 editor surfaces them;
+      * clears every id a step holds that isn't in this org
+        (:func:`graph_service.clear_foreign_ids`, one query per kind)
+        and returns what it cleared;
       * delegates persistence to :func:`create_workflow` so the
         graph validator + initial version row land as on a normal
         create.
     """
-    # Auto-uniqify the name.
     desired = (override_name or payload.name).strip()
     existing_names = {name for name in await _da.list_workflow_names(session, org_id=org_id)}
-    final_name = _next_unique_name(desired, existing_names)
-
-    # Remap unknown template_ids → null. Pulls the existing template
-    # ids in the org once so we can fast-check membership.
-    from src.app.core.templates import data_access as templates_da
-
-    graph_dict = dict(payload.graph.model_dump())
-    nodes = list(graph_dict.get("nodes") or [])
-    referenced_ids: set[uuid.UUID] = set()
-    for node in nodes:
-        cfg = (node.get("config") or {}) if isinstance(node, dict) else {}
-        tid = cfg.get("template_id")
-        if isinstance(tid, str):
-            try:
-                referenced_ids.add(uuid.UUID(tid))
-            except ValueError:
-                pass
-
-    valid_ids: set[uuid.UUID] = set()
-    for tid in referenced_ids:
-        row = await templates_da.get_template(session, org_id=org_id, template_id=tid)
-        if row is not None:
-            valid_ids.add(tid)
-
-    new_nodes: list[dict] = []
-    for node in nodes:
-        if not isinstance(node, dict):
-            new_nodes.append(node)
-            continue
-        node_type = str(node.get("type") or "")
-        cfg = dict(node.get("config") or {})
-        if node_type.startswith("send.") or node_type.startswith("record.create_"):
-            tid_raw = cfg.get("template_id")
-            keep = False
-            if isinstance(tid_raw, str):
-                try:
-                    keep = uuid.UUID(tid_raw) in valid_ids
-                except ValueError:
-                    keep = False
-            if not keep:
-                cfg.pop("template_id", None)
-                cfg["__valid"] = False
-        new_nodes.append({**node, "config": cfg})
-
-    graph_dict["nodes"] = new_nodes
-
-    create_payload = WorkflowCreate(
-        name=final_name,
-        description=payload.description,
-        category=payload.category,
-        folder_id=target_folder_id,
-        is_marketing=payload.is_marketing,
-        re_enrollment_rule=payload.re_enrollment_rule,
-        graph=WorkflowGraph.model_validate(graph_dict),
-        goal_node_id=payload.goal_node_id,
-        cost_per_run_cents=payload.cost_per_run_cents,
+    graph, cleared = await clear_foreign_ids(session, org_id=org_id, graph=payload.graph)
+    create_payload = payload.model_copy(
+        update={
+            "name": _next_unique_name(desired, existing_names),
+            "folder_id": target_folder_id,
+            "graph": graph,
+        }
     )
-    return await create_workflow(session, org_id=org_id, user_id=user_id, payload=create_payload)
+    workflow = await create_workflow(
+        session, org_id=org_id, user_id=user_id, payload=create_payload
+    )
+    return workflow, cleared
 
 
 # --- Step 18: A/B pairing + unpair + stats ---------------------------

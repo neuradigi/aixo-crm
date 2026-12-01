@@ -291,6 +291,18 @@ export interface WorkflowImportRequest {
   name?: string | null;
 }
 
+/** A step setting the importer emptied — the id it held isn't in this
+ *  organization. */
+export interface ClearedSetting {
+  node_id: string;
+  step: string;
+  setting: string;
+}
+
+export interface WorkflowImportResult extends WorkflowRead {
+  cleared: ClearedSetting[];
+}
+
 // --- Step 19: analytics + diagnostics + run-detail ---------------------
 
 export interface WorkflowAnalyticsTotals {
@@ -628,8 +640,8 @@ export class WorkflowsApiService {
     return this.http.get<WorkflowExportBody>(`${this.base}/${workflowId}/export`);
   }
 
-  importWorkflow(payload: WorkflowImportRequest): Observable<WorkflowRead> {
-    return this.http.post<WorkflowRead>(`${this.base}/import`, payload);
+  importWorkflow(payload: WorkflowImportRequest): Observable<WorkflowImportResult> {
+    return this.http.post<WorkflowImportResult>(`${this.base}/import`, payload);
   }
 
   // --- Step 18: A/B testing ----------------------------------------
