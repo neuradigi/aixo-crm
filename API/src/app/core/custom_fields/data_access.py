@@ -3,11 +3,13 @@
 Pure query helpers — no transactions, no audit, no source-rule
 validations. Leaf module; never imports a ``service.py``.
 
-Four operations cover the definitions table:
+Operations on the definitions table:
 
   * ``get_field_by_id`` — single-row read by PK, scoped to active tenant.
   * ``list_fields_query`` — definitions for one entity, optionally
     including hidden rows, ordered for stable form rendering.
+  * ``lock_entity_definitions`` — transaction-scoped advisory lock that
+    serializes name checks + writes for one org + entity.
   * ``insert_field`` / ``delete_field_row`` — caller commits; caller
     catches IntegrityError on the
     ``(org_id, entity_type, field_key)`` unique violation.
@@ -21,7 +23,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.custom_fields.models import CustomFieldDefinition
@@ -92,6 +94,19 @@ async def list_fields_by_entities(
     return list(result.scalars().all())
 
 
+async def lock_entity_definitions(
+    session: AsyncSession, *, org_id: uuid.UUID, entity_type: str
+) -> None:
+    """Take a transaction-scoped advisory lock on one org + entity's
+    definitions. Two concurrent creates / renames of the same name then
+    run one after the other, so the second sees the first's row. Released
+    when the caller commits or rolls back."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+        {"lock_key": f"custom_fields:{org_id}:{entity_type}"},
+    )
+
+
 def insert_field(session: AsyncSession, field: CustomFieldDefinition) -> None:
     """Register an already-constructed CustomFieldDefinition for INSERT."""
     session.add(field)
@@ -107,4 +122,5 @@ __all__ = [
     "get_field_by_id",
     "insert_field",
     "list_fields_query",
+    "lock_entity_definitions",
 ]

@@ -59,7 +59,6 @@ async def test_create_list_update_delete_user_field(layered_client, seeded_admin
         "/api/v1/custom-fields",
         json={
             "entity_type": "contact",
-            "field_key": "dob",
             "field_label": "Date of Birth",
             "field_type": "date",
         },
@@ -68,7 +67,7 @@ async def test_create_list_update_delete_user_field(layered_client, seeded_admin
     assert create.status_code == 201, create.text
     body = create.json()
     assert body["source"] == "user"
-    assert body["field_key"] == "dob"
+    assert body["field_key"] == "date_of_birth"
     assert body["entity_type"] == "contact"
     field_id = body["id"]
 
@@ -76,7 +75,7 @@ async def test_create_list_update_delete_user_field(layered_client, seeded_admin
     listed = await layered_client.get("/api/v1/custom-fields?entity_type=contact", headers=headers)
     assert listed.status_code == 200
     keys = [item["field_key"] for item in listed.json()]
-    assert "dob" in keys
+    assert "date_of_birth" in keys
 
     # Update label + order
     patch = await layered_client.patch(
@@ -96,12 +95,12 @@ async def test_create_list_update_delete_user_field(layered_client, seeded_admin
     listed_again = await layered_client.get(
         "/api/v1/custom-fields?entity_type=contact", headers=headers
     )
-    assert "dob" not in [item["field_key"] for item in listed_again.json()]
+    assert "date_of_birth" not in [item["field_key"] for item in listed_again.json()]
 
 
 @pytest.mark.asyncio
-async def test_duplicate_field_key_returns_409(layered_client, seeded_admin):
-    """The unique (org_id, entity_type, field_key) index surfaces as 409."""
+async def test_duplicate_label_returns_409(layered_client, seeded_admin):
+    """A second field with the same label on the same entity is a 409."""
     org = seeded_admin["org"]
     user = seeded_admin["user"]
     await _grant_custom_fields(seeded_admin["role"].id, "custom_fields.read", "custom_fields.write")
@@ -115,7 +114,6 @@ async def test_duplicate_field_key_returns_409(layered_client, seeded_admin):
 
     payload = {
         "entity_type": "contact",
-        "field_key": "nickname",
         "field_label": "Nickname",
         "field_type": "text",
     }
@@ -124,34 +122,6 @@ async def test_duplicate_field_key_returns_409(layered_client, seeded_admin):
 
     second = await layered_client.post("/api/v1/custom-fields", json=payload, headers=headers)
     assert second.status_code == 409, second.text
-
-
-@pytest.mark.asyncio
-async def test_create_rejects_bad_field_key(layered_client, seeded_admin):
-    """Field-key regex rejects uppercase / hyphen / leading digit."""
-    org = seeded_admin["org"]
-    user = seeded_admin["user"]
-    await _grant_custom_fields(seeded_admin["role"].id, "custom_fields.write")
-    token = await _login(
-        layered_client,
-        org_slug=org.slug,
-        email=user.email,
-        password=seeded_admin["password"],
-    )
-    headers = {"Authorization": f"Bearer {token}"}
-
-    for bad in ("BadKey", "with-hyphen", "1starts_with_digit", "x"):
-        resp = await layered_client.post(
-            "/api/v1/custom-fields",
-            json={
-                "entity_type": "contact",
-                "field_key": bad,
-                "field_label": "X",
-                "field_type": "text",
-            },
-            headers=headers,
-        )
-        assert resp.status_code == 422, (bad, resp.text)
 
 
 @pytest.mark.asyncio
@@ -172,7 +142,6 @@ async def test_select_field_requires_choices(layered_client, seeded_admin):
         "/api/v1/custom-fields",
         json={
             "entity_type": "contact",
-            "field_key": "tshirt_size",
             "field_label": "T-shirt size",
             "field_type": "select",
         },
@@ -184,7 +153,6 @@ async def test_select_field_requires_choices(layered_client, seeded_admin):
         "/api/v1/custom-fields",
         json={
             "entity_type": "contact",
-            "field_key": "tshirt_size",
             "field_label": "T-shirt size",
             "field_type": "select",
             "options": {"choices": ["S", "M", "L"]},
@@ -213,7 +181,6 @@ async def test_write_requires_permission(layered_client, seeded_admin):
         "/api/v1/custom-fields",
         json={
             "entity_type": "contact",
-            "field_key": "anything",
             "field_label": "Anything",
             "field_type": "text",
         },

@@ -159,12 +159,12 @@
     } @else {
       <!-- Desktop: each row is its own rounded card on the grey page. -->
       <table class="hidden w-full border-separate border-spacing-y-2 text-sm md:table">
-        <thead class="text-[11px] font-semibold tracking-wide text-muted uppercase">
+        <thead class="text-xs font-semibold tracking-wide text-default uppercase">
           <tr>
             <th class="px-4 py-1 text-left font-semibold" [attr.aria-sort]="sortAria('name')">
               <button
                 type="button"
-                class="inline-flex items-center gap-1 uppercase hover:text-default"
+                class="inline-flex items-center gap-1 uppercase hover:text-accent"
                 (click)="sortBy('name')"
               >
                 Name
@@ -181,7 +181,7 @@
             <th class="px-4 py-1 text-left font-semibold" [attr.aria-sort]="sortAria('created')">
               <button
                 type="button"
-                class="inline-flex items-center gap-1 uppercase hover:text-default"
+                class="inline-flex items-center gap-1 uppercase hover:text-accent"
                 (click)="sortBy('created')"
               >
                 Created at

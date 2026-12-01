@@ -6,6 +6,11 @@ Every write path goes through one of `create_user_field`,
 router does not duplicate it — that keeps rule enforcement testable in
 one place.
 
+Users never send a `field_key`: `create_user_field` derives the first
+free key from the label and refuses a label another field or built-in
+field on the same entity already uses; `update_field` applies the same
+name rule on rename (`tasks/auto-keys/`).
+
 Audit events (`custom_fields.created`, `.updated`, `.deleted`) fire
 inside each write path so callers don't need to remember.
 """
@@ -26,11 +31,15 @@ from src.app.core.custom_fields.models import (
     FieldType,
 )
 from src.app.core.custom_fields.schemas import (
+    FIELD_KEY_FALLBACK,
+    FIELD_KEY_MAX_LENGTH,
     CustomFieldCreate,
     CustomFieldUpdate,
     _validate_options,
 )
+from src.app.core.standard_fields import service as standard_fields_service
 from src.app.shared.audit import log_entity_change
+from src.app.shared.identifiers import key_from_label, label_identity, pick_free_key
 
 
 class CustomFieldError(HTTPException):
@@ -57,6 +66,39 @@ def _snapshot(field: CustomFieldDefinition) -> dict[str, Any]:
         "pack_id": field.pack_id,
         "validation": field.validation,
     }
+
+
+async def _ensure_label_free(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    entity_type: str,
+    label: str,
+    siblings: list[CustomFieldDefinition],
+) -> None:
+    """409 when ``label`` matches another definition on the entity or one
+    of the entity's built-in fields. Compared by ``label_identity``, so
+    case, spacing and invisible characters don't make a name different."""
+    wanted = label_identity(label)
+    if any(label_identity(sibling.field_label) == wanted for sibling in siblings):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f'A field called "{label}" already exists.',
+        )
+    try:
+        built_ins = await standard_fields_service.render_for_entity(
+            session, org_id=org_id, entity=entity_type
+        )
+    except standard_fields_service.EntityNotInRegistry:
+        return
+    if any(label_identity(built_in.label) == wanted for built_in in built_ins):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f'A built-in field called "{label}" already exists. '
+                f'Try a different name, like "Alternate {label.lower()}".'
+            ),
+        )
 
 
 async def get_field(session: AsyncSession, field_id: uuid.UUID) -> CustomFieldDefinition | None:
@@ -89,11 +131,33 @@ async def create_user_field(
 ) -> CustomFieldDefinition:
     """Public create path: always stamps `source=user`. Pack/system rows
     use ``create_managed_field`` from their respective installers.
+
+    Under a per-entity advisory lock, the label is checked against the
+    entity's fields (hidden included) and built-ins, then the key is the
+    first free one derived from the label.
     """
+    await _da.lock_entity_definitions(session, org_id=org_id, entity_type=payload.entity_type)
+    siblings = await _da.list_fields_query(
+        session, entity_type=payload.entity_type, include_hidden=True
+    )
+    await _ensure_label_free(
+        session,
+        org_id=org_id,
+        entity_type=payload.entity_type,
+        label=payload.field_label,
+        siblings=siblings,
+    )
+    field_key = pick_free_key(
+        key_from_label(
+            payload.field_label, fallback=FIELD_KEY_FALLBACK, max_length=FIELD_KEY_MAX_LENGTH
+        ),
+        {sibling.field_key for sibling in siblings},
+        max_length=FIELD_KEY_MAX_LENGTH,
+    )
     field = CustomFieldDefinition(
         org_id=org_id,
         entity_type=payload.entity_type,
-        field_key=payload.field_key,
+        field_key=field_key,
         field_label=payload.field_label,
         field_type=payload.field_type,
         options=payload.options,
@@ -108,13 +172,12 @@ async def create_user_field(
     try:
         await session.commit()
     except IntegrityError as exc:
+        # Backstop: a pack install isn't under the lock and could take the
+        # same key between the read and the INSERT.
         await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"custom field '{payload.field_key}' already exists for "
-                f"entity '{payload.entity_type}'"
-            ),
+            detail="Could not save the field. Please try again.",
         ) from exc
     await session.refresh(field)
 
@@ -218,6 +281,10 @@ async def update_field(
     ``options`` when supplied is still shape-validated against
     ``field_type`` (only select-type fields carry options), because
     that's a data-integrity check, not a source restriction.
+
+    A label change is refused (409) when another field or built-in on
+    the entity already uses that name. Re-saving the field's own label
+    is never refused, so legacy duplicate labels stay editable.
     """
     field = await get_field(session, field_id)
     if field is None:
@@ -231,6 +298,22 @@ async def update_field(
 
     if "options" in changes:
         _validate_options(field.field_type, changes["options"])
+
+    new_label = changes.get("field_label")
+    if new_label is not None and label_identity(new_label) != label_identity(field.field_label):
+        await _da.lock_entity_definitions(
+            session, org_id=field.org_id, entity_type=field.entity_type
+        )
+        siblings = await _da.list_fields_query(
+            session, entity_type=field.entity_type, include_hidden=True
+        )
+        await _ensure_label_free(
+            session,
+            org_id=field.org_id,
+            entity_type=field.entity_type,
+            label=new_label,
+            siblings=[sibling for sibling in siblings if sibling.id != field.id],
+        )
 
     for key, value in changes.items():
         setattr(field, key, value)
