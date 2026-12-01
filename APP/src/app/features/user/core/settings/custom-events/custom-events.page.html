@@ -29,47 +29,22 @@
       <h2 class="text-sm font-semibold text-default">
         {{ editingId() ? 'Edit custom event' : 'New custom event' }}
       </h2>
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div>
-          <label for="ce_key" class="block text-xs font-medium text-default">
-            Event key <span class="text-red-600">*</span>
-          </label>
-          <input
-            id="ce_key"
-            type="text"
-            formControlName="event_key"
-            placeholder="visa_expired"
-            class="mt-1 block w-full rounded-lg border border-subtle bg-surface px-3 py-2 font-mono text-sm text-default placeholder-zinc-400 shadow-sm focus:border-muted focus:outline-none focus:ring-1 focus:ring-accent disabled:opacity-60"
-          />
-          @if (editingId()) {
-            <p class="mt-1 text-xs text-muted">
-              Event key is immutable — renaming would break subscribed workflows.
-            </p>
-          } @else if (form.controls.event_key.touched && form.controls.event_key.errors) {
-            <p class="mt-1 text-xs text-red-600">
-              Lowercase snake_case starting with a letter (e.g. visa_expired). Max 64 chars.
-            </p>
-          } @else {
-            <p class="mt-1 text-xs text-muted">
-              Publishes as
-              <span class="font-mono"
-                >custom.{{ form.controls.event_key.value || 'your_key' }}</span
-              >
-            </p>
-          }
-        </div>
-        <div>
-          <label for="ce_name" class="block text-xs font-medium text-default">
-            Display name <span class="text-red-600">*</span>
-          </label>
-          <input
-            id="ce_name"
-            type="text"
-            formControlName="name"
-            placeholder="Visa expired"
-            class="mt-1 block w-full rounded-lg border border-subtle bg-surface px-3 py-2 text-sm text-default placeholder-zinc-400 shadow-sm focus:border-muted focus:outline-none focus:ring-1 focus:ring-accent"
-          />
-        </div>
+      <div>
+        <label for="ce_name" class="block text-xs font-medium text-default">
+          Event name <span class="text-red-600">*</span>
+        </label>
+        <input
+          id="ce_name"
+          type="text"
+          formControlName="name"
+          placeholder="Visa expired"
+          class="mt-1 block w-full rounded-lg border border-subtle bg-surface px-3 py-2 text-sm text-default placeholder-zinc-400 shadow-sm focus:border-muted focus:outline-none focus:ring-1 focus:ring-accent"
+        />
+        @if (editingId()) {
+          <p class="mt-1 text-xs text-muted">
+            Renaming is safe — workflows using this event keep working.
+          </p>
+        }
       </div>
       <div>
         <label for="ce_desc" class="block text-xs font-medium text-default">Description</label>
@@ -304,8 +279,8 @@
         <lucide-icon name="zap" class="mx-auto h-8 w-8 text-muted" />
         <p class="mt-2 text-sm font-medium text-default">No custom events yet</p>
         <p class="mt-1 text-xs text-muted">
-          Create your first event (e.g. <span class="font-mono">visa_expired</span>) — staff can
-          then log it against a contact to fire a workflow.
+          Create your first event (e.g. &ldquo;Visa expired&rdquo;) — staff can then log it against
+          a contact to fire a workflow.
         </p>
       </div>
     } @else {
@@ -315,7 +290,6 @@
         >
           <tr>
             <th class="px-4 py-3 font-medium">Event</th>
-            <th class="px-4 py-3 font-medium">Key</th>
             <th class="px-4 py-3 text-right font-medium">Fires (30d)</th>
             <th class="px-4 py-3 text-right font-medium">Actions</th>
           </tr>
@@ -346,23 +320,20 @@
                             ? -evt.schedule.offset_days + 'd before'
                             : evt.schedule.offset_days + 'd after') +
                         ' ' +
-                        evt.schedule.field_ref +
+                        evt.schedule_field_label +
                         ' at ' +
                         fireTimeLabel(evt.schedule) +
                         ' org-local'
                       "
                     >
                       <lucide-icon name="clock" class="h-3 w-3" />
-                      Auto · {{ evt.schedule.field_ref }}
+                      Auto · {{ evt.schedule_field_label }}
                     </span>
                   }
                 </div>
                 @if (evt.description) {
                   <div class="mt-0.5 text-xs text-muted">{{ evt.description }}</div>
                 }
-              </td>
-              <td class="px-4 py-3">
-                <code class="font-mono text-xs text-muted">custom.{{ evt.event_key }}</code>
               </td>
               <td class="px-4 py-3 text-right">
                 <span

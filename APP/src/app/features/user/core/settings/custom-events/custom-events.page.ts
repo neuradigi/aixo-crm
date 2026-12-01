@@ -33,14 +33,13 @@ import {
 
 /**
  * `/user/settings/custom-events` — CRUD list for org-defined event
- * types. Admin defines events (e.g. `visa_expired`); staff fires them
- * from the contact detail page; workflows listening on
+ * types. Admin defines events by name (e.g. "Visa expired"); staff fires
+ * them from the contact detail page; workflows listening on
  * `custom.<event_key>` react (and typically fire a template).
  *
  * Inline add + inline edit — same pattern as catalog-categories to
- * keep the settings tabs consistent. `event_key` is only editable
- * during creation (immutable after — renames would silently break
- * every subscribed workflow).
+ * keep the settings tabs consistent. The key is never shown: the server
+ * derives it from the name and never changes it, so renaming is safe.
  */
 
 /** Entity keys the picker hides. `contact` is out until we ship a
@@ -73,14 +72,6 @@ export class CustomEventsPageComponent {
   protected readonly editingId = signal<string | null>(null);
 
   protected readonly form = this.fb.group({
-    event_key: this.fb.control('', {
-      nonNullable: true,
-      validators: [
-        Validators.required,
-        Validators.maxLength(64),
-        Validators.pattern(/^[a-z][a-z0-9_]{0,63}$/),
-      ],
-    }),
     name: this.fb.control('', {
       nonNullable: true,
       validators: [Validators.required, Validators.maxLength(128)],
@@ -220,7 +211,6 @@ export class CustomEventsPageComponent {
     this.addingOpen.set(true);
     this.saveError.set(null);
     this.form.reset({
-      event_key: '',
       name: '',
       description: '',
       entity_type: 'lead',
@@ -231,7 +221,6 @@ export class CustomEventsPageComponent {
       schedule_hour_local: '9',
       schedule_minute_local: '0',
     });
-    this.form.controls.event_key.enable();
     this.form.controls.entity_type.enable();
   }
 
@@ -240,7 +229,6 @@ export class CustomEventsPageComponent {
     this.editingId.set(evt.id);
     this.saveError.set(null);
     this.form.reset({
-      event_key: evt.event_key,
       name: evt.name,
       description: evt.description ?? '',
       entity_type: evt.entity_type,
@@ -251,8 +239,7 @@ export class CustomEventsPageComponent {
       schedule_hour_local: String(evt.schedule?.hour_local ?? 9),
       schedule_minute_local: String(evt.schedule?.minute_local ?? 0),
     });
-    // event_key + entity_type are immutable after creation.
-    this.form.controls.event_key.disable();
+    // entity_type is immutable after creation.
     this.form.controls.entity_type.disable();
     if (evt.schedule_type === 'date_field') {
       this.reloadCatalog(evt.entity_type);
@@ -319,7 +306,6 @@ export class CustomEventsPageComponent {
     this.addingOpen.set(false);
     this.editingId.set(null);
     this.saveError.set(null);
-    this.form.controls.event_key.enable();
   }
 
   protected onSubmit(): void {
@@ -376,7 +362,6 @@ export class CustomEventsPageComponent {
     } else {
       this.api
         .create({
-          event_key: raw.event_key.trim(),
           name: raw.name.trim(),
           description: nullableTrim(raw.description),
           entity_type: raw.entity_type,
@@ -389,9 +374,7 @@ export class CustomEventsPageComponent {
             this.saving.set(false);
             this.cancelForm();
             this.reload();
-            this.toast.success('Custom event created', {
-              subtitle: `${evt.name} · custom.${evt.event_key}`,
-            });
+            this.toast.success('Custom event created', { subtitle: evt.name });
           },
           error: (err: HttpErrorResponse) => {
             this.saving.set(false);
@@ -418,7 +401,7 @@ export class CustomEventsPageComponent {
     const ok = await this.confirmDialog.ask({
       title: `Delete "${evt.name}"?`,
       body:
-        `Any workflows subscribed to custom.${evt.event_key} will stop firing. ` +
+        `Any workflows started by this event will stop firing. ` +
         `Occurrence history is retained but no new events will publish. This cannot be undone.`,
       confirmLabel: 'Delete event',
       cancelLabel: 'Keep it',
@@ -442,12 +425,8 @@ export class CustomEventsPageComponent {
   }
 
   private errorMessage(err: HttpErrorResponse): string {
-    if (err.status === 409) return 'A custom event with that key already exists.';
-    if (err.status === 422) {
-      return (
-        extractApiError(err) ??
-        'The event_key must be lowercase snake_case starting with a letter (e.g. visa_expired).'
-      );
+    if (err.status === 409) {
+      return extractApiError(err) ?? 'An event with that name already exists.';
     }
     return extractApiError(err) ?? 'Could not save custom event.';
   }

@@ -249,7 +249,10 @@ Order: 1 → 2 → 3 for fields; 4 reuses step 1's module; 5 depends on 4.
 - Pipeline stages: a non-Latin or duplicate name gets a 422 in key language (`core/pipelines/service.py:175-187`).
 - Call outcomes derive their key in the browser (`call-outcomes-tab.component.ts:37`); move to the server.
 - Fold the five private slug helpers into `shared/identifiers.py`.
-- Built-in events still show `(lead.created)` in the trigger picker; embed widget field picker, standard-fields tab, lead-import warning, CSV export headers and the variable picker still show keys.
+- Built-in events still show `(lead.created)` in the trigger picker, and the workflow canvas trigger card reads
+  `On custom.visa_expired` / `On lead.created` (`workflows/canvas/node.component.ts:246` — needs event names in
+  the canvas); embed widget field picker, standard-fields tab, lead-import warning, CSV export headers and the
+  variable picker still show keys.
 - Field delete doesn't purge `custom_data` values.
 - Built-in field rename isn't checked against custom labels.
 - Workflow editors: typed dotted paths and raw UUIDs (template, workflow, user, group, team).

@@ -96,7 +96,6 @@ import {
                       }
                     </span>
                   </span>
-                  <span class="font-mono text-[11px] text-muted"> custom.{{ evt.event_key }} </span>
                 </button>
               }
             </div>

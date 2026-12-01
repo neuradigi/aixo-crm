@@ -49,13 +49,15 @@ export interface CustomEvent {
   entity_type: EntityType;
   schedule_type: ScheduleType;
   schedule: ScheduleConfig | null;
+  /** Human label of the scheduled date field ("Deleted field" once it
+   *  is gone); null for manual events. */
+  schedule_field_label: string | null;
 }
 
-/** Payload for POST /custom-events. `event_key` + `entity_type` are
- *  immutable after creation — renaming would silently break subscribed
- *  workflows; switching entity would invalidate the field binding. */
+/** Payload for POST /custom-events. The server derives `event_key` from
+ *  `name`. `entity_type` is immutable after creation — switching entity
+ *  would invalidate the field binding. */
 export interface CustomEventCreate {
-  event_key: string;
   name: string;
   description?: string | null;
   entity_type?: EntityType;
