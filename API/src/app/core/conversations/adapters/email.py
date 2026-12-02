@@ -273,6 +273,7 @@ async def send_email(
     org_id: uuid.UUID,
     sender_user_id: uuid.UUID | None = None,
     ai_assistant_id: uuid.UUID | None = None,
+    chatbot_run_id: uuid.UUID | None = None,
     account_id: uuid.UUID | None = None,
     smtp_sender_id: uuid.UUID | None = None,
     contact_id: uuid.UUID,
@@ -296,8 +297,11 @@ async def send_email(
     SMTP dispatch is used by the campaigns engine when the operator
     picks an SMTP sender identity for the campaign row.
 
-    Exactly one of ``sender_user_id`` (human-authored) or
-    ``ai_assistant_id`` (AI-authored auto-reply) must be supplied. AI
+    Exactly one of ``sender_user_id`` (human-authored),
+    ``ai_assistant_id`` (AI-authored auto-reply) or ``chatbot_run_id``
+    (chat-bot step) must be supplied. Bot sends persist with
+    ``sender_user_id=NULL`` + ``Message.chatbot_run_id`` and stamp
+    ``payload.author='chatbot'``. AI
     sends persist with ``sender_user_id=NULL`` on the Message row and
     stamp ``payload.author='ai' + payload.assistant_id=<uuid>`` so
     the frontend + reporting queries can distinguish AI replies from
@@ -337,11 +341,13 @@ async def send_email(
                 "send cascade pick the envelope."
             ),
         )
-    if (sender_user_id is None) == (ai_assistant_id is None):
+    authors = (sender_user_id, ai_assistant_id, chatbot_run_id)
+    if sum(a is not None for a in authors) != 1:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                "send_email requires exactly one of sender_user_id (human) or ai_assistant_id (AI)."
+                "send_email requires exactly one of sender_user_id (human), "
+                "ai_assistant_id (AI) or chatbot_run_id (bot)."
             ),
         )
 
@@ -778,6 +784,8 @@ async def send_email(
     if ai_assistant_id is not None:
         outbound_payload["author"] = "ai"
         outbound_payload["assistant_id"] = str(ai_assistant_id)
+    if chatbot_run_id is not None:
+        outbound_payload["author"] = "chatbot"
     # Preserve any caller-supplied Reply-To that our SMTP-capture
     # rewrite overrode. Auditors + support engineers can see what the
     # send *would* have carried without the rewrite.
@@ -796,6 +804,7 @@ async def send_email(
         conversation_id=conversation.id,
         direction=MessageDirection.out,
         sender_user_id=sender_user_id,
+        chatbot_run_id=chatbot_run_id,
         text=body_text,
         attachments=stored_attachments,
         channel_message_id=own_msg_id_bare,

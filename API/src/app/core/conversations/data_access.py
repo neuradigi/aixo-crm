@@ -435,6 +435,24 @@ async def get_last_inbound_message(
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
+async def get_last_threadable_message(
+    session: AsyncSession, conversation_id: uuid.UUID
+) -> Message | None:
+    """Newest message on this conversation (either direction) that
+    carries a real email ``Message-ID``. The chat-bot email path threads
+    its reply on it; inbound rows recorded from a clicked reply link
+    have no Message-ID and are skipped so the thread never breaks."""
+    stmt = (
+        select(Message)
+        .where(Message.conversation_id == conversation_id)
+        .where(Message.channel_message_id.is_not(None))
+        .where(Message.channel_message_id != "")
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
 async def count_outbound_messages_for_conversation(
     session: AsyncSession, conversation_id: uuid.UUID
 ) -> int:

@@ -211,6 +211,16 @@ def errored_result(reason: str) -> NodeResult:
 NO_MATCH_LABEL = "no_match"
 
 
+def reply_text_for_matching(ctx: NodeExecutionContext) -> str:
+    """The customer's reply as the button / list matchers should read
+    it. An email reply carries a signature and often the quoted thread
+    below the answer, so only its first non-empty line counts."""
+    text = str((ctx.run_context or {}).get("last_inbound_text") or "")
+    if channel_of(ctx) != "email":
+        return text
+    return next((line.strip() for line in text.splitlines() if line.strip()), "")
+
+
 def has_outbound_edge(ctx: NodeExecutionContext, label: str) -> bool:
     """True iff the operator wired an edge from this node's ``label`` port."""
     edges = (getattr(ctx.bot, "graph", None) or {}).get("edges") or []
@@ -228,5 +238,6 @@ __all__ = [
     "load_contact_data",
     "load_lead_data",
     "match_button_reply",
+    "reply_text_for_matching",
     "wa_window_open_or_take_session_expired",
 ]

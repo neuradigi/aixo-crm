@@ -24,8 +24,10 @@ Execution flow:
 
   * **Resume from inbound** (assistant already assigned) — call
     :func:`core.ai_assistants.runtime.reply_once` on
-    ``run.context['last_inbound_text']``, dispatch the reply via
-    the WhatsApp adapter, decrement ``ai_assistant_turns_remaining``,
+    ``run.context['last_inbound_text']``, send the reply on the
+    conversation's channel (WhatsApp adapter, or email via
+    ``channel_bridge.send_bot_email``), decrement
+    ``ai_assistant_turns_remaining``,
     park again for the next inbound (or advance via ``handed_off``
     when turns are exhausted).
 
@@ -62,6 +64,7 @@ from sqlalchemy import select
 
 from src.app.core.ai_assistants.models import AiAssistant, AiAssistantStatus
 from src.app.core.ai_assistants.runtime import reply_once
+from src.app.core.chatbots import channel_bridge
 from src.app.core.chatbots.engine import (
     NodeExecutionContext,
     NodeResult,
@@ -110,11 +113,12 @@ async def _run_ai_turn_and_send(
     """One end-to-end AI turn on the parent conversation:
 
       1. Call ``reply_once`` (streaming runtime, drained to string).
-      2. Send the reply via the WhatsApp adapter — returns None if
-         WhatsApp isn't connected on this org (silent skip, next
-         inbound will retry).
-      3. Persist an ``out`` ``Message`` row so the reply shows up in
-         the inbox / thread + counts against retention.
+      2. Send the reply on the conversation's channel. WhatsApp: the
+         adapter — returns None if WhatsApp isn't connected on this
+         org (silent skip, next inbound will retry) — then persist an
+         ``out`` ``Message`` row so the reply shows up in the inbox.
+         Email: :func:`channel_bridge.send_bot_email`, authored by the
+         assistant (``send_email`` persists the row itself).
       4. Push a WS ``notify`` so the operator's open thread refreshes
          live without a tab switch — mirrors the fix on
          ``dispatch::_run_byok_whatsapp_reply``.
@@ -128,7 +132,11 @@ async def _run_ai_turn_and_send(
         WhatsAppNotConnected,
         resolve_whatsapp_adapter,
     )
-    from src.app.core.conversations.models import Message, MessageDirection
+    from src.app.core.conversations.models import (
+        ConversationChannel,
+        Message,
+        MessageDirection,
+    )
     from src.app.core.notifications.service import notify
 
     reply_text = await reply_once(
@@ -142,38 +150,46 @@ async def _run_ai_turn_and_send(
     if not reply_text:
         return None
 
-    try:
-        adapter = await resolve_whatsapp_adapter(session)
-    except WhatsAppNotConnected:
-        return None
+    if conversation.channel == ConversationChannel.email:
+        await channel_bridge.send_bot_email(
+            session,
+            conversation=conversation,
+            body=reply_text,
+            ai_assistant_id=assistant_id,
+        )
+    else:
+        try:
+            adapter = await resolve_whatsapp_adapter(session)
+        except WhatsAppNotConnected:
+            return None
 
-    ref = await adapter.send(
-        org_id=conversation.org_id,
-        external_id=conversation.external_id,
-        text=reply_text,
-        attachments=[],
-    )
-    now = datetime.now(UTC)
-    sent_at = ref.sent_at or now
-    outbound = Message(
-        org_id=conversation.org_id,
-        conversation_id=conversation.id,
-        direction=MessageDirection.out,
-        sender_user_id=None,
-        text=reply_text,
-        attachments=[],
-        channel_message_id=ref.channel_message_id,
-        payload={
-            "author": "ai",
-            "assistant_id": str(assistant_id),
-            "adapter_ref": ref.channel_message_id,
-            "source": "chatbot_ai_assistant_node",
-        },
-        sent_at=sent_at,
-    )
-    session.add(outbound)
-    conversation.last_message_at = sent_at
-    await session.commit()
+        ref = await adapter.send(
+            org_id=conversation.org_id,
+            external_id=conversation.external_id,
+            text=reply_text,
+            attachments=[],
+        )
+        now = datetime.now(UTC)
+        sent_at = ref.sent_at or now
+        outbound = Message(
+            org_id=conversation.org_id,
+            conversation_id=conversation.id,
+            direction=MessageDirection.out,
+            sender_user_id=None,
+            text=reply_text,
+            attachments=[],
+            channel_message_id=ref.channel_message_id,
+            payload={
+                "author": "ai",
+                "assistant_id": str(assistant_id),
+                "adapter_ref": ref.channel_message_id,
+                "source": "chatbot_ai_assistant_node",
+            },
+            sent_at=sent_at,
+        )
+        session.add(outbound)
+        conversation.last_message_at = sent_at
+        await session.commit()
 
     if conversation.assigned_to_id is not None:
         await notify(

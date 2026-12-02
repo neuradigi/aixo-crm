@@ -56,12 +56,10 @@ const STATUS_FILTERS: StatusFilter[] = [
   { value: 'archived', label: 'Archived', tone: 'bg-surface-2 text-muted' },
 ];
 
-// Bots run on WhatsApp only: an older 'any' trigger fires on WhatsApp,
-// an 'email' one never fires.
 const CHANNEL_LABELS: Record<string, string> = {
-  any: 'WhatsApp',
+  any: 'WhatsApp + Email',
   whatsapp: 'WhatsApp',
-  email: 'Email (not supported)',
+  email: 'Email',
 };
 
 @Component({

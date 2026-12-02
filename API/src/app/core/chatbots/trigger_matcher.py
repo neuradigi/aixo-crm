@@ -1,11 +1,9 @@
 """Chatbot trigger matcher (``tasks/chatbot-builder`` Step 5).
 
 Subscribes to :data:`core.events.event_catalog.WHATSAPP_MESSAGE_RECEIVED`
-and turns inbound-message events into bot-run starts. Bots are
-WhatsApp-only: the bot sender has no email path (email outbound needs
-a subject + sending mailbox), so email inbounds never start or resume
-a run — ``any`` / ``email`` trigger configs saved earlier simply match
-WhatsApp traffic or nothing.
+and :data:`core.events.event_catalog.EMAIL_MESSAGE_RECEIVED` and turns
+inbound-message events into bot-run starts. Email replies go out
+through ``send_email`` (see ``channel_bridge.send_bot_email``).
 
 Gates applied in order:
 
@@ -55,7 +53,10 @@ from src.app.core.chatbots import data_access as _dal
 from src.app.core.chatbots import engine as _engine
 from src.app.core.chatbots.models import Chatbot
 from src.app.core.events import bus as events_bus
-from src.app.core.events.event_catalog import WHATSAPP_MESSAGE_RECEIVED
+from src.app.core.events.event_catalog import (
+    EMAIL_MESSAGE_RECEIVED,
+    WHATSAPP_MESSAGE_RECEIVED,
+)
 from src.app.core.workflows import compliance as wf_compliance
 
 logger = logging.getLogger(__name__)
@@ -252,7 +253,8 @@ async def has_any_matching_bot(
 
 async def on_inbound(envelope: dict[str, Any]) -> None:
     """Bus subscriber. Fires for every published
-    ``whatsapp.message_received`` envelope.
+    ``whatsapp.message_received`` or ``email.message_received``
+    envelope.
 
     Opens its own DB session so the publisher's transaction isn't
     held across the matcher's queries + engine.start_run's commit.
@@ -524,8 +526,8 @@ def _envelope_uuid(envelope: dict[str, Any], key: str) -> uuid.UUID | None:
 
 
 def register_bus_subscribers() -> None:
-    """Register :func:`on_inbound` for WhatsApp inbounds (bots are
-    WhatsApp-only — see module docstring). Called from
-    :mod:`core.chatbots.__init__` at import time — the same
-    side-effect pattern the automation module uses."""
+    """Register :func:`on_inbound` for the two chatbot trigger event
+    types. Called from :mod:`core.chatbots.__init__` at import time
+    — the same side-effect pattern the automation module uses."""
     events_bus.subscribe(WHATSAPP_MESSAGE_RECEIVED, on_inbound)
+    events_bus.subscribe(EMAIL_MESSAGE_RECEIVED, on_inbound)

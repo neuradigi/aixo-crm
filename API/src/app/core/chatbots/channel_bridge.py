@@ -9,6 +9,10 @@ The 24h helper reads :attr:`Conversation.last_customer_message_at`
 (populated by ``conversations/service.py:receive_webhook``). NULL
 means the customer has never sent — treat as OUTSIDE the window so
 a fresh bot flow requires a template first send.
+
+Every send helper serves WhatsApp and email: WhatsApp goes through
+the channel adapter, email through ``send_email`` (threaded reply,
+choices as signed reply links — :func:`send_bot_email`).
 """
 
 from __future__ import annotations
@@ -17,15 +21,18 @@ import html as _html
 import logging
 import re
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.app.core.chatbots.email_render import EmailChoice, render_bot_email
 from src.app.core.conversations.models import (
     Conversation,
     ConversationChannel,
 )
+from src.app.core.conversations.utils import OutboundAttachment
 
 # WhatsApp's customer-service window is 24 hours after the customer's
 # last inbound. Free-form outbound outside that window is a Meta policy
@@ -187,6 +194,10 @@ def _escape_for_channel(value: str, *, channel: str) -> str:
 # (which is the human-authored path with ``chatbot_run_id IS NULL``
 # semantics — driving the Step-6 human-takeover hook). Bot outbounds
 # always set ``chatbot_run_id`` and ``sender_user_id=NULL``.
+#
+# Email conversations go through ``send_email`` instead of a channel
+# adapter (see :func:`send_bot_email`): buttons / list rows become
+# signed reply links and a Media Button file rides as an attachment.
 
 
 async def send_bot_text(
@@ -202,6 +213,10 @@ async def send_bot_text(
     the persisted message id on real sends, ``None`` on test mode."""
     if is_test:
         return {"send_kind": "text", "text": text, "test_mode": True}
+
+    if conversation.channel == ConversationChannel.email:
+        msg_id = await send_bot_email(session, conversation=conversation, body=text, run_id=run_id)
+        return {"send_kind": "text", "text": text, "message_id": str(msg_id)}
 
     ref = await _dispatch_channel_send(
         session,
@@ -226,6 +241,7 @@ async def send_bot_interactive_buttons(
     *,
     conversation: Conversation,
     run_id: uuid.UUID,
+    node_id: str,
     body_text: str,
     buttons: list[dict[str, str]],
     header_text: str | None = None,
@@ -235,7 +251,9 @@ async def send_bot_interactive_buttons(
 ) -> dict[str, Any]:
     """Send WhatsApp reply-buttons (max 3), optionally under a media
     header (``{type, file_key | media_id, filename, mime_type}``) —
-    Meta allows a header of text OR media, so media wins when set."""
+    Meta allows a header of text OR media, so media wins when set.
+    On email the buttons become reply links and the media file is
+    attached."""
     interactive_payload: dict[str, Any] = {
         "kind": "reply_buttons",
         "body": body_text,
@@ -259,22 +277,45 @@ async def send_bot_interactive_buttons(
             transcript["header_media"] = header_media
         return transcript
 
-    ref = await _dispatch_channel_send(
-        session,
-        conversation=conversation,
-        text=body_text,
-        interactive=interactive_payload,
-        attachments=[],
-    )
-
-    msg_id = await _persist_bot_outbound(
-        session,
-        conversation=conversation,
-        run_id=run_id,
-        text=body_text,
-        interactive_payload=interactive_payload,
-        channel_message_id=ref.channel_message_id,
-    )
+    if conversation.channel == ConversationChannel.email:
+        choices = [
+            EmailChoice(
+                label=b["title"],
+                url=await _reply_link(
+                    session,
+                    conversation=conversation,
+                    run_id=run_id,
+                    node_id=node_id,
+                    choice_id=b["id"],
+                    label=b["title"],
+                ),
+            )
+            for b in buttons
+        ]
+        msg_id = await send_bot_email(
+            session,
+            conversation=conversation,
+            body=body_text,
+            choices=choices,
+            attachments=await _email_attachments(conversation.org_id, header_media),
+            run_id=run_id,
+        )
+    else:
+        ref = await _dispatch_channel_send(
+            session,
+            conversation=conversation,
+            text=body_text,
+            interactive=interactive_payload,
+            attachments=[],
+        )
+        msg_id = await _persist_bot_outbound(
+            session,
+            conversation=conversation,
+            run_id=run_id,
+            text=body_text,
+            interactive_payload=interactive_payload,
+            channel_message_id=ref.channel_message_id,
+        )
     sent: dict[str, Any] = {
         "send_kind": "interactive_buttons",
         "body": body_text,
@@ -291,6 +332,7 @@ async def send_bot_interactive_list(
     *,
     conversation: Conversation,
     run_id: uuid.UUID,
+    node_id: str,
     body_text: str,
     button_text: str,
     sections: list[dict[str, Any]],
@@ -298,7 +340,9 @@ async def send_bot_interactive_list(
     footer_text: str | None = None,
     is_test: bool = False,
 ) -> dict[str, Any]:
-    """Send WhatsApp list message (up to 10 rows)."""
+    """Send WhatsApp list message (up to 10 rows). On email every row
+    becomes a reply link, grouped under its section title when the
+    list has more than one section."""
     interactive_payload = {
         "kind": "list",
         "body": body_text,
@@ -318,22 +362,44 @@ async def send_bot_interactive_list(
             "test_mode": True,
         }
 
-    ref = await _dispatch_channel_send(
-        session,
-        conversation=conversation,
-        text=body_text,
-        interactive=interactive_payload,
-        attachments=[],
-    )
-
-    msg_id = await _persist_bot_outbound(
-        session,
-        conversation=conversation,
-        run_id=run_id,
-        text=body_text,
-        interactive_payload=interactive_payload,
-        channel_message_id=ref.channel_message_id,
-    )
+    if conversation.channel == ConversationChannel.email:
+        grouped = len(sections) > 1
+        choices = [
+            EmailChoice(
+                label=row["title"],
+                url=await _reply_link(
+                    session,
+                    conversation=conversation,
+                    run_id=run_id,
+                    node_id=node_id,
+                    choice_id=row["id"],
+                    label=row["title"],
+                ),
+                description=row.get("description") or None,
+                section=(section.get("title") or None) if grouped else None,
+            )
+            for section in sections
+            for row in section["rows"]
+        ]
+        msg_id = await send_bot_email(
+            session, conversation=conversation, body=body_text, choices=choices, run_id=run_id
+        )
+    else:
+        ref = await _dispatch_channel_send(
+            session,
+            conversation=conversation,
+            text=body_text,
+            interactive=interactive_payload,
+            attachments=[],
+        )
+        msg_id = await _persist_bot_outbound(
+            session,
+            conversation=conversation,
+            run_id=run_id,
+            text=body_text,
+            interactive_payload=interactive_payload,
+            channel_message_id=ref.channel_message_id,
+        )
     return {
         "send_kind": "interactive_list",
         "body": body_text,
@@ -342,7 +408,95 @@ async def send_bot_interactive_list(
     }
 
 
+async def send_bot_email(
+    session: AsyncSession,
+    *,
+    conversation: Conversation,
+    body: str,
+    choices: Sequence[EmailChoice] = (),
+    attachments: Sequence[OutboundAttachment] = (),
+    run_id: uuid.UUID | None = None,
+    ai_assistant_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    """Reply on an email conversation through ``send_email``: threaded
+    on the latest email in the conversation with a ``Re:`` subject,
+    from the org's default sender (the same cascade every other send
+    uses). Authored by the bot run, or by the AI assistant an Assign-AI
+    step handed the chat to. Returns the persisted Message id."""
+    from src.app.core.ai_assistants.email_threading import reply_subject
+    from src.app.core.conversations import data_access as conversations_dal
+    from src.app.core.conversations.adapters.email import send_email
+
+    if conversation.contact_id is None:
+        raise ValueError("email conversation has no linked contact to reply to")
+
+    anchor = await conversations_dal.get_last_threadable_message(session, conversation.id)
+    inbound_subject = (anchor.payload or {}).get("subject") if anchor is not None else None
+    rendered = render_bot_email(body, choices)
+    result = await send_email(
+        session,
+        org_id=conversation.org_id,
+        chatbot_run_id=None if ai_assistant_id is not None else run_id,
+        ai_assistant_id=ai_assistant_id,
+        contact_id=conversation.contact_id,
+        subject=reply_subject(inbound_subject),
+        body_text=rendered.text,
+        body_html=rendered.html,
+        in_reply_to_message_id=anchor.id if anchor is not None else None,
+        conversation_id=conversation.id,
+        attachments=attachments,
+    )
+    return result.message.id
+
+
 # --- Internals ------------------------------------------------------------
+
+
+async def _reply_link(
+    session: AsyncSession,
+    *,
+    conversation: Conversation,
+    run_id: uuid.UUID,
+    node_id: str,
+    choice_id: str,
+    label: str,
+) -> str:
+    """Absolute signed reply URL for one email choice. Clicking it lands
+    on the prefetch-safe confirm page; confirming records ``label`` as
+    the customer's reply and resumes the parked run."""
+    from config import API_BASE_URL
+    from src.app.core.chatbots import signed_reply_urls
+
+    signed = await signed_reply_urls.generate(
+        session,
+        org_id=conversation.org_id,
+        run_id=run_id,
+        node_id=node_id,
+        button_id=choice_id,
+        button_label=label,
+        contact_id=conversation.contact_id,
+        channel="email",
+    )
+    return f"{API_BASE_URL.rstrip('/')}{signed.url}"
+
+
+async def _email_attachments(
+    org_id: uuid.UUID, header_media: dict[str, Any] | None
+) -> list[OutboundAttachment]:
+    """A Media Button's uploaded file as an email attachment. A legacy
+    pasted WhatsApp media id has no file to attach — the email goes
+    out with the text and links only."""
+    if not header_media or not header_media.get("file_key"):
+        return []
+    from src.app.core.conversations.utils import prepare_email_attachments
+    from src.app.shared.storage import get_storage
+    from src.app.shared.storage.keys import assert_org_key
+
+    key = assert_org_key(org_id, str(header_media["file_key"]))
+    data = await get_storage().get(key)
+    return prepare_email_attachments(
+        [(header_media.get("filename"), header_media.get("mime_type"), data)]
+    )
 
 
 async def _dispatch_channel_send(
@@ -469,6 +623,7 @@ __all__: list[str] = [
     "is_within_wa_window",
     "is_within_wa_window_by_conv_id",
     "render_variables",
+    "send_bot_email",
     "send_bot_text",
     "send_bot_interactive_buttons",
     "send_bot_interactive_list",

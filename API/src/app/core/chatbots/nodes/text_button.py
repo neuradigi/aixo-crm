@@ -118,6 +118,7 @@ async def send_and_park(
             ctx.session,
             conversation=conversation,
             run_id=ctx.run.id,
+            node_id=ctx.node_id,
             body_text=body,
             buttons=buttons,
             header_text=cfg.get("header_text"),
@@ -140,7 +141,7 @@ async def resolve_button_reply(
 ) -> NodeResult:
     cfg = ctx.node_config or {}
     buttons = cfg.get("buttons") or []
-    reply_text = str((ctx.run_context or {}).get("last_inbound_text") or "")
+    reply_text = _shared.reply_text_for_matching(ctx)
 
     edge_label = _shared.match_button_reply(reply_text, buttons)
     context_patch = _shared.clear_resume_flag()

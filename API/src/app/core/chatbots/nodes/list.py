@@ -107,6 +107,7 @@ async def _send_and_park(ctx: NodeExecutionContext) -> NodeResult:
             ctx.session,
             conversation=conversation,
             run_id=ctx.run.id,
+            node_id=ctx.node_id,
             body_text=body,
             button_text=button_text,
             sections=sections,
@@ -126,7 +127,7 @@ async def _resolve_row_reply(ctx: NodeExecutionContext) -> NodeResult:
     again and the run keeps waiting."""
     cfg = ctx.node_config or {}
     sections = cfg.get("sections") or []
-    reply_text = str((ctx.run_context or {}).get("last_inbound_text") or "")
+    reply_text = _shared.reply_text_for_matching(ctx)
 
     flat_rows: list[dict[str, str]] = []
     for section in sections:

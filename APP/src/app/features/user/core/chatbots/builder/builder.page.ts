@@ -1351,10 +1351,10 @@ export class ChatbotBuilderPageComponent implements HasUnsavedChanges {
     });
   }
 
-  /** Display name for the trigger's channel. Bots run on WhatsApp
-   *  only — an older 'any' trigger fires on WhatsApp, an 'email' one
-   *  never fires. */
+  /** Display name for the trigger's channel. */
   channelLabel(channel: string | null | undefined): string {
-    return channel === 'email' ? 'Email (not supported)' : 'WhatsApp';
+    if (channel === 'whatsapp') return 'WhatsApp';
+    if (channel === 'email') return 'Email';
+    return 'WhatsApp + Email';
   }
 }

@@ -148,7 +148,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     configSchema: [
       { key: 'header_media', label: 'Image, video or document', type: 'media_upload',
         required: true,
-        help: 'Shown above the message. JPG / PNG up to 5 MB, MP4 up to 16 MB, PDF / Office up to 100 MB.' },
+        help: 'Shown above the message. JPG / PNG up to 5 MB, MP4 up to 16 MB, PDF / Office up to 100 MB. On email it is attached (max 10 MB).' },
       { key: 'body', label: 'Message', type: 'textarea', rows: 3, maxLength: 1024, required: true },
       { key: 'buttons', label: 'Buttons', type: 'button_list', maxItems: 3, required: true,
         help: 'Up to 3 buttons, 20 characters each. Connect each button to its next step.' },
