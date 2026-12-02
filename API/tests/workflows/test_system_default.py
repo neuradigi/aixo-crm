@@ -10,9 +10,10 @@ Covers:
   * Those three can now be archived like any other workflow.
   * Rows installed as system defaults before the change still refuse
     archive (:class:`WorkflowLocked`).
-  * The Lead Auto-Triage seed graph has the expected structure (10
-    nodes including the Slack hot-path side branch, lead.created
-    trigger, goal node).
+  * The Lead Auto-Triage seed graph has the expected structure (8
+    nodes: lead.created trigger, source switch with the paid-ad tag,
+    routing, tag, notify, task, goal — workflow-builder-contract
+    step 16).
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ pytestmark = pytest.mark.asyncio
 
 
 def test_lead_auto_triage_graph_has_expected_structure():
-    """Pin the 9-node intake graph so a refactor of
+    """Pin the 8-node intake graph so a refactor of
     `_lead_auto_triage_graph` can't silently drop required steps."""
     entry = next(e for e in wf_gallery.CATALOG if e.id == "lead.auto_triage")
     graph = entry.graph_preview
@@ -56,21 +57,22 @@ def test_lead_auto_triage_graph_has_expected_structure():
 
     # Trigger.
     assert nodes_by_type.get("trigger") == 1
-    # Two branch.switch nodes (source + score band).
-    assert nodes_by_type.get("branch.switch") == 2
+    # One branch.switch on the lead's source (there's no score on
+    # lead.created to switch on).
+    assert nodes_by_type.get("branch.switch") == 1
     # Routing assignment.
     assert nodes_by_type.get("routing.round_robin") == 1
     # No stamp steps: they wrote fields a workflow can't set
     # (workflow-builder-contract step 12); routing assigns the lead.
     assert "record.update_lead_field" not in nodes_by_type
     assert "record.update_contact_field" not in nodes_by_type
-    # Tag, notify, task.
-    assert nodes_by_type.get("tagging.add_tag") == 1
+    # Paid-ad tag + auto-triaged tag, notify, task.
+    assert nodes_by_type.get("tagging.add_tag") == 2
     assert nodes_by_type.get("flow_control.notify_user") == 1
     assert nodes_by_type.get("record.create_task") == 1
-    # Slack hot-path send that joins the main path; one Goal step
-    # (workflow-builder-contract step 6b).
-    assert nodes_by_type.get("send.slack") == 1
+    # No Slack step (it can't run without an org Slack connection);
+    # one Goal step (workflow-builder-contract step 6b).
+    assert "send.slack" not in nodes_by_type
     assert nodes_by_type.get("flow_control.goal") == 1
 
     # Trigger fires on lead.created.
@@ -106,7 +108,7 @@ async def _list_workflows(test_db, org_id):
 
 _FORMER_SYSTEM_DEFAULTS = {
     "New Lead Auto-Triage",
-    "Deal Won Alert (Slack)",
+    "Deal Won Alert",
     "Daily Digest to Sales Manager",
 }
 

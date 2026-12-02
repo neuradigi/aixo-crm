@@ -67,249 +67,172 @@ class GalleryTemplate:
     stop_rules: tuple[str, ...] = ()
 
 
-# --- Placeholder graph factory ------------------------------------------
+# --- Deal Won alert graph --------------------------------------------------
 
 
-def _placeholder_graph(
-    *,
-    trigger_event_type: str,
-    send_actions: list[tuple[str, str]],
-    goal_label: str,
-) -> dict[str, Any]:
-    """Build a minimal trigger → send-action(s) → goal graph.
-
-    ``send_actions`` is a list of ``(node_type, label)`` pairs — each
-    becomes a send node. Step 20 will replace this with real graphs;
-    for Step 16 the placeholder is enough for the preview canvas.
-    """
-    nodes: list[dict[str, Any]] = []
-    edges: list[dict[str, Any]] = []
-
-    trigger_id = f"t-{uuid.uuid4().hex[:8]}"
-    nodes.append(
+def _deal_won_graph() -> dict[str, Any]:
+    """``lead.converted`` (a lead moved to Won) → notify its owner → goal.
+    In-app, so it works without any outside connection (D17: the Slack
+    version needed an org-level Slack connection that doesn't exist)."""
+    trigger_id = "deal-won-trigger"
+    notify_id = "deal-won-notify"
+    goal_id = "deal-won-goal"
+    nodes: list[dict[str, Any]] = [
         {
             "id": trigger_id,
             "type": "trigger",
             "position": {"x": 240, "y": 80},
+            "config": {"event_type": "lead.converted", "conditions": None},
+            "label": "Lead won",
+        },
+        {
+            "id": notify_id,
+            "type": "flow_control.notify_user",
+            "position": {"x": 240, "y": 220},
             "config": {
-                "label": "Trigger",
-                "event_type": trigger_event_type,
-                "conditions": None,
+                "recipient": {"kind": "lead_owner"},
+                "title": "Deal won 🎉",
+                "body": "{{lead.full_name}} just moved to Won.",
             },
-        }
-    )
-
-    previous = trigger_id
-    for idx, (node_type, label) in enumerate(send_actions):
-        node_id = f"a-{uuid.uuid4().hex[:8]}"
-        nodes.append(
-            {
-                "id": node_id,
-                "type": node_type,
-                "position": {"x": 240, "y": 200 + idx * 140},
-                "config": {
-                    "label": label,
-                    # template_id intentionally absent — clone path
-                    # leaves it null so the operator picks per node.
-                },
-            }
-        )
-        edges.append(
-            {
-                "id": f"e-{uuid.uuid4().hex[:8]}",
-                "source": previous,
-                "target": node_id,
-                "label": None,
-            }
-        )
-        previous = node_id
-
-    goal_id = f"g-{uuid.uuid4().hex[:8]}"
-    nodes.append(
+            "label": "Tell the lead owner",
+        },
         {
             "id": goal_id,
             "type": "flow_control.goal",
-            "position": {"x": 240, "y": 200 + len(send_actions) * 140},
-            "config": {"label": goal_label, "name": goal_label},
-        }
-    )
-    edges.append(
-        {
-            "id": f"e-{uuid.uuid4().hex[:8]}",
-            "source": previous,
-            "target": goal_id,
-            "label": None,
-        }
-    )
+            "position": {"x": 240, "y": 360},
+            "config": {"name": "Alert sent"},
+            "label": "Alert sent",
+        },
+    ]
+    edges: list[dict[str, Any]] = [
+        {"id": "e-1", "source": trigger_id, "target": notify_id, "label": None},
+        {"id": "e-2", "source": notify_id, "target": goal_id, "label": None},
+    ]
     return {"nodes": nodes, "edges": edges, "goal_node_id": goal_id}
 
 
 # --- Step 21: Lead Auto-Triage graph (the system-default day-one
 # safety net). Matches the Salesforce / HubSpot / Zoho default-
-# assignment pattern: every new lead gets a route + stamp + notify +
-# follow-up task, with a Slack alert on the hot path. Internal-only —
+# assignment pattern: every new lead gets a route + tag + notify +
+# follow-up task; paid-ad leads are tagged on the way. Internal-only —
 # no contact-facing sends. -------------------------------------------
 
 
 def _lead_auto_triage_graph() -> dict[str, Any]:
-    """Build the 9-node Lead Auto-Triage graph.
-
-    Layout (top-to-bottom, two branch.switch nodes drive the source +
-    score paths, all paths converge on the routing node):
+    """Build the 8-node Lead Auto-Triage graph (D17: every step in the
+    engine's own settings).
 
         trigger(lead.created)
-          → branch.switch by lead.source     # tag with priority + source
-              ↓ (default arm)
-          → branch.switch by score band      # senior pool vs sales pool
-              ↓ (chosen arm sets pool var, default = "sales")
-          → routing.round_robin
-          → tagging.add_tag
-          → flow_control.notify_user
-          → record.create_task
+          → branch.switch by source     # Google / Meta ads → tag "paid-ad"
+          → routing.round_robin         # pick the role / people before going live
+          → tagging.add_tag "auto-triaged"
+          → flow_control.notify_user    # the lead owner — whoever routing picked
+          → record.create_task          # follow-up for the lead owner, due tomorrow
           → flow_control.goal "Lead triaged"
-
-    Slack alert for hot leads is wired off the score-branch's "hot"
-    arm, then joins the main path — one Goal step per workflow.
     """
     trigger_id = "lead-triage-trigger"
     source_branch_id = "lead-triage-source-branch"
-    score_branch_id = "lead-triage-score-branch"
+    paid_tag_id = "lead-triage-paid-tag"
     route_id = "lead-triage-route"
     tag_id = "lead-triage-tag"
     notify_id = "lead-triage-notify"
     task_id = "lead-triage-task"
     goal_id = "lead-triage-goal"
-    slack_id = "lead-triage-slack-hot"
 
     nodes: list[dict[str, Any]] = [
         {
             "id": trigger_id,
             "type": "trigger",
             "position": {"x": 360, "y": 40},
-            "config": {
-                "label": "New lead created",
-                "event_type": "lead.created",
-                "conditions": None,
-            },
+            "config": {"event_type": "lead.created", "conditions": None},
+            "label": "New lead created",
         },
         {
             "id": source_branch_id,
             "type": "branch.switch",
             "position": {"x": 360, "y": 180},
             "config": {
-                "label": "By source",
-                "path": "lead.source",
+                "path": "source",
                 "branches": [
-                    {"label": "paid_ad", "value": "paid_ad"},
-                    {"label": "web_form", "value": "web_form"},
-                    {"label": "import", "value": "import"},
-                    {"label": "manual", "value": "manual"},
+                    {"label": "google_ads", "value": "google_ads"},
+                    {"label": "meta_ads", "value": "meta_ads"},
                 ],
             },
+            "label": "By source",
         },
         {
-            "id": score_branch_id,
-            "type": "branch.switch",
-            "position": {"x": 360, "y": 340},
-            "config": {
-                "label": "By score band",
-                "path": "lead.score_band",
-                "branches": [
-                    {"label": "hot", "value": "hot"},
-                    {"label": "warm", "value": "warm"},
-                ],
-            },
+            "id": paid_tag_id,
+            "type": "tagging.add_tag",
+            "position": {"x": 640, "y": 320},
+            "config": {"tag": "paid-ad"},
+            "label": "Tag paid ad",
         },
         {
             "id": route_id,
             "type": "routing.round_robin",
-            "position": {"x": 360, "y": 500},
+            "position": {"x": 360, "y": 460},
             # Pick the role / people before going live (an org's roles
             # aren't known to the gallery).
-            "config": {"label": "Round-robin assign"},
+            "config": {},
+            "label": "Round-robin assign",
         },
         {
             "id": tag_id,
             "type": "tagging.add_tag",
-            "position": {"x": 360, "y": 640},
-            # One tag per step — the engine never read a `tags` list.
-            "config": {"label": "Tag auto-triaged", "tag": "auto-triaged"},
+            "position": {"x": 360, "y": 600},
+            "config": {"tag": "auto-triaged"},
+            "label": "Tag auto-triaged",
         },
         {
             "id": notify_id,
             "type": "flow_control.notify_user",
-            "position": {"x": 360, "y": 780},
+            "position": {"x": 360, "y": 740},
             # The lead owner is read live, so it's whoever the round robin
             # just assigned.
             "config": {
-                "label": "Notify assignee",
                 "recipient": {"kind": "lead_owner"},
                 "title": "New lead assigned to you",
-                "body": ("{{lead.full_name}} from {{lead.source}} (score {{lead.score}})"),
+                "body": "{{lead.full_name}} from {{lead.source}}",
             },
+            "label": "Notify assignee",
         },
         {
             "id": task_id,
             "type": "record.create_task",
-            "position": {"x": 360, "y": 920},
+            "position": {"x": 360, "y": 880},
             "config": {
-                "label": "Follow-up task",
                 "title": "Follow up with {{lead.full_name}}",
                 "description": (
-                    "Lead from {{lead.source}}, score {{lead.score}}. "
-                    "Contact: {{contact.email}} / {{contact.phone}}"
+                    "Lead from {{lead.source}}. Contact: {{contact.email}} / {{contact.phone}}"
                 ),
                 "assignee": {"kind": "lead_owner"},
                 "related_to": "lead",
                 "due_in_days": 1,
                 "priority": "med",
             },
+            "label": "Follow-up task",
         },
         {
             "id": goal_id,
             "type": "flow_control.goal",
-            "position": {"x": 360, "y": 1060},
-            "config": {
-                "label": "Lead triaged",
-                "name": "Lead triaged + assigned",
-            },
-        },
-        {
-            "id": slack_id,
-            "type": "send.slack",
-            "position": {"x": 640, "y": 500},
-            "config": {
-                "label": "Slack #sales-hot-leads",
-                "channel": "#sales-hot-leads",
-                "message": (
-                    ":fire: Hot lead {{lead.full_name}} "
-                    "(score {{lead.score}}) — assigned to "
-                    "{{routing.assignee_name}}"
-                ),
-            },
+            "position": {"x": 360, "y": 1020},
+            "config": {"name": "Lead triaged + assigned"},
+            "label": "Lead triaged",
         },
     ]
 
     edges: list[dict[str, Any]] = [
-        # Trigger → source branch
         {"id": "e-1", "source": trigger_id, "target": source_branch_id, "label": None},
-        # Source branch (every arm) → score branch
-        {"id": "e-2a", "source": source_branch_id, "target": score_branch_id, "label": "paid_ad"},
-        {"id": "e-2b", "source": source_branch_id, "target": score_branch_id, "label": "web_form"},
-        {"id": "e-2c", "source": source_branch_id, "target": score_branch_id, "label": "import"},
-        {"id": "e-2d", "source": source_branch_id, "target": score_branch_id, "label": "manual"},
-        {"id": "e-2e", "source": source_branch_id, "target": score_branch_id, "label": "default"},
-        # Score branch → main path (warm / default) + Slack on hot
-        {"id": "e-3a", "source": score_branch_id, "target": route_id, "label": "warm"},
-        {"id": "e-3b", "source": score_branch_id, "target": route_id, "label": "default"},
-        {"id": "e-3c", "source": score_branch_id, "target": slack_id, "label": "hot"},
-        # Slack → main path, so a hot lead also gets the standard assign
-        {"id": "e-4", "source": slack_id, "target": route_id, "label": None},
+        # Paid-ad sources get tagged, then join the main path.
+        {"id": "e-2a", "source": source_branch_id, "target": paid_tag_id, "label": "google_ads"},
+        {"id": "e-2b", "source": source_branch_id, "target": paid_tag_id, "label": "meta_ads"},
+        {"id": "e-2c", "source": source_branch_id, "target": route_id, "label": "default"},
+        {"id": "e-3", "source": paid_tag_id, "target": route_id, "label": None},
         # Main flow
-        {"id": "e-5", "source": route_id, "target": tag_id, "label": None},
-        {"id": "e-6", "source": tag_id, "target": notify_id, "label": None},
-        {"id": "e-7", "source": notify_id, "target": task_id, "label": None},
-        {"id": "e-8", "source": task_id, "target": goal_id, "label": None},
+        {"id": "e-4", "source": route_id, "target": tag_id, "label": None},
+        {"id": "e-5", "source": tag_id, "target": notify_id, "label": None},
+        {"id": "e-6", "source": notify_id, "target": task_id, "label": None},
+        {"id": "e-7", "source": task_id, "target": goal_id, "label": None},
     ]
 
     return {"nodes": nodes, "edges": edges, "goal_node_id": goal_id}
@@ -349,17 +272,17 @@ CATALOG: tuple[GalleryTemplate, ...] = (
     GalleryTemplate(
         # Step 21 — renamed from "New Lead Welcome + Auto-Assign" +
         # rebuilt as the intake graph. Internal-only (round-robin
-        # assign + tag + notify + follow-up task + Slack on hot path)
-        # — no contact-facing email send.
+        # assign + tag + notify + follow-up task) — no contact-facing
+        # email send.
         id="lead.auto_triage",
         name="New Lead Auto-Triage",
         description=(
-            "Round-robin assign every new lead to a sales rep, tag it, "
-            "notify the assignee, create a follow-up task, "
-            "and ping #sales-hot-leads on high-score arrivals."
+            "Round-robin assign every new lead to a sales rep, tag it "
+            "(paid-ad leads too), notify the assignee and create a "
+            "follow-up task."
         ),
         category=CATEGORY_SALES,
-        channels=["internal", "slack"],
+        channels=["internal"],
         goal_node_label="Lead triaged",
         est_setup_time_minutes=0,
         est_completion_rate_pct=98,
@@ -370,21 +293,17 @@ CATALOG: tuple[GalleryTemplate, ...] = (
     *(_sequence_entry(seq) for seq in _sequences.SEQUENCES),
     GalleryTemplate(
         # Step 21 — flagged as auto-active system default. Internal-
-        # only (Slack send to a channel — no contact-facing message).
+        # only (an in-app notification — no contact-facing message).
         id="internal.deal_won_alert",
-        name="Deal Won Alert (Slack)",
-        description="Internal Slack ping to #sales-wins when a lead converts.",
+        name="Deal Won Alert",
+        description="Notifies the lead owner in the CRM when their lead moves to Won.",
         category=CATEGORY_INTERNAL,
-        channels=["slack"],
+        channels=["internal"],
         goal_node_label="Alert sent",
         est_setup_time_minutes=0,
         est_completion_rate_pct=100,
         screenshot_url=None,
-        graph_preview=_placeholder_graph(
-            trigger_event_type="lead.converted",
-            send_actions=[("send.slack", "Deal won 🎉")],
-            goal_label="Alert sent",
-        ),
+        graph_preview=_deal_won_graph(),
         is_marketing=False,
     ),
 )

@@ -1,6 +1,6 @@
 """Permission key constants for the workflows module.
 
-Six keys cover every action the module gates:
+Seven keys cover every action the module gates:
 
 * :data:`PERM_READ` — list / get + view summary analytics. Granted
   to Owner / Admin / Employee (Employee is read-only so the
@@ -22,6 +22,10 @@ Six keys cover every action the module gates:
 * :data:`PERM_VIEW_DIAGNOSTICS` — Step 19 "why didn't this fire?"
   tool. Exposes per-contact payloads + rule logic; sensitive +
   Owner/Admin only.
+* :data:`PERM_WEBHOOKS` — the Call webhook step
+  (``tasks/workflow-builder-contract`` D15): see its URL / header values
+  and save a workflow that has one. Owner/Admin only — a webhook sends
+  CRM data out of the company and its headers often hold API keys.
 
 The keys are registered into ``tbl_permissions`` by the
 app-startup module-registry sweep — see
@@ -43,6 +47,7 @@ PERM_ACTIVATE = "workflows.activate"
 PERM_CLONE = "workflows.clone"
 PERM_VIEW_ANALYTICS = "workflows.view_analytics"
 PERM_VIEW_DIAGNOSTICS = "workflows.view_diagnostics"
+PERM_WEBHOOKS = "workflows.webhooks"
 
 
 #: Every permission key this module declares.
@@ -53,6 +58,7 @@ ALL_KEYS: tuple[str, ...] = (
     PERM_CLONE,
     PERM_VIEW_ANALYTICS,
     PERM_VIEW_DIAGNOSTICS,
+    PERM_WEBHOOKS,
 )
 
 

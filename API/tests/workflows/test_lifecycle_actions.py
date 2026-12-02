@@ -30,6 +30,7 @@ from src.app.core.workflows.models import (
     WorkflowStatus,
 )
 from src.app.shared.context import RequestContext, reset_context, set_context
+from tests.test_leads_crud import _seed_leads_pipeline
 
 pytestmark = pytest.mark.asyncio
 
@@ -146,8 +147,12 @@ async def _make_workflow(
 
 
 async def test_mark_converted_flips_lead_to_won(test_db, org_id):
+    """Moves the lead to the pipeline's Won stage (builder step 16 — it
+    used to send a ``status`` the lead update ignores)."""
+    await _seed_leads_pipeline(org_id)
     contact_id = await _make_contact(test_db, org_id=org_id)
     lead = await _make_lead(test_db, org_id=org_id, contact_id=contact_id)
+    lead_id = lead.id
     handler = resolve_action("lifecycle.mark_converted")
     run = _FakeRun(org_id=org_id, workflow_id=uuid.uuid4(), contact_id=contact_id)
     node = {
@@ -167,8 +172,9 @@ async def test_mark_converted_flips_lead_to_won(test_db, org_id):
     finally:
         reset_context(token)
     assert result.skip_reason is None
-    refreshed = (await test_db.execute(select(Lead).where(Lead.id == lead.id))).scalar_one()
-    assert refreshed.status == LeadStatus.won
+    test_db.expire_all()
+    refreshed = (await test_db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one()
+    assert (refreshed.pipeline_stage, refreshed.status) == ("won", LeadStatus.won)
 
 
 async def test_mark_unsubscribed_flips_email_opt_out(test_db, org_id):

@@ -88,6 +88,10 @@ function fromSaved(graph: WorkflowGraph): WorkflowGraph {
       }
       if (n.type === 'record.create_invoice') liftLegacyInvoiceKeys(config);
       if (TEMPLATE_SEND_TYPES.has(n.type)) liftLegacySendKeys(config);
+      if (n.type === 'flow_control.call_webhook') liftLegacyWebhookKeys(config);
+      // Settings the first goal / lifecycle / note editors offered but
+      // the engine never read (builder step 16).
+      for (const key of IGNORED_KEYS[n.type] ?? []) delete config[key];
       return {
         ...n,
         label: n.label ?? (typeof legacyLabel === 'string' ? legacyLabel : undefined),
@@ -96,6 +100,50 @@ function fromSaved(graph: WorkflowGraph): WorkflowGraph {
     }),
     edges: cloned.edges,
   };
+}
+
+const IGNORED_KEYS: Readonly<Record<string, readonly string[]>> = {
+  'flow_control.goal': ['outcome_label'],
+  'lifecycle.mark_converted': ['reason', 'conversion_reason'],
+  'lifecycle.mark_unsubscribed': ['reason'],
+  'record.create_note': ['entity'],
+};
+
+/** Before builder step 15 the webhook editor saved the body as
+ *  `body` (the engine reads `body_template`), headers as "Name: value"
+ *  lines and the success codes as a comma list. Move them onto the
+ *  engine's keys; a method other than POST stays, so the step is
+ *  flagged until it's switched to POST. */
+function liftLegacyWebhookKeys(config: Record<string, unknown>): void {
+  if (typeof config['body'] === 'string' && !('body_template' in config)) {
+    config['body_template'] = config['body'];
+  }
+  delete config['body'];
+  const headers = config['headers'];
+  if (typeof headers === 'string') {
+    const rows = headers
+      .split('\n')
+      .map((line) => line.split(':'))
+      .filter((parts) => parts.length > 1 && parts[0].trim())
+      .map(([name, ...rest]) => ({ name: name.trim(), value: rest.join(':').trim() }));
+    if (rows.length > 0) config['headers'] = rows;
+    else delete config['headers'];
+  } else if (typeof headers === 'object' && headers !== null && !Array.isArray(headers)) {
+    config['headers'] = Object.entries(headers).map(([name, value]) => ({
+      name,
+      value: String(value),
+    }));
+  }
+  const codes = config['expected_status_codes'];
+  if (typeof codes === 'string') {
+    const parsed = codes
+      .split(/[\s,]+/)
+      .map(Number)
+      .filter((code) => Number.isInteger(code) && code >= 100 && code <= 599);
+    if (parsed.length > 0) config['expected_status_codes'] = parsed;
+    else delete config['expected_status_codes'];
+  }
+  if (config['method'] === 'POST') delete config['method'];
 }
 
 const TEMPLATE_SEND_TYPES: ReadonlySet<string> = new Set([

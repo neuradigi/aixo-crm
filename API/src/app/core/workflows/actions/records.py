@@ -458,6 +458,13 @@ class MoveStageConfig(ActionConfig):
         return self
 
 
+class CreateNoteConfig(ActionConfig):
+    """``record.create_note``: a note on the contact's timeline;
+    ``body`` may hold ``{{variables}}``."""
+
+    body: str = Field(min_length=1, max_length=5000)
+
+
 class CreateTaskConfig(ActionConfig):
     """``record.create_task``: what, when, who (D12 user reference;
     none = unassigned) and what it's linked to."""
@@ -768,7 +775,7 @@ def register() -> None:
         required_permission="leads.write",
     )
     register_action("record.create_task", lambda: _create_task, config_model=CreateTaskConfig)
-    register_action("record.create_note", lambda: _create_note)
+    register_action("record.create_note", lambda: _create_note, config_model=CreateNoteConfig)
     register_action(
         "record.create_appointment",
         lambda: _create_appointment,

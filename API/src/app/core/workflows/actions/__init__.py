@@ -38,9 +38,9 @@ import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Any, get_args, get_origin
+from typing import Annotated, Any, Literal, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.fields import FieldInfo
 
 
@@ -88,6 +88,45 @@ WorkflowId = Annotated[uuid.UUID, OrgRef(IdKind.workflow)]
 TemplateId = Annotated[uuid.UUID, OrgRef(IdKind.template)]
 #: A static contact group (members are added / removed by hand).
 ContactGroupId = Annotated[uuid.UUID, OrgRef(IdKind.contact_group)]
+
+
+#: How the wait editors show a length of time.
+WaitUnit = Literal["minutes", "hours", "days"]
+
+
+class WaitConfig(ActionConfig):
+    """Wait (``flow_control.wait`` / the older ``flow.wait``): a
+    duration (``delay_seconds``), N days later at a time (``days`` +
+    ``at_time``, optionally on ``weekdays``) or until ``until_local``.
+    Their limits are checked with the graph (``wait_timing``, check 8).
+    ``amount`` / ``unit`` are how the editor shows a duration."""
+
+    mode: Literal["duration", "days_at_time", "until"] = "duration"
+    delay_seconds: int | None = None
+    amount: int | None = Field(default=None, ge=0)
+    unit: WaitUnit | None = None
+    days: int | None = None
+    at_time: str | None = Field(default=None, max_length=5)
+    weekdays: list[Annotated[int, Field(ge=1, le=7)]] | None = Field(default=None, max_length=7)
+    until_local: str | None = Field(default=None, max_length=32)
+
+
+class WaitForEventConfig(ActionConfig):
+    """Wait for event (``flow_control.wait_for_event`` / the older
+    ``flow.wait_for_event``): hold the run until ``event_type`` happens
+    (for this contact, unless ``contact_match`` is off) or
+    ``max_wait_seconds`` pass (limits: graph check 8).
+    ``max_wait_amount`` / ``max_wait_unit`` are how the editor shows it."""
+
+    event_type: str = Field(min_length=1, max_length=120)
+    max_wait_seconds: int | None = None
+    max_wait_amount: int | None = Field(default=None, ge=0)
+    max_wait_unit: WaitUnit | None = None
+    contact_match: bool = True
+
+
+class NoSettings(ActionConfig):
+    """A step with nothing to set (End, Goal marker, lifecycle marks)."""
 
 
 def _annotation_kind(annotation: Any) -> IdKind | None:
@@ -309,9 +348,11 @@ def _register_builtins() -> None:
     import + after every ``_clear_registry_for_tests`` so the
     trigger / flow handlers are always available."""
     register_action("trigger", lambda: _trigger_handler)
-    register_action("flow.wait", lambda: _flow_wait_handler)
-    register_action("flow.wait_for_event", lambda: _flow_wait_handler)
-    register_action("flow.end", lambda: _flow_end_handler)
+    register_action("flow.wait", lambda: _flow_wait_handler, config_model=WaitConfig)
+    register_action(
+        "flow.wait_for_event", lambda: _flow_wait_handler, config_model=WaitForEventConfig
+    )
+    register_action("flow.end", lambda: _flow_end_handler, config_model=NoSettings)
 
 
 _register_builtins()
@@ -325,11 +366,14 @@ __all__ = [
     "ConfigPath",
     "ContactGroupId",
     "IdKind",
+    "NoSettings",
     "OrgIdRef",
     "OrgRef",
     "RoleId",
     "TemplateId",
     "UserId",
+    "WaitConfig",
+    "WaitForEventConfig",
     "WorkflowId",
     "get_spec",
     "is_registered",

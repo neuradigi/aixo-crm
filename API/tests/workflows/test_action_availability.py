@@ -1,7 +1,8 @@
 """Which steps exist and which can go live (`tasks/workflow-builder-contract`
 step 2): never-built placeholders are gone; steps that can't work yet are
 registered unavailable with a reason (saved ones keep running); every
-gallery / preset graph passes the draft tier."""
+gallery / preset graph passes the draft tier; and (step 16, D1) every step
+that can go live has a settings model."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from src.app.core.workflows.actions import (
     flow_control,
     get_spec,
     lifecycle,
+    list_specs,
     records,
     routing,
     send,
@@ -81,6 +83,16 @@ def test_steps_that_cannot_work_yet_are_unavailable_with_a_reason(action_type):
 def test_working_steps_stay_available(action_type):
     spec = get_spec(action_type)
     assert spec is not None and spec.available is True
+
+
+def test_every_step_that_can_go_live_has_a_settings_model():
+    # Trigger nodes are checked by the graph itself (event type + conditions).
+    missing = sorted(
+        action_type
+        for action_type, spec in list_specs().items()
+        if spec.available and spec.config_model is None and action_type != "trigger"
+    )
+    assert missing == []
 
 
 @pytest.mark.parametrize("entry", templates_gallery.CATALOG, ids=lambda e: e.id)

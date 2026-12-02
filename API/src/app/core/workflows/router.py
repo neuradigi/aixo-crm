@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -224,6 +224,22 @@ def _require_org_id() -> uuid.UUID:
             detail="no organisation in request context",
         )
     return ctx.org_id
+
+
+def _shown(graph: dict[str, Any], reveal: bool) -> dict[str, Any]:
+    """``graph`` with webhook URLs and header values hidden unless
+    ``reveal`` (D15)."""
+    return graph if reveal else workflows_service.hide_webhook_secrets(graph)
+
+
+async def _read(db: AsyncSession, user: User, workflow: Any, **extra: Any) -> WorkflowRead:
+    """``workflow`` as ``user`` may see it — webhook URLs and header
+    values hidden without ``workflows.webhooks`` (D15)."""
+    out = WorkflowRead.model_validate(workflow)
+    if workflows_service.has_webhook(out.graph):
+        reveal = await workflows_service.can_see_webhooks(db, role_id=user.role_id)
+        extra["graph"] = _shown(out.graph, reveal)
+    return out.model_copy(update=extra) if extra else out
 
 
 class _CloneBody(BaseModel):
@@ -536,7 +552,7 @@ async def list_workflows_endpoint(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(require_permissions(PERM_READ)),
+    user: User = Depends(require_permissions(PERM_READ)),
 ) -> WorkflowListOut:
     org_id = _require_org_id()
     status_enum: WorkflowStatus | None = None
@@ -562,6 +578,7 @@ async def list_workflows_endpoint(
     )
     # Each row is (Workflow, active_schedule_count, min_next_run_at).
     # Populate the two new schedule fields on the response model.
+    reveal = await workflows_service.can_see_webhooks(db, role_id=user.role_id)
     items: list[WorkflowRead] = []
     for wf, count, nxt in rows:
         item = WorkflowRead.model_validate(wf)
@@ -570,6 +587,7 @@ async def list_workflows_endpoint(
                 "active_schedule_count": count,
                 "next_scheduled_at": nxt,
                 "live_issue": workflows_service.live_issue(wf),
+                "graph": _shown(item.graph, reveal),
             }
         )
         items.append(item)
@@ -593,10 +611,11 @@ async def create_workflow_endpoint(
             org_id=org_id,
             user_id=getattr(user, "legacy_uuid", None),
             payload=payload,
+            caller_role_id=user.role_id,
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
-    return WorkflowRead.model_validate(workflow)
+    return await _read(db, user, workflow)
 
 
 @router.get(
@@ -606,16 +625,14 @@ async def create_workflow_endpoint(
 async def get_workflow_endpoint(
     workflow_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(require_permissions(PERM_READ)),
+    user: User = Depends(require_permissions(PERM_READ)),
 ) -> WorkflowRead:
     org_id = _require_org_id()
     try:
         workflow = await workflows_service.get_workflow(db, org_id=org_id, workflow_id=workflow_id)
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
-    return WorkflowRead.model_validate(workflow).model_copy(
-        update={"live_issue": workflows_service.live_issue(workflow)}
-    )
+    return await _read(db, user, workflow, live_issue=workflows_service.live_issue(workflow))
 
 
 @router.get(
@@ -684,7 +701,7 @@ async def patch_workflow_endpoint(
     except ValueError as exc:
         # Invalid status transition (state-machine reject).
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    return WorkflowRead.model_validate(workflow)
+    return await _read(db, user, workflow)
 
 
 @router.delete(
@@ -744,7 +761,7 @@ async def activate_workflow_endpoint(
         raise _workflow_http_map(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    return WorkflowRead.model_validate(workflow)
+    return await _read(db, user, workflow)
 
 
 @router.post(
@@ -769,7 +786,7 @@ async def pause_workflow_endpoint(
         raise _workflow_http_map(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    return WorkflowRead.model_validate(workflow)
+    return await _read(db, user, workflow)
 
 
 @router.post(
@@ -791,7 +808,7 @@ async def archive_workflow_endpoint(
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
-    return WorkflowRead.model_validate(workflow)
+    return await _read(db, user, workflow)
 
 
 # --- clone ----------------------------------------------------------------
@@ -828,7 +845,9 @@ async def clone_workflow_endpoint(
                 if hasattr(source.re_enrollment_rule, "value")
                 else str(source.re_enrollment_rule)
             ),
-            graph=WorkflowGraph.model_validate(source.graph),
+            graph=WorkflowGraph.model_validate(
+                workflows_service.hide_webhook_secrets(dict(source.graph or {}))
+            ),
             cost_per_run_cents=source.cost_per_run_cents,
             stop_rules=list(source.stop_rules or []),
         )
@@ -837,10 +856,11 @@ async def clone_workflow_endpoint(
             org_id=org_id,
             user_id=getattr(user, "legacy_uuid", None),
             payload=new_payload,
+            caller_role_id=user.role_id,
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
-    return WorkflowRead.model_validate(clone)
+    return await _read(db, user, clone)
 
 
 # --- Step 14: test-fire (dry-run preview) ------------------------------
@@ -982,7 +1002,7 @@ async def clone_workflow_from_gallery_endpoint(
         ) from exc
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
-    return WorkflowRead.model_validate(clone)
+    return await _read(db, user, clone)
 
 
 # --- Step 17: version history + rollback + import / export -----------
@@ -1036,7 +1056,7 @@ async def list_workflow_versions_endpoint(
 async def get_workflow_version_endpoint(
     workflow_id: uuid.UUID,
     version: int,
-    _user: User = Depends(require_permissions(PERM_READ)),
+    user: User = Depends(require_permissions(PERM_READ)),
     db: AsyncSession = Depends(get_db),
 ) -> WorkflowVersionDetailRead:
     """Full graph + metadata for one historical version. Drives the
@@ -1057,7 +1077,11 @@ async def get_workflow_version_endpoint(
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
-    return WorkflowVersionDetailRead.model_validate(row)
+    detail = WorkflowVersionDetailRead.model_validate(row)
+    if not workflows_service.has_webhook(detail.graph):
+        return detail
+    reveal = await workflows_service.can_see_webhooks(db, role_id=user.role_id)
+    return detail.model_copy(update={"graph": _shown(detail.graph, reveal)})
 
 
 @router.post(
@@ -1093,7 +1117,7 @@ async def rollback_workflow_endpoint(
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
-    return WorkflowRead.model_validate(workflow)
+    return await _read(db, user, workflow)
 
 
 @router.get(
@@ -1165,6 +1189,7 @@ async def import_workflow_endpoint(
             payload=create_payload,
             target_folder_id=payload.target_folder_id,
             override_name=payload.name,
+            caller_role_id=user.role_id,
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
@@ -1211,7 +1236,7 @@ async def pair_workflow_ab_endpoint(
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
-    return WorkflowRead.model_validate(primary)
+    return await _read(db, user, primary)
 
 
 @router.post(
@@ -1241,7 +1266,7 @@ async def unpair_workflow_ab_endpoint(
         )
     except WorkflowError as exc:
         raise _workflow_http_map(exc) from exc
-    return WorkflowRead.model_validate(primary)
+    return await _read(db, user, primary)
 
 
 @router.get(

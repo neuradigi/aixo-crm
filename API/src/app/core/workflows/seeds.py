@@ -402,7 +402,8 @@ _PRESET_SPECS: list[_PresetSpec] = [
         # Recipient is the assignee, whose email is embedded in the
         # trigger payload at `assignee.email` by the tasks publisher.
         # `custom` walks the payload; no new resolver code needed.
-        recipient={"kind": "custom", "path": "assignee.email"},
+        recipient="custom",
+        recipient_custom="assignee.email",
         # Skip lead follow-ups — the dedicated "Lead Follow-up Scheduled"
         # preset (below) handles those with a richer template that
         # includes contact + lead context. Without this exclusion the
@@ -425,7 +426,8 @@ _PRESET_SPECS: list[_PresetSpec] = [
         # Same assignee-email resolver as Task Assigned — the follow-up
         # ends up on the lead's owner (or the actor when unassigned),
         # and either way the tasks publisher fills `assignee.email`.
-        recipient={"kind": "custom", "path": "assignee.email"},
+        recipient="custom",
+        recipient_custom="assignee.email",
         # Mirror-image of Task Assigned's exclusion: fires only when the
         # task IS a lead follow-up (related_entity_type='lead' AND a
         # followup_type is set — distinguishes true follow-ups from
@@ -446,7 +448,8 @@ _PRESET_SPECS: list[_PresetSpec] = [
         # Same recipient shape as Task Assigned — the task's assignee
         # is who should hear about the completion so they see the
         # confirmation in their inbox alongside the create email.
-        recipient={"kind": "custom", "path": "assignee.email"},
+        recipient="custom",
+        recipient_custom="assignee.email",
         template_seeder="seed_task_completed_template",
     ),
 ]
@@ -467,7 +470,7 @@ def _short(prefix: str) -> str:
 
 def _build_preset_graph(spec: _PresetSpec, *, template_id: str) -> dict[str, Any]:
     """Compose ``{nodes, edges}`` for a single-step preset workflow.
-    Layout: trigger → (optional flow.wait) → send. No goal node — the
+    Layout: trigger → (optional flow_control.wait) → send. No goal node — the
     send is terminal + ``goal_node_id`` stays NULL on the row."""
     trigger_id = _short("t")
     send_id = _short("s")
@@ -491,12 +494,11 @@ def _build_preset_graph(spec: _PresetSpec, *, template_id: str) -> dict[str, Any
         nodes.append(
             {
                 "id": wait_id,
-                "type": "flow.wait",
+                "type": "flow_control.wait",
                 "position": {"x": 240, "y": 220},
                 "config": {
                     "label": "Wait",
                     "delay_seconds": spec.delay_seconds,
-                    "max_wait_seconds": spec.delay_seconds,
                 },
             }
         )

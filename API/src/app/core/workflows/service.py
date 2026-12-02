@@ -45,6 +45,7 @@ from src.app.core.workflows._croniter_timeout import (
     run_with_timeout,
 )
 from src.app.core.workflows.actions import get_spec, list_specs
+from src.app.core.workflows.actions.flow_control import has_webhook, hide_webhook_secrets
 from src.app.core.workflows.exceptions import (
     ConditionFieldNotFound,
     DuplicateWorkflowName,
@@ -71,6 +72,7 @@ from src.app.core.workflows.models import (
     WorkflowStatus,
     WorkflowVersion,
 )
+from src.app.core.workflows.permissions import PERM_WEBHOOKS
 from src.app.core.workflows.schemas import (
     ClearedSetting,
     WorkflowCreate,
@@ -132,6 +134,7 @@ async def create_workflow(
     org_id: uuid.UUID,
     user_id: uuid.UUID | None,
     payload: WorkflowCreate,
+    caller_role_id: uuid.UUID | None = None,
 ) -> Workflow:
     """Create a new workflow in ``status='draft'``. Validates the
     graph (structural + DB-bound) and writes a v1 row in
@@ -145,6 +148,9 @@ async def create_workflow(
     # DB-bound validation: template-id references resolve, action
     # types resolve, no cycles, single trigger, etc.
     await validate_graph_with_db(session, org_id=org_id, graph=payload.graph)
+    await _ensure_webhook_permission(
+        session, graphs=[payload.graph.model_dump()], caller_role_id=caller_role_id
+    )
 
     workflow = Workflow(
         org_id=org_id,
@@ -436,6 +442,28 @@ async def _ensure_step_permissions(
             raise StepPermissionDenied(permission)
 
 
+async def can_see_webhooks(session: AsyncSession, *, role_id: uuid.UUID | None) -> bool:
+    """The caller may see webhook URLs / header values and save a
+    workflow with a Call webhook step (D15). ``None`` is the system."""
+    return role_id is None or await role_has_permission(session, role_id, PERM_WEBHOOKS)
+
+
+async def _ensure_webhook_permission(
+    session: AsyncSession,
+    *,
+    graphs: list[dict[str, Any]],
+    caller_role_id: uuid.UUID | None,
+) -> None:
+    """Any save touching a Call webhook step — the graph saved, or the
+    one it replaces — needs ``workflows.webhooks``, drafts included: a
+    caller without it only ever sees the step with its URL and header
+    values hidden, so a save from them would wipe those out (D5, D15)."""
+    if any(has_webhook(graph) for graph in graphs) and not await can_see_webhooks(
+        session, role_id=caller_role_id
+    ):
+        raise StepPermissionDenied(PERM_WEBHOOKS)
+
+
 async def list_action_types(
     session: AsyncSession, *, caller_role_id: uuid.UUID
 ) -> list[dict[str, Any]]:
@@ -551,6 +579,11 @@ async def update_workflow(
             graph=new_graph_obj,
             live=live,
             workflow_id=workflow.id,
+        )
+        await _ensure_webhook_permission(
+            session,
+            graphs=[dict(workflow.graph or {}), new_graph_obj.model_dump()],
+            caller_role_id=caller_role_id,
         )
         if live:
             await _ensure_step_permissions(
@@ -948,6 +981,9 @@ async def rollback_workflow(
     await validate_graph_with_db(
         session, org_id=org_id, graph=graph_obj, live=live, workflow_id=workflow.id
     )
+    await _ensure_webhook_permission(
+        session, graphs=[dict(workflow.graph or {}), graph_dict], caller_role_id=caller_role_id
+    )
     if live:
         await _ensure_step_permissions(session, graph=graph_obj, caller_role_id=caller_role_id)
 
@@ -982,13 +1018,14 @@ async def export_workflow(
     """Pure dict serializer for the JSON-export endpoint. Shape
     matches :class:`schemas.WorkflowExport`. Internal UUIDs
     (template_id references, etc.) are kept verbatim; the importer
-    clears the ones not found in its organization."""
+    clears the ones not found in its organization. Webhook URLs and
+    header values never leave in an export (D15)."""
     workflow = await get_workflow(session, org_id=org_id, workflow_id=workflow_id)
     return {
         "name": workflow.name,
         "description": workflow.description,
         "category": workflow.category,
-        "graph": dict(workflow.graph or {}),
+        "graph": hide_webhook_secrets(dict(workflow.graph or {})),
         "re_enrollment_rule": (
             workflow.re_enrollment_rule.value
             if hasattr(workflow.re_enrollment_rule, "value")
@@ -1009,6 +1046,7 @@ async def import_workflow(
     payload: WorkflowCreate,
     target_folder_id: uuid.UUID | None = None,
     override_name: str | None = None,
+    caller_role_id: uuid.UUID | None = None,
 ) -> tuple[Workflow, list[ClearedSetting]]:
     """Persist an imported workflow as a draft.
 
@@ -1037,7 +1075,11 @@ async def import_workflow(
         }
     )
     workflow = await create_workflow(
-        session, org_id=org_id, user_id=user_id, payload=create_payload
+        session,
+        org_id=org_id,
+        user_id=user_id,
+        payload=create_payload,
+        caller_role_id=caller_role_id,
     )
     return workflow, cleared
 

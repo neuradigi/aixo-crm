@@ -1,24 +1,7 @@
-<div class="space-y-3">
+<p class="text-xs text-muted">
   @if (isConvert()) {
-    <div>
-      <label class="block text-[11px] font-medium text-muted mb-1">Conversion reason</label>
-      <crm-mobile-select
-        [options]="conversionReasonOptions"
-        [value]="conversionReason()"
-        (valueChange)="onConversionReasonChange($event)"
-        placeholder="Select…"
-      />
-    </div>
+    Moves the run's lead to your pipeline's Won stage, like dragging its card. Nothing to set.
+  } @else {
+    Opts the run's contact out of emails. Nothing to set.
   }
-
-  <div>
-    <label class="block text-[11px] font-medium text-muted mb-1">Reason (audit note)</label>
-    <textarea
-      rows="2"
-      [ngModel]="reason()"
-      (ngModelChange)="onReasonChange($event)"
-      placeholder="Optional — audit log records this"
-      class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted"
-    ></textarea>
-  </div>
-</div>
+</p>

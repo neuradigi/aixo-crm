@@ -67,11 +67,10 @@ def test_build_preset_graph_no_delay_produces_two_node_dag():
 
 
 def test_build_preset_graph_positive_delay_inserts_wait_node():
-    """delay_seconds>0 → trigger → flow.wait → send. Wait node carries
-    both ``delay_seconds`` (engine's preferred key) and
-    ``max_wait_seconds`` (graph validator's required key). None of the
-    ten canonical presets set delay_seconds, so we synthesise a spec
-    here — the shape is what matters."""
+    """delay_seconds>0 → trigger → flow_control.wait → send, the Wait
+    holding only ``delay_seconds`` (the engine's key; builder step 16).
+    None of the canonical presets set delay_seconds, so we synthesise a
+    spec here — the shape is what matters."""
     from src.app.core.workflows.seeds import _PresetSpec
 
     spec = _PresetSpec(
@@ -86,12 +85,11 @@ def test_build_preset_graph_positive_delay_inserts_wait_node():
     graph = _build_preset_graph(spec, template_id=str(uuid.uuid4()))
 
     node_types = [n["type"] for n in graph["nodes"]]
-    assert node_types == ["trigger", "flow.wait", "send.email"]
+    assert node_types == ["trigger", "flow_control.wait", "send.email"]
     assert len(graph["edges"]) == 2
 
     wait = graph["nodes"][1]
-    assert wait["config"]["delay_seconds"] == 3600
-    assert wait["config"]["max_wait_seconds"] == 3600
+    assert wait["config"] == {"label": "Wait", "delay_seconds": 3600}
 
 
 # ---------------------------------------------------------------------------

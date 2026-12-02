@@ -32,7 +32,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from src.app.core.workflows.actions import ActionConfig, WorkflowId, register_action
+from src.app.core.workflows.actions import ActionConfig, NoSettings, WorkflowId, register_action
 
 logger = logging.getLogger(__name__)
 
@@ -89,21 +89,27 @@ def _resolve_lead_id(*, node: dict[str, Any], context: dict[str, Any]):
 
 
 async def _mark_converted(session, *, run, step_run, node, context):
+    """Move the lead to the pipeline's Won stage through the pipeline
+    engine — the same path as a card drag: status set to won, won time
+    stamped, ``lead.status_changed`` / ``lead.converted`` sent. (Before
+    builder step 16 it sent a ``status`` the lead update doesn't take,
+    so nothing changed.)"""
     from src.app.core.leads import service as leads_service
-    from src.app.core.leads.schemas import LeadUpdate
 
     lead_id = _resolve_lead_id(node=node, context=context)
     if lead_id is None:
         return _result_skipped("target_not_found", reason="no_lead_id")
+    stages = await leads_service.list_lead_stages(session, org_id=run.org_id)
+    won = next((stage for stage in stages if stage.is_won), None)
+    if won is None:
+        return _result_skipped("target_not_found", reason="no_won_stage")
 
     try:
-        # 'won' is the closest LeadStatus to "converted" in the v1
-        # enum (active / won / lost). Future enum extension to add
-        # 'converted' would land here without changing the handler.
-        updated = await leads_service.update_lead(
+        updated = await leads_service.move_stage_for_lead(
             session,
             lead_id=lead_id,
-            payload=LeadUpdate(status="won"),
+            to_stage=won.key,
+            user_id=getattr(run, "created_by_user_id", None),
         )
     except Exception as exc:
         reason, msg = _classify(exc)
@@ -394,8 +400,18 @@ async def _remove_from_sequence(session, *, run, step_run, node, context):
 
 
 def register() -> None:
-    register_action("lifecycle.mark_converted", lambda: _mark_converted)
-    register_action("lifecycle.mark_unsubscribed", lambda: _mark_unsubscribed)
+    register_action(
+        "lifecycle.mark_converted",
+        lambda: _mark_converted,
+        config_model=NoSettings,
+        required_permission="leads.write",
+    )
+    register_action(
+        "lifecycle.mark_unsubscribed",
+        lambda: _mark_unsubscribed,
+        config_model=NoSettings,
+        required_permission="contacts.write",
+    )
     register_action(
         "lifecycle.enroll_in_workflow",
         lambda: _enroll_in_workflow,

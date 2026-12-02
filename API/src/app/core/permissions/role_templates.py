@@ -185,6 +185,9 @@ _CORE_ADMIN_KEYS: list[str] = [
     "workflows.clone",
     "workflows.view_analytics",
     "workflows.view_diagnostics",
+    # tasks/workflow-builder-contract D15 — the Call webhook step sends
+    # CRM data out and its headers hold API keys: Owner/Admin only.
+    "workflows.webhooks",
     # tasks/chatbot-builder Step 3 — Pabbly-Chatflow-style inbound-
     # message bot module. Admin gets all four keys: list/get (view),
     # create/patch/pause (edit), draft→live + rollback (publish),

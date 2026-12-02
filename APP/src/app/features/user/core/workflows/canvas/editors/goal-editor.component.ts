@@ -1,13 +1,14 @@
-import { CommonModule } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, effect, input, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 import { CanvasNode } from '../canvas-state.service';
 
+/** `flow_control.goal` — the engine's `GoalConfig`: a run that reaches
+ *  this step counts as converted; the name is optional. */
 @Component({
   selector: 'app-goal-editor',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [FormsModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './goal-editor.component.html',
 })
@@ -17,18 +18,12 @@ export class GoalEditorComponent {
   readonly validityChange = output<boolean>();
 
   readonly name = computed<string>(() => (this.node().config?.['name'] as string) ?? '');
-  readonly outcomeLabel = computed<string>(
-    () => (this.node().config?.['outcome_label'] as string) ?? 'goal_reached',
-  );
 
   constructor() {
-    effect(() => this.validityChange.emit(this.name().trim().length > 0));
+    effect(() => this.validityChange.emit(true));
   }
 
-  onNameChange(v: string): void {
-    this.configChange.emit({ name: v });
-  }
-  onOutcomeChange(v: string): void {
-    this.configChange.emit({ outcome_label: v });
+  onNameChange(value: string): void {
+    this.configChange.emit({ name: value.trim() ? value : undefined });
   }
 }

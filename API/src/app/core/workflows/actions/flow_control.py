@@ -30,12 +30,18 @@ minimum needed to validate the condition AST end-to-end.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, model_validator
 
 from src.app.core.events.conditions import evaluate_safe
-from src.app.core.workflows.actions import ActionConfig, register_action
+from src.app.core.workflows.actions import (
+    ActionConfig,
+    WaitConfig,
+    WaitForEventConfig,
+    register_action,
+)
+from src.app.core.workflows.permissions import PERM_WEBHOOKS
 from src.app.core.workflows.recipients import UserRef, resolve_user_ref
 from src.app.shared.http.safe_request import UnsafeUrl
 from src.app.shared.http.safe_request import request as safe_request
@@ -331,14 +337,115 @@ _FORBIDDEN_WEBHOOK_HEADERS: frozenset[str] = frozenset(
 )
 
 
+#: An RFC 9110 header-name token.
+_HEADER_NAME = r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$"
+
+WEBHOOK_TYPE = "flow_control.call_webhook"
+
+
+class WebhookHeader(ActionConfig):
+    """One request header. Its ``value`` is hidden from people without
+    the webhook permission and left out of exports and clones (D15)."""
+
+    name: str = Field(min_length=1, max_length=64, pattern=_HEADER_NAME)
+    value: str = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def _safe_to_send(self) -> WebhookHeader:
+        lowered = self.name.lower()
+        if lowered in _FORBIDDEN_WEBHOOK_HEADERS or lowered.startswith("proxy-"):
+            raise ValueError(f"the {self.name} header can't be set")
+        if "\r" in self.value or "\n" in self.value:
+            raise ValueError("a header value can't hold a line break")
+        return self
+
+
+class CallWebhookConfig(ActionConfig):
+    """``flow_control.call_webhook`` (D15): POST ``body_template``
+    (``{{variables}}`` filled in) to an https ``url``; a reply outside
+    ``expected_status_codes`` skips the step, or fails the run with
+    ``on_failure='error'``. Saving one needs ``workflows.webhooks``."""
+
+    url: str = Field(min_length=9, max_length=2000, pattern=r"^https://\S+$")
+    method: Literal["POST"] = "POST"
+    body_template: str | None = Field(default=None, max_length=20_000)
+    headers: list[WebhookHeader] = Field(default_factory=list, max_length=20)
+    expected_status_codes: list[Annotated[int, Field(ge=100, le=599)]] = Field(
+        default_factory=lambda: list(_DEFAULT_WEBHOOK_STATUSES), min_length=1, max_length=20
+    )
+    on_failure: Literal["skip", "error"] = "skip"
+
+    @model_validator(mode="after")
+    def _each_header_once(self) -> CallWebhookConfig:
+        names = [header.name.lower() for header in self.headers]
+        if len(names) != len(set(names)):
+            raise ValueError("each header can be set once")
+        return self
+
+
+class ABSplitConfig(ActionConfig):
+    """A/B split: the share of runs sent down ``a`` and ``b`` (adds up
+    to 100)."""
+
+    weights: list[Annotated[int, Field(ge=0, le=100)]] = Field(
+        default_factory=lambda: [50, 50], min_length=2, max_length=2
+    )
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> ABSplitConfig:
+        if sum(self.weights) != 100:
+            raise ValueError("the two shares must add up to 100")
+        return self
+
+
+class GoalConfig(ActionConfig):
+    """Goal: a run that reaches it counts as converted; ``name`` is what
+    the goal is called in reports."""
+
+    name: str | None = Field(default=None, max_length=120)
+
+
+def has_webhook(graph: dict[str, Any]) -> bool:
+    """``graph`` (saved JSON) has a Call webhook step."""
+    return any(node.get("type") == WEBHOOK_TYPE for node in graph.get("nodes") or [])
+
+
+def hide_webhook_secrets(graph: dict[str, Any]) -> dict[str, Any]:
+    """A copy of ``graph`` whose webhook steps hold no URL and no header
+    values (D15) — what people without the webhook permission see, and
+    what an export or a clone carries. Header names stay, so the step
+    still shows what it sends; the missing values keep it a draft until
+    someone with the permission fills them in."""
+    nodes: list[dict[str, Any]] = []
+    for node in graph.get("nodes") or []:
+        if node.get("type") == WEBHOOK_TYPE:
+            config = {k: v for k, v in (node.get("config") or {}).items() if k != "url"}
+            headers = config.pop("headers", None)
+            if isinstance(headers, list):
+                config["headers"] = [
+                    {"name": row.get("name")} for row in headers if isinstance(row, dict)
+                ]
+            node = {**node, "config": config}
+        nodes.append(node)
+    return {**graph, "nodes": nodes}
+
+
 def _clean_webhook_headers(raw: Any) -> dict[str, str] | None:
-    """The node's static headers, or ``None`` when they can't be sent
-    safely: not a ``{str: str}`` dict, a routing / framing / ``Proxy-*``
-    header, or CR / LF anywhere (header injection)."""
-    if not isinstance(raw, dict):
+    """The node's static headers — ``[{name, value}]`` rows, or the
+    ``{name: value}`` map saved before builder step 15 — or ``None``
+    when they can't be sent safely: not strings, a routing / framing /
+    ``Proxy-*`` header, or CR / LF anywhere (header injection)."""
+    if isinstance(raw, list):
+        pairs = [
+            (row.get("name"), row.get("value")) if isinstance(row, dict) else (None, None)
+            for row in raw
+        ]
+    elif isinstance(raw, dict):
+        pairs = list(raw.items())
+    else:
         return None
     cleaned: dict[str, str] = {}
-    for name, value in raw.items():
+    for name, value in pairs:
         if not isinstance(name, str) or not isinstance(value, str):
             return None
         lowered = name.strip().lower()
@@ -371,7 +478,8 @@ async def _call_webhook_handler(session, *, run, step_run, node, context):
                                 supported in v1).
       * ``body_template``      — string passed through
                                 ``templates.variables.resolve``.
-      * ``headers``            — dict of static request headers.
+      * ``headers``            — ``[{name, value}]`` static request
+                                headers.
       * ``expected_status_codes`` — list of integer statuses
                                 considered success (defaults to
                                 ``[200, 201, 202, 204]``).
@@ -561,11 +669,20 @@ def register() -> None:
     register_action("branch.switch", lambda: _switch_handler, config_model=BranchSwitchConfig)
     # Step 11 — wait / a-b / goal / wait-for-event / webhook /
     # notify / internal-note.
-    register_action("flow_control.wait", lambda: _wait_handler)
-    register_action("flow_control.ab_split", lambda: _ab_split_handler)
-    register_action("flow_control.goal", lambda: _goal_handler)
-    register_action("flow_control.wait_for_event", lambda: _wait_for_event_handler)
-    register_action("flow_control.call_webhook", lambda: _call_webhook_handler)
+    register_action("flow_control.wait", lambda: _wait_handler, config_model=WaitConfig)
+    register_action("flow_control.ab_split", lambda: _ab_split_handler, config_model=ABSplitConfig)
+    register_action("flow_control.goal", lambda: _goal_handler, config_model=GoalConfig)
+    register_action(
+        "flow_control.wait_for_event",
+        lambda: _wait_for_event_handler,
+        config_model=WaitForEventConfig,
+    )
+    register_action(
+        WEBHOOK_TYPE,
+        lambda: _call_webhook_handler,
+        config_model=CallWebhookConfig,
+        required_permission=PERM_WEBHOOKS,
+    )
     register_action(
         "flow_control.notify_user", lambda: _notify_user_handler, config_model=NotifyUserConfig
     )
@@ -582,4 +699,4 @@ def register() -> None:
 register()
 
 
-__all__ = ["register"]
+__all__ = ["WEBHOOK_TYPE", "has_webhook", "hide_webhook_secrets", "register"]

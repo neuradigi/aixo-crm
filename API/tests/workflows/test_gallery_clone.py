@@ -119,15 +119,15 @@ async def test_clone_strips_template_id_from_send_actions(test_db, org_id):
             test_db,
             org_id=org_id,
             user_id=None,
-            template_id="internal.deal_won_alert",
-            name="Deal Won Clone",
+            template_id="lead.new_nurture",
+            name="Nurture Clone",
             folder_id=None,
         )
     finally:
         reset_context(token)
 
     send_nodes = [n for n in clone.graph["nodes"] if str(n.get("type", "")).startswith("send.")]
-    assert len(send_nodes) >= 1, "deal_won_alert template has a send node"
+    assert len(send_nodes) >= 1, "the nurture sequence has send nodes"
     for node in send_nodes:
         cfg = node.get("config") or {}
         assert "template_id" not in cfg, (
