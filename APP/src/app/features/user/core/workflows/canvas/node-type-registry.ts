@@ -203,6 +203,12 @@ const RECORD_NODES: WorkflowNodeType[] = [
     colorClass: 'bg-amber-500/10 border-amber-500/30',
     inputPorts: 1,
     outputs: [{ label: null, display: 'out' }],
+    defaultConfig: {
+      due_in_days: 1,
+      priority: 'med',
+      related_to: 'lead',
+      assignee: { kind: 'lead_owner' },
+    },
   },
   {
     type: 'record.create_note',
@@ -223,6 +229,7 @@ const RECORD_NODES: WorkflowNodeType[] = [
     colorClass: 'bg-amber-500/10 border-amber-500/30',
     inputPorts: 1,
     outputs: [{ label: null, display: 'out' }],
+    defaultConfig: { start_in_hours: 24, duration_min: 30, assignee: { kind: 'lead_owner' } },
   },
   {
     type: 'record.create_invoice',
@@ -501,6 +508,7 @@ const FLOW_CONTROL_NODES: WorkflowNodeType[] = [
     colorClass: 'bg-violet-500/10 border-violet-500/30',
     inputPorts: 1,
     outputs: [{ label: null, display: 'out' }],
+    defaultConfig: { recipient: { kind: 'lead_owner' } },
   },
 ];
 

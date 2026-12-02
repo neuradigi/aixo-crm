@@ -36,6 +36,7 @@ from pydantic import Field, model_validator
 
 from src.app.core.events.conditions import evaluate_safe
 from src.app.core.workflows.actions import ActionConfig, register_action
+from src.app.core.workflows.recipients import UserRef, resolve_user_ref
 from src.app.shared.http.safe_request import UnsafeUrl
 from src.app.shared.http.safe_request import request as safe_request
 
@@ -80,6 +81,23 @@ class BranchSwitchConfig(ActionConfig):
         if len(set(labels)) != len(labels):
             raise ValueError("two cases have the same exit name")
         return self
+
+
+class NotifyUserConfig(ActionConfig):
+    """``flow_control.notify_user`` (``tasks/workflow-builder-contract``
+    step 11): an in-app notification to one person (D12 reference)."""
+
+    recipient: UserRef
+    title: str = Field(min_length=1, max_length=200)
+    body: str | None = Field(default=None, max_length=2000)
+
+
+# Recipient names saved before step 11.
+_LEGACY_NOTIFY_KINDS = {
+    "workflow_owner": "workflow_creator",
+    "lead_owner": "lead_owner",
+    "specific_user": "user",
+}
 
 
 def _condition_root(context: dict[str, Any]) -> dict[str, Any]:
@@ -166,7 +184,6 @@ async def _switch_handler(
 
 import hashlib  # noqa: E402
 import logging  # noqa: E402
-import uuid as _uuid_mod  # noqa: E402
 from datetime import UTC, datetime, timedelta  # noqa: E402
 
 from src.app.core.workflows.constants import MAX_WAIT_SECONDS  # noqa: E402
@@ -441,53 +458,24 @@ async def _call_webhook_handler(session, *, run, step_run, node, context):
 
 
 async def _notify_user_handler(session, *, run, step_run, node, context):
-    """Send an in-app notification via ``core.notifications.service``.
-    Recipient resolver options:
-      * ``"workflow_owner"`` — the workflow's ``created_by_user_id``.
-      * ``"lead_owner"``     — pulls ``lead.assigned_to_id`` from the
-                              trigger payload (lead.<id> snapshot).
-      * ``"specific_user"``  — node config supplies ``user_id``.
-    """
+    """Send an in-app notification via ``core.notifications.service``
+    to the person ``config.recipient`` names (:class:`NotifyUserConfig`;
+    resolved live, active members only). Recipient names saved before
+    step 11 (``"workflow_owner"`` / ``"lead_owner"`` /
+    ``"specific_user"`` + ``user_id``) still resolve."""
     from src.app.core.workflows.engine import ActionResult
 
     cfg = node.get("config") or {}
-    recipient_kind = cfg.get("recipient", "workflow_owner")
     title_template = cfg.get("title") or "Workflow notification"
     body_template = cfg.get("body") or ""
     notif_type = cfg.get("type", "workflow.notify_user")
 
-    target_user_id: _uuid_mod.UUID | None = None
-    if recipient_kind == "workflow_owner":
-        target_user_id = getattr(run, "created_by_user_id", None)
-        if target_user_id is None:
-            # Fall back to the workflow row's creator via DB.
-            from src.app.core.workflows import data_access as _wf_da
-
-            workflow = await _wf_da.get_workflow(
-                session, org_id=run.org_id, workflow_id=run.workflow_id
-            )
-            if workflow is not None:
-                target_user_id = workflow.created_by_user_id
-    elif recipient_kind == "lead_owner":
-        payload = context.get("trigger_payload") or {}
-        lead = payload.get("lead") or {}
-        raw = lead.get("assigned_to_id") if isinstance(lead, dict) else None
-        try:
-            target_user_id = _uuid_mod.UUID(str(raw)) if raw else None
-        except (ValueError, TypeError):
-            target_user_id = None
-    elif recipient_kind == "specific_user":
-        raw = cfg.get("user_id")
-        try:
-            target_user_id = _uuid_mod.UUID(str(raw)) if raw else None
-        except (ValueError, TypeError):
-            target_user_id = None
-
+    ref = cfg.get("recipient", "workflow_owner")
+    if isinstance(ref, str):
+        ref = {"kind": _LEGACY_NOTIFY_KINDS.get(ref), "user_id": cfg.get("user_id")}
+    target_user_id, reason = await resolve_user_ref(session, run=run, ref=ref, context=context)
     if target_user_id is None:
-        return ActionResult(
-            skip_reason="target_not_found",
-            output={"skip_reason": "no_recipient"},
-        )
+        return ActionResult(skip_reason="target_not_found", output={"skip_reason": reason})
 
     from src.app.core.templates.variables import resolve as render_resolve
 
@@ -578,7 +566,9 @@ def register() -> None:
     register_action("flow_control.goal", lambda: _goal_handler)
     register_action("flow_control.wait_for_event", lambda: _wait_for_event_handler)
     register_action("flow_control.call_webhook", lambda: _call_webhook_handler)
-    register_action("flow_control.notify_user", lambda: _notify_user_handler)
+    register_action(
+        "flow_control.notify_user", lambda: _notify_user_handler, config_model=NotifyUserConfig
+    )
     register_action(
         "flow_control.log_internal_note",
         lambda: _log_internal_note_handler,

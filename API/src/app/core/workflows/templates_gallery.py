@@ -267,12 +267,13 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
             "id": notify_id,
             "type": "flow_control.notify_user",
             "position": {"x": 360, "y": 1060},
+            # The lead owner is read live, so it's whoever the round robin
+            # just assigned.
             "config": {
                 "label": "Notify assignee",
-                "user_id": "{{routing.assignee_id}}",
+                "recipient": {"kind": "lead_owner"},
                 "title": "New lead assigned to you",
                 "body": ("{{lead.full_name}} from {{lead.source}} (score {{lead.score}})"),
-                "channels": ["in_app", "email", "push"],
             },
         },
         {
@@ -286,9 +287,10 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
                     "Lead from {{lead.source}}, score {{lead.score}}. "
                     "Contact: {{contact.email}} / {{contact.phone}}"
                 ),
-                "assigned_to_id": "{{routing.assignee_id}}",
-                "due_in_hours": 24,
-                "priority": "normal",
+                "assignee": {"kind": "lead_owner"},
+                "related_to": "lead",
+                "due_in_days": 1,
+                "priority": "med",
             },
         },
         {

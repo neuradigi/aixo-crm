@@ -1,6 +1,6 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable } from 'rxjs';
+import { Observable, shareReplay } from 'rxjs';
 
 import { environment } from '../../../../../environments/environment';
 import { ConditionField, ConditionFieldOption } from '../shared/condition-builder/condition-ast';
@@ -562,6 +562,7 @@ export interface CustomEventTypeOption {
 export class WorkflowsApiService {
   private readonly http = inject(HttpClient);
   private readonly base = `${environment.apiBaseUrl}/workflows`;
+  private assignees$: Observable<Assignees> | null = null;
   // tasks/workflow-scheduling Step 4 — schedule endpoints hang off a
   // sibling `/api/v1/schedules/*` prefix (per Step 3 wiring). The
   // nested list/create routes live under /workflows/{id}/schedules.
@@ -626,9 +627,13 @@ export class WorkflowsApiService {
     return this.http.get<CustomEventTypeOption[]>(`${this.base}/custom-event-types`);
   }
 
-  /** The org's roles and active members for the assignment pickers. */
+  /** The org's roles and active members for the user pickers — loaded
+   *  once per session (every editor that opens shares it). */
   listAssignees(): Observable<Assignees> {
-    return this.http.get<Assignees>(`${this.base}/assignees`);
+    this.assignees$ ??= this.http
+      .get<Assignees>(`${this.base}/assignees`)
+      .pipe(shareReplay({ bufferSize: 1, refCount: false }));
+    return this.assignees$;
   }
 
   /** Fields a trigger / If-else condition can test for `eventType`. */

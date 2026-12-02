@@ -44,12 +44,13 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
-from src.app.core.workflows.actions import register_action
+from src.app.core.workflows.actions import ActionConfig, register_action
+from src.app.core.workflows.recipients import UserRef, resolve_user_ref
 
 logger = logging.getLogger(__name__)
 
@@ -313,6 +314,44 @@ async def _update_lead_stage(session, *, run, step_run, node, context):
     )
 
 
+# --- Step contracts (tasks/workflow-builder-contract step 11) -----------
+
+
+class CreateTaskConfig(ActionConfig):
+    """``record.create_task``: what, when, who (D12 user reference;
+    none = unassigned) and what it's linked to."""
+
+    title: str = Field(min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=5000)
+    due_in_days: int = Field(default=1, ge=0, le=365)
+    priority: Literal["low", "med", "high"] = "med"
+    related_to: Literal["lead", "contact"] | None = None
+    assignee: UserRef | None = None
+
+
+class CreateAppointmentConfig(ActionConfig):
+    """``record.create_appointment``: with whom (D12), when and how long."""
+
+    title: str = Field(min_length=1, max_length=255)
+    purpose: str | None = Field(default=None, max_length=64)
+    location: str | None = Field(default=None, max_length=255)
+    start_in_hours: int = Field(default=24, ge=1, le=24 * 90)
+    duration_min: int = Field(default=30, ge=5, le=24 * 60)
+    assignee: UserRef
+
+
+async def _step_user(
+    session, *, run, cfg: dict[str, Any], context, legacy_key: str
+) -> tuple[uuid.UUID | None, str | None]:
+    """The step's user from ``assignee`` (D12). Workflows saved before
+    step 11 may hold a bare user id under ``legacy_key`` instead; it is
+    resolved the same way (active member of the run's org)."""
+    ref = cfg.get("assignee")
+    if not isinstance(ref, dict) and cfg.get(legacy_key):
+        ref = {"kind": "user", "user_id": cfg.get(legacy_key)}
+    return await resolve_user_ref(session, run=run, ref=ref, context=context)
+
+
 # --- Create handlers -----------------------------------------------------
 
 
@@ -342,7 +381,16 @@ async def _create_task(session, *, run, step_run, node, context):
         elif related_to == "lead":
             related_entity_id = _resolve_target_lead_id(node=node, context=context)
 
-    assignee_id = _coerce_uuid(cfg.get("assignee_user_id"))
+    assignee_id: uuid.UUID | None = None
+    if cfg.get("assignee") or cfg.get("assignee_user_id"):
+        assignee_id, reason = await _step_user(
+            session, run=run, cfg=cfg, context=context, legacy_key="assignee_user_id"
+        )
+        if reason is not None:
+            return _result_skipped("target_not_found", reason=reason)
+    if related_entity_id is None:
+        # Nothing to link (no lead on this run) — the task stays unlinked.
+        related_entity_type = None
 
     actor_user_id = (
         getattr(run, "created_by_user_id", None)
@@ -428,15 +476,19 @@ async def _create_appointment(session, *, run, step_run, node, context):
     if not isinstance(title, str) or not title.strip():
         return _result_skipped("validation_failed", reason="missing_title")
 
-    delay_days = cfg.get("delay_days", 1)
-    scheduled_at = datetime.now(UTC) + timedelta(
-        days=int(delay_days) if isinstance(delay_days, (int, float)) else 1
-    )
+    hours = cfg.get("start_in_hours")
+    if not isinstance(hours, (int, float)):
+        # Saved before step 11: whole days.
+        days = cfg.get("delay_days", 1)
+        hours = (int(days) if isinstance(days, (int, float)) else 1) * 24
+    scheduled_at = datetime.now(UTC) + timedelta(hours=int(hours))
 
     duration_min = cfg.get("duration_min", 30)
-    assigned_to_id = _coerce_uuid(cfg.get("assigned_to_id"))
+    assigned_to_id, reason = await _step_user(
+        session, run=run, cfg=cfg, context=context, legacy_key="assigned_to_id"
+    )
     if assigned_to_id is None:
-        return _result_skipped("validation_failed", reason="missing_assigned_to_id")
+        return _result_skipped("target_not_found", reason=reason)
 
     location = _render(cfg.get("location"), context)
     purpose = _render(cfg.get("purpose"), context)
@@ -547,9 +599,13 @@ def register() -> None:
     register_action("record.update_contact_field", lambda: _update_contact_field)
     register_action("record.update_lead_field", lambda: _update_lead_field)
     register_action("record.update_lead_stage", lambda: _update_lead_stage)
-    register_action("record.create_task", lambda: _create_task)
+    register_action("record.create_task", lambda: _create_task, config_model=CreateTaskConfig)
     register_action("record.create_note", lambda: _create_note)
-    register_action("record.create_appointment", lambda: _create_appointment)
+    register_action(
+        "record.create_appointment",
+        lambda: _create_appointment,
+        config_model=CreateAppointmentConfig,
+    )
     register_action("record.create_invoice", lambda: _create_invoice)
 
 

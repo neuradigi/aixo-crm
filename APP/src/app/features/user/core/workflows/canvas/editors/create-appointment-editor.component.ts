@@ -1,23 +1,23 @@
-import { CommonModule } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, effect, input, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
-import {
-  MobileSelectComponent,
-  MobileSelectOption,
-} from '../../../shared/forms/mobile-select.component';
 import { CanvasNode } from '../canvas-state.service';
+import { UserRef, UserRefPickerComponent } from './user-ref-picker.component';
 
-const ASSIGNEE_OPTIONS: ReadonlyArray<MobileSelectOption> = [
-  { value: 'lead.owner', label: 'Lead owner' },
-  { value: 'contact.assigned_to', label: "Contact's assigned rep" },
-  { value: 'workflow.owner', label: 'Workflow owner' },
-];
+/** Engine bounds (`CreateAppointmentConfig`). */
+const MAX_START_HOURS = 24 * 90;
+const MIN_DURATION = 5;
+const MAX_DURATION = 24 * 60;
 
+/**
+ * `record.create_appointment` — the engine's `CreateAppointmentConfig`:
+ * title, with whom (`UserRef`, required — an appointment needs someone),
+ * how many hours from now it starts, how long, and where.
+ */
 @Component({
   selector: 'app-create-appointment-editor',
   standalone: true,
-  imports: [CommonModule, FormsModule, MobileSelectComponent],
+  imports: [FormsModule, UserRefPickerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './create-appointment-editor.component.html',
 })
@@ -26,33 +26,49 @@ export class CreateAppointmentEditorComponent {
   readonly configChange = output<Record<string, unknown>>();
   readonly validityChange = output<boolean>();
 
-  readonly assigneeOptions = ASSIGNEE_OPTIONS;
+  readonly maxStartHours = MAX_START_HOURS;
+  readonly minDuration = MIN_DURATION;
+  readonly maxDuration = MAX_DURATION;
 
   readonly title = computed<string>(() => (this.node().config?.['title'] as string) ?? '');
-  readonly assignee = computed<string>(
-    () => (this.node().config?.['assignee'] as string) ?? 'lead.owner',
+  readonly assignee = computed<UserRef | null>(
+    () => (this.node().config?.['assignee'] as UserRef | null) ?? null,
   );
-  readonly scheduleInHours = computed<number>(
-    () => (this.node().config?.['schedule_in_hours'] as number) ?? 24,
+  readonly startInHours = computed<number>(
+    () => (this.node().config?.['start_in_hours'] as number) ?? 24,
   );
-  readonly durationMinutes = computed<number>(
-    () => (this.node().config?.['duration_minutes'] as number) ?? 30,
+  readonly durationMin = computed<number>(
+    () => (this.node().config?.['duration_min'] as number) ?? 30,
   );
+  readonly location = computed<string>(() => (this.node().config?.['location'] as string) ?? '');
+
+  readonly problem = computed<string | null>(() => {
+    if (!this.title().trim()) return 'Title is required.';
+    if (!this.assignee()) return 'Pick who the appointment is with.';
+    return null;
+  });
 
   constructor() {
-    effect(() => this.validityChange.emit(this.title().trim().length > 0));
+    effect(() => this.validityChange.emit(this.problem() === null));
   }
 
-  onTitleChange(v: string): void {
-    this.configChange.emit({ title: v });
+  onTitleChange(value: string): void {
+    this.configChange.emit({ title: value });
   }
-  onAssigneeChange(v: string): void {
-    this.configChange.emit({ assignee: v });
+  onAssigneeChange(ref: UserRef | null): void {
+    this.configChange.emit({ assignee: ref });
   }
-  onScheduleChange(v: number): void {
-    this.configChange.emit({ schedule_in_hours: Number.isFinite(v) ? v : 24 });
+  onStartChange(value: number): void {
+    const hours = Number.isFinite(value) ? Math.round(value) : 24;
+    this.configChange.emit({ start_in_hours: Math.min(MAX_START_HOURS, Math.max(1, hours)) });
   }
-  onDurationChange(v: number): void {
-    this.configChange.emit({ duration_minutes: Number.isFinite(v) ? v : 30 });
+  onDurationChange(value: number): void {
+    const minutes = Number.isFinite(value) ? Math.round(value) : 30;
+    this.configChange.emit({
+      duration_min: Math.min(MAX_DURATION, Math.max(MIN_DURATION, minutes)),
+    });
+  }
+  onLocationChange(value: string): void {
+    this.configChange.emit({ location: value || null });
   }
 }

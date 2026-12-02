@@ -1,23 +1,18 @@
-import { CommonModule } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, effect, input, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
-import {
-  MobileSelectComponent,
-  MobileSelectOption,
-} from '../../../shared/forms/mobile-select.component';
 import { CanvasNode } from '../canvas-state.service';
+import { UserRef, UserRefPickerComponent } from './user-ref-picker.component';
 
-const RECIPIENT_OPTIONS: ReadonlyArray<MobileSelectOption> = [
-  { value: 'workflow.owner', label: 'Workflow owner' },
-  { value: 'lead.owner', label: 'Lead owner' },
-  { value: 'contact.assigned_to', label: "Contact's assigned rep" },
-];
-
+/**
+ * `flow_control.notify_user` — the engine's `NotifyUserConfig`: an
+ * in-app notification to one person (`UserRef`) with a title and an
+ * optional body.
+ */
 @Component({
   selector: 'app-notify-user-editor',
   standalone: true,
-  imports: [CommonModule, FormsModule, MobileSelectComponent],
+  imports: [FormsModule, UserRefPickerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './notify-user-editor.component.html',
 })
@@ -26,25 +21,29 @@ export class NotifyUserEditorComponent {
   readonly configChange = output<Record<string, unknown>>();
   readonly validityChange = output<boolean>();
 
-  readonly recipientOptions = RECIPIENT_OPTIONS;
-
-  readonly recipient = computed<string>(
-    () => (this.node().config?.['recipient'] as string) ?? 'workflow.owner',
+  readonly recipient = computed<UserRef | null>(
+    () => (this.node().config?.['recipient'] as UserRef | null) ?? null,
   );
   readonly title = computed<string>(() => (this.node().config?.['title'] as string) ?? '');
   readonly body = computed<string>(() => (this.node().config?.['body'] as string) ?? '');
 
+  readonly problem = computed<string | null>(() => {
+    if (!this.recipient()) return 'Pick who to notify.';
+    if (!this.title().trim()) return 'Title is required.';
+    return null;
+  });
+
   constructor() {
-    effect(() => this.validityChange.emit(this.title().trim().length > 0));
+    effect(() => this.validityChange.emit(this.problem() === null));
   }
 
-  onRecipientChange(v: string): void {
-    this.configChange.emit({ recipient: v });
+  onRecipientChange(ref: UserRef | null): void {
+    this.configChange.emit({ recipient: ref });
   }
-  onTitleChange(v: string): void {
-    this.configChange.emit({ title: v });
+  onTitleChange(value: string): void {
+    this.configChange.emit({ title: value });
   }
-  onBodyChange(v: string): void {
-    this.configChange.emit({ body: v });
+  onBodyChange(value: string): void {
+    this.configChange.emit({ body: value || null });
   }
 }

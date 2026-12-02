@@ -25,6 +25,7 @@ from src.app.core.workflows.actions import (
 from src.app.shared.context import RequestContext, reset_context, set_context
 from src.app.shared.http import safe_request as safe_request_module
 from src.app.shared.http.safe_request import SafeResponse
+from tests.test_conversation_assignee_scope import _make_member, _make_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -365,9 +366,11 @@ async def test_call_webhook_ignores_malformed_expected_statuses(test_db, org_id,
 
 
 async def test_notify_user_specific_user_calls_notifications(test_db, org_id):
+    """The recipient form saved before builder step 11 still resolves."""
     handler = resolve_action("flow_control.notify_user")
-    target_user = uuid.uuid4()
-    run = _FakeRun(org_id=org_id, workflow_id=uuid.uuid4())
+    member_org, role_id = await _make_org()
+    target_user = await _make_member(member_org, role_id)
+    run = _FakeRun(org_id=member_org, workflow_id=uuid.uuid4())
     node = {
         "id": "n",
         "type": "flow_control.notify_user",
@@ -399,6 +402,30 @@ async def test_notify_user_specific_user_calls_notifications(test_db, org_id):
     kwargs = fake_notify.await_args.kwargs
     assert kwargs["user_id"] == target_user
     assert "Asha Mehta" in kwargs["title"]
+
+
+async def test_notify_user_skips_someone_outside_the_org(test_db, org_id):
+    handler = resolve_action("flow_control.notify_user")
+    other_org, role_id = await _make_org()
+    outsider = await _make_member(other_org, role_id)
+    node = {
+        "id": "n",
+        "type": "flow_control.notify_user",
+        "config": {"recipient": {"kind": "user", "user_id": str(outsider)}, "title": "Hi"},
+    }
+
+    fake_notify = AsyncMock()
+    with patch("src.app.core.notifications.service.notify", new=fake_notify):
+        result = await handler(
+            test_db,
+            run=_FakeRun(org_id=org_id, workflow_id=uuid.uuid4()),
+            step_run=_FakeStepRun(),
+            node=node,
+            context={"contact": None, "trigger_payload": {}, "run_state": {}},
+        )
+
+    assert result.output["skip_reason"] == "not_an_active_member"
+    fake_notify.assert_not_awaited()
 
 
 async def test_notify_user_no_recipient_skips(test_db, org_id):

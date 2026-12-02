@@ -42,8 +42,11 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
+from pydantic import model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.app.core.workflows.actions import ActionConfig, UserId
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +55,22 @@ logger = logging.getLogger(__name__)
 _MAX_PATH_DEPTH = 10
 _MAX_SEGMENT_LEN = 64
 _MAX_RESOLVED_LEN = 320  # email's RFC 5321 max is 254; pad for phones / URLs.
+
+
+class UserRef(ActionConfig):
+    """ "Which user" for a step (``tasks/workflow-builder-contract`` D12):
+    the run's lead owner or contact owner, the workflow's creator, or a
+    picked person. Resolved live at run time (:func:`resolve_user_ref`)
+    and always an active member of the run's org."""
+
+    kind: Literal["lead_owner", "contact_owner", "workflow_creator", "user"]
+    user_id: UserId | None = None
+
+    @model_validator(mode="after")
+    def _person_needs_an_id(self) -> UserRef:
+        if self.kind == "user" and self.user_id is None:
+            raise ValueError("pick the person")
+        return self
 
 
 class UnknownResolver(Exception):
@@ -176,17 +195,9 @@ async def _user_email(
     user_id_raw = params.get("user_id")
     user_uuid: uuid.UUID | None = _coerce_uuid(user_id_raw)
 
-    # Fall back to the workflow creator. We have to look it up via
-    # the run because the engine doesn't hydrate the workflow into
-    # the context.
+    # Fall back to the workflow creator.
     if user_uuid is None and run is not None:
-        from src.app.core.workflows import data_access as _wf_da
-
-        workflow = await _wf_da.get_workflow(
-            session, org_id=run.org_id, workflow_id=run.workflow_id
-        )
-        if workflow is not None:
-            user_uuid = workflow.created_by_user_id
+        user_uuid = await _workflow_creator(session, run)
 
     if user_uuid is None or run is None:
         return None
@@ -310,6 +321,79 @@ async def _custom(
     return None
 
 
+# --- "Which user" (D12) ----------------------------------------------------
+
+
+async def resolve_user_ref(
+    session: AsyncSession, *, run, ref: Any, context: dict[str, Any]
+) -> tuple[uuid.UUID | None, str | None]:
+    """The person a :class:`UserRef` names for this run, read live —
+    ``(user, None)``, or ``(None, reason)`` when there's nobody to pick:
+    no lead / contact on the run, a record without an owner, or someone
+    who isn't an active member of the run's org. Never falls back to
+    someone else."""
+    from src.app.core.users import data_access as users_da
+
+    kind = ref.get("kind") if isinstance(ref, dict) else None
+    user_uuid: uuid.UUID | None = None
+    if kind == "user":
+        user_uuid = _coerce_uuid(ref.get("user_id"))
+        if user_uuid is None:
+            return None, "no_user_picked"
+    elif kind == "workflow_creator":
+        user_uuid = await _workflow_creator(session, run)
+        if user_uuid is None:
+            return None, "workflow_has_no_creator"
+    elif kind == "lead_owner":
+        lead_id = _run_lead_id(run, context)
+        if lead_id is None:
+            return None, "no_lead"
+        user_uuid = await _lookup_lead_owner(session, lead_id)
+        if user_uuid is None:
+            return None, "lead_has_no_owner"
+    elif kind == "contact_owner":
+        contact_id = getattr(run, "contact_id", None)
+        if contact_id is None:
+            return None, "no_contact"
+        user_uuid = await _lookup_contact_owner(session, contact_id)
+        if user_uuid is None:
+            return None, "contact_has_no_owner"
+    else:
+        return None, "no_user_picked"
+    if not await users_da.filter_active_member_uuids(
+        session, org_id=run.org_id, user_uuids=[user_uuid]
+    ):
+        return None, "not_an_active_member"
+    return user_uuid, None
+
+
+def _run_lead_id(run, context: dict[str, Any]) -> uuid.UUID | None:
+    """The run's lead: its record when it's a lead run, else the lead
+    the trigger event named."""
+    if getattr(run, "entity_type", None) == "lead" and getattr(run, "entity_id", None):
+        return run.entity_id
+    payload = context.get("trigger_payload") or {}
+    lead = payload.get("lead")
+    return _coerce_uuid(
+        payload.get("lead_id") or (lead.get("id") if isinstance(lead, dict) else None)
+    )
+
+
+async def _workflow_creator(session: AsyncSession, run) -> uuid.UUID | None:
+    from src.app.core.workflows import data_access as _wf_da
+
+    workflow = await _wf_da.get_workflow(session, org_id=run.org_id, workflow_id=run.workflow_id)
+    return workflow.created_by_user_id if workflow is not None else None
+
+
+async def _lookup_contact_owner(session: AsyncSession, contact_id: uuid.UUID) -> uuid.UUID | None:
+    from src.app.core.contacts import data_access as contacts_da
+
+    contact = await contacts_da.get_contact(session, contact_id)
+    owner = getattr(contact, "assigned_to_id", None) if contact is not None else None
+    return owner if isinstance(owner, uuid.UUID) else None
+
+
 # --- DB-backed fallback lookups -----------------------------------------
 
 
@@ -417,8 +501,10 @@ register_resolver("custom", _custom)
 __all__ = [
     "Resolver",
     "UnknownResolver",
+    "UserRef",
     "is_registered",
     "list_registered",
     "register_resolver",
     "resolve",
+    "resolve_user_ref",
 ]

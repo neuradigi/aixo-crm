@@ -76,6 +76,7 @@ function fromSaved(graph: WorkflowGraph): WorkflowGraph {
         if (!('group_id' in config)) config['group_id'] = config['list_id'];
         delete config['list_id'];
       }
+      if (USER_STEP_KEYS[n.type]) liftLegacyUserKeys(n.type, config);
       return {
         ...n,
         label: n.label ?? (typeof legacyLabel === 'string' ? legacyLabel : undefined),
@@ -125,6 +126,61 @@ function dropLegacyAssignmentKeys(config: Record<string, unknown>): void {
     'fallback_role',
   ]) {
     delete config[key];
+  }
+}
+
+/** Steps with a "which user" setting (builder step 11) → where it lives. */
+const USER_STEP_KEYS: Readonly<Record<string, string>> = {
+  'record.create_task': 'assignee',
+  'record.create_appointment': 'assignee',
+  'flow_control.notify_user': 'recipient',
+};
+
+/** Names the old editors / engine used for the user kinds. */
+const LEGACY_USER_KINDS: Readonly<Record<string, string>> = {
+  'lead.owner': 'lead_owner',
+  lead_owner: 'lead_owner',
+  'contact.assigned_to': 'contact_owner',
+  'workflow.owner': 'workflow_creator',
+  workflow_owner: 'workflow_creator',
+};
+
+/** Before builder step 11 the task / appointment / notify editors saved
+ *  the user as a name string (`'lead.owner'`), a bare id under another
+ *  key, or (appointments) hours / minutes under keys the engine didn't
+ *  read. Move each onto the step's `UserRef` and canonical keys. */
+function liftLegacyUserKeys(type: string, config: Record<string, unknown>): void {
+  const key = USER_STEP_KEYS[type];
+  const saved = config[key];
+  if (typeof saved === 'string') {
+    const kind = LEGACY_USER_KINDS[saved];
+    const userId = config['user_id'];
+    if (kind) {
+      config[key] = { kind };
+    } else if (saved === 'specific_user' && typeof userId === 'string' && userId) {
+      config[key] = { kind: 'user', user_id: userId };
+    } else {
+      delete config[key];
+    }
+  }
+  for (const idKey of ['assignee_user_id', 'assigned_to_id']) {
+    const id = config[idKey];
+    if (typeof id === 'string' && id && !(key in config))
+      config[key] = { kind: 'user', user_id: id };
+    delete config[idKey];
+  }
+  if (type === 'flow_control.notify_user') delete config['user_id'];
+  if (type === 'record.create_appointment') {
+    if (typeof config['schedule_in_hours'] === 'number' && !('start_in_hours' in config)) {
+      config['start_in_hours'] = config['schedule_in_hours'];
+    }
+    if (typeof config['delay_days'] === 'number' && !('start_in_hours' in config)) {
+      config['start_in_hours'] = (config['delay_days'] as number) * 24;
+    }
+    if (typeof config['duration_minutes'] === 'number' && !('duration_min' in config)) {
+      config['duration_min'] = config['duration_minutes'];
+    }
+    for (const old of ['schedule_in_hours', 'delay_days', 'duration_minutes']) delete config[old];
   }
 }
 
