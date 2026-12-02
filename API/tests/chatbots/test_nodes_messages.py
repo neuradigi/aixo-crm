@@ -295,3 +295,163 @@ async def test_template_rejects_bad_uuid() -> None:
     result = await handle(fake_ctx)
     assert result.error is not None
     assert "UUID" in result.error
+
+
+# --- Reply routing: No match + re-send -------------------------------------
+
+
+def _reply_ctx(
+    node_type: str,
+    config: dict,
+    *,
+    reply: str,
+    edges: list[dict] | None = None,
+) -> SimpleNamespace:
+    """A resumed (customer replied) run with no linked conversation."""
+    return SimpleNamespace(
+        session=None,
+        run=SimpleNamespace(id=uuid.uuid4(), conversation_id=None, contact_id=None),
+        bot=SimpleNamespace(id=uuid.uuid4(), graph={"edges": edges or []}),
+        node_id="n1",
+        node_type=node_type,
+        node_config=config,
+        run_context={"resumed_from_park": True, "last_inbound_text": reply},
+        is_test=True,
+    )
+
+
+_BUTTONS = {"body": "Pick", "buttons": [{"id": "yes", "title": "Yes"}, {"id": "no", "title": "No"}]}
+_NO_MATCH_EDGE = {"id": "e1", "source": "n1", "target": "n2", "label": "no_match"}
+
+
+@pytest.mark.asyncio
+async def test_text_button_match_follows_button_port() -> None:
+    from src.app.core.chatbots.nodes.text_button import handle
+
+    result = await handle(_reply_ctx("text_button", _BUTTONS, reply="No"))
+    assert result.next_edge_label == "no"
+    assert result.context_patch == {"resumed_from_park": False}
+
+
+@pytest.mark.asyncio
+async def test_text_button_unmatched_reply_takes_wired_no_match_port() -> None:
+    from src.app.core.chatbots.nodes.text_button import handle
+
+    ctx = _reply_ctx("text_button", _BUTTONS, reply="hello", edges=[_NO_MATCH_EDGE])
+    result = await handle(ctx)
+    assert result.next_edge_label == "no_match"
+    assert result.park_key is None
+
+
+@pytest.mark.asyncio
+async def test_text_button_unmatched_reply_without_port_resends_and_waits() -> None:
+    """Never guesses a branch — shows the buttons again and re-parks."""
+    from src.app.core.chatbots.nodes.text_button import handle
+
+    result = await handle(_reply_ctx("text_button", _BUTTONS, reply="hello"))
+    assert result.next_edge_label is None
+    assert result.park_key == ("button_click", "test")
+    assert result.output["send_kind"] == "interactive_buttons"
+    assert result.output["matched"] is None
+    assert result.context_patch == {"resumed_from_park": False}
+
+
+@pytest.mark.asyncio
+async def test_list_unmatched_reply_takes_wired_no_match_port() -> None:
+    from src.app.core.chatbots.nodes.list import handle
+
+    config = {
+        "body": "Pick",
+        "button_text": "Choose",
+        "sections": [{"title": "S", "rows": [{"id": "a", "title": "Sales"}]}],
+    }
+    ctx = _reply_ctx("list", config, reply="pizza", edges=[_NO_MATCH_EDGE])
+    result = await handle(ctx)
+    assert result.next_edge_label == "no_match"
+
+
+@pytest.mark.asyncio
+async def test_list_unmatched_reply_without_port_resends_list() -> None:
+    from src.app.core.chatbots.nodes.list import handle
+
+    config = {
+        "body": "Pick",
+        "button_text": "Choose",
+        "sections": [{"title": "S", "rows": [{"id": "a", "title": "Sales"}]}],
+    }
+    result = await handle(_reply_ctx("list", config, reply="pizza"))
+    assert result.park_key == ("list_row_click", "test")
+    assert result.output["send_kind"] == "interactive_list"
+
+
+# --- Media Button ----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_media_button_without_media_errors() -> None:
+    from src.app.core.chatbots.nodes.media_button import handle
+
+    ctx = _reply_ctx("media_button", {**_BUTTONS, "header_media": None}, reply="")
+    ctx.run_context = {}
+    result = await handle(ctx)
+    assert result.error is not None
+    assert "upload" in result.error
+
+
+@pytest.mark.asyncio
+async def test_media_button_sends_header_media_with_buttons() -> None:
+    from src.app.core.chatbots.nodes.media_button import handle
+
+    media = {
+        "type": "image",
+        "file_key": "org/chatbots/media/x.png",
+        "filename": "x.png",
+        "mime_type": "image/png",
+    }
+    ctx = _reply_ctx("media_button", {**_BUTTONS, "header_media": media}, reply="")
+    ctx.run_context = {}
+    result = await handle(ctx)
+    assert result.park_key == ("button_click", "test")
+    assert result.output["header_media"] == media
+    assert result.output["buttons"] == _BUTTONS["buttons"]
+
+
+@pytest.mark.asyncio
+async def test_media_button_accepts_legacy_media_id() -> None:
+    from src.app.core.chatbots.nodes.media_button import header_media_error
+
+    assert header_media_error({"type": "video", "media_id": "123"}) is None
+    assert header_media_error({"type": "audio", "media_id": "123"}) is not None
+
+
+# --- Template: failed port -------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_template_send_failure_routes_to_failed_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.app.core.chatbots.nodes import template as template_node
+    from src.app.core.conversations import service as conversations_service
+
+    calls: dict = {}
+
+    async def _conversation(*_a: object, **_k: object) -> SimpleNamespace:
+        return SimpleNamespace(id=uuid.uuid4())
+
+    async def _reject(*_a: object, **kwargs: object) -> None:
+        calls.update(kwargs)
+        raise ValueError("template_not_approved")
+
+    monkeypatch.setattr(_shared, "load_conversation", _conversation)
+    monkeypatch.setattr(conversations_service, "send_template_message", _reject)
+    ctx = _reply_ctx("template", {"template_id": str(uuid.uuid4()), "variables": {}}, reply="")
+    ctx.run_context = {}
+    ctx.is_test = False
+    result = await template_node.handle(ctx)
+
+    assert result.next_edge_label == "failed"
+    assert result.error is not None and "template_not_approved" in result.error
+    # Bot sends never pass a (fake) user — the chat must not be claimed.
+    assert calls["user_id"] is None
+    assert calls["chatbot_run_id"] == ctx.run.id

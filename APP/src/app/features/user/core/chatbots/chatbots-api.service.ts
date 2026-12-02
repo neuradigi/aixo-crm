@@ -167,6 +167,16 @@ export interface TestFireRequest {
   simulated_is_first_message?: boolean;
 }
 
+/** A file uploaded for a Media Button header — what the node config keeps
+ *  (`header_media`). The bot registers it with WhatsApp at send time. */
+export interface ChatbotMedia {
+  type: 'image' | 'video' | 'document';
+  file_key: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ChatbotsApiService {
   private readonly http = inject(HttpClient);
@@ -236,6 +246,18 @@ export class ChatbotsApiService {
 
   testFire(id: string, payload: TestFireRequest): Observable<TestFireResponse> {
     return this.http.post<TestFireResponse>(`${this.base}/${id}/test-fire`, payload);
+  }
+
+  /** Upload a Media Button header file (image / video / document). */
+  uploadMedia(file: File): Observable<ChatbotMedia> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    return this.http.post<ChatbotMedia>(`${this.base}/media`, form);
+  }
+
+  /** An uploaded Media Button file as a blob, for the builder preview. */
+  getMediaBlob(fileKey: string): Observable<Blob> {
+    return this.http.get(`${this.base}/media/${fileKey}`, { responseType: 'blob' });
   }
 
   /** Step 15 — bot export (returns portable envelope). */

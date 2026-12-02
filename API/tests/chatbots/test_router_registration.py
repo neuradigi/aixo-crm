@@ -77,6 +77,8 @@ def test_router_declares_expected_endpoints() -> None:
         ("DELETE", "/chatbots/{chatbot_id}"),
         ("GET", "/chatbots/{chatbot_id}/versions"),
         ("POST", "/chatbots/{chatbot_id}/versions/{version_id}/rollback"),
+        ("POST", "/chatbots/media"),
+        ("GET", "/chatbots/media/{file_key:path}"),
     }
     missing = expected - set(paths_by_method)
     duplicated = {k for k, v in paths_by_method.items() if v > 1}

@@ -40,7 +40,7 @@ _WA_MAX_SECTIONS = 10
 
 async def handle(ctx: NodeExecutionContext) -> NodeResult:
     if _shared.is_resumed_from_park(ctx):
-        return _resolve_row_reply(ctx)
+        return await _resolve_row_reply(ctx)
     return await _send_and_park(ctx)
 
 
@@ -67,6 +67,8 @@ async def _send_and_park(ctx: NodeExecutionContext) -> NodeResult:
             title = str(row["title"])
             if not title or len(title) > 24:
                 return _shared.errored_result("row title must be 1-24 chars (WA API limit)")
+            if len(str(row.get("description") or "")) > 72:
+                return _shared.errored_result("row description must be 0-72 chars (WA API limit)")
             total_rows += 1
     if total_rows > _WA_MAX_ROWS:
         return _shared.errored_result(f"list rows limited to {_WA_MAX_ROWS} total per WA API")
@@ -117,9 +119,11 @@ async def _send_and_park(ctx: NodeExecutionContext) -> NodeResult:
     return NodeResult(park_key=("list_row_click", conv_id), output=transcript)
 
 
-def _resolve_row_reply(ctx: NodeExecutionContext) -> NodeResult:
+async def _resolve_row_reply(ctx: NodeExecutionContext) -> NodeResult:
     """Flatten all rows across sections and reuse the button-reply
-    matcher — same case-insensitive + numbered-fallback shape."""
+    matcher — same case-insensitive + numbered-fallback shape. No
+    match → the ``no_match`` port when wired, else the list is sent
+    again and the run keeps waiting."""
     cfg = ctx.node_config or {}
     sections = cfg.get("sections") or []
     reply_text = str((ctx.run_context or {}).get("last_inbound_text") or "")
@@ -132,21 +136,24 @@ def _resolve_row_reply(ctx: NodeExecutionContext) -> NodeResult:
     edge_label = _shared.match_button_reply(reply_text, flat_rows)
     context_patch = _shared.clear_resume_flag()
 
-    if edge_label is None:
+    if edge_label is not None:
         return NodeResult(
+            next_edge_label=edge_label,
             context_patch=context_patch,
-            output={
-                "resume_reply": reply_text,
-                "matched": None,
-                "note": "no row matched; taking default edge",
-            },
+            output={"resume_reply": reply_text, "matched": edge_label},
         )
 
-    return NodeResult(
-        next_edge_label=edge_label,
-        context_patch=context_patch,
-        output={"resume_reply": reply_text, "matched": edge_label},
-    )
+    if _shared.has_outbound_edge(ctx, _shared.NO_MATCH_LABEL):
+        return NodeResult(
+            next_edge_label=_shared.NO_MATCH_LABEL,
+            context_patch=context_patch,
+            output={"resume_reply": reply_text, "matched": None},
+        )
+
+    resent = await _send_and_park(ctx)
+    resent.context_patch = {**(resent.context_patch or {}), **context_patch}
+    resent.output = {**resent.output, "resume_reply": reply_text, "matched": None}
+    return resent
 
 
 register_node(_NODE_TYPE, handle)

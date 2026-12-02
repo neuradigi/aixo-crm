@@ -873,17 +873,23 @@ async def send_template_message(
     session: AsyncSession,
     *,
     conversation_id: uuid.UUID,
-    user_id: uuid.UUID,
+    user_id: uuid.UUID | None,
     template_id: uuid.UUID,
     variables: dict[str, str],
     send_from_phone_id: str | None = None,
     extra_payload: Mapping[str, Any] | None = None,
+    chatbot_run_id: uuid.UUID | None = None,
 ) -> Message:
     """Send an approved WhatsApp template through an existing
     conversation. Used by the inbox composer's inline template picker
     when the 24-hour session window has expired (Meta's rule: only
-    approved templates outside the window), and by the follow-up
-    auto-send through ``template_send_service``.
+    approved templates outside the window), by the follow-up
+    auto-send through ``template_send_service``, and by the chatbot
+    Template node.
+
+    Bot sends pass ``user_id=None`` + ``chatbot_run_id``: the row is
+    tagged bot-authored and the send never claims the conversation —
+    ownership stays with a human (or unassigned).
 
     Guards (``TemplateSendRejected`` carries a fixed ``code``):
       * conversation must be WhatsApp
@@ -1045,6 +1051,7 @@ async def send_template_message(
         interactive_payload=None,
         reply_to_message_id=None,
         channel_message_id=ref.channel_message_id,
+        chatbot_run_id=chatbot_run_id,
         payload={
             "adapter_ref": ref.channel_message_id,
             "template": {
@@ -1061,7 +1068,8 @@ async def send_template_message(
     conv.last_message_at = sent_at
     # Ownership handshake — template send on an unassigned chat also
     # claims the thread for the sender. See `send_outbound` above.
-    if conv.assigned_to_id is None:
+    # Bot sends (no user) leave ownership alone.
+    if conv.assigned_to_id is None and user_id is not None:
         conv.assigned_to_id = user_id
     await session.commit()
     await session.refresh(msg)

@@ -75,7 +75,7 @@
             [placeholder]="
               refStatus(field) === 'loading' ? 'Loading…' : (field.emptyLabel ?? 'Choose…')
             "
-            (valueChange)="onRefChange(field.key, $event)"
+            (valueChange)="onRefChange(field, $event)"
           />
           @if (refError(field); as refErr) {
             <p class="mt-1 flex items-center gap-2 text-[10px] text-red-600 dark:text-red-400">
@@ -144,6 +144,163 @@
           </div>
         }
 
+        @case ('multi_check') {
+          <div class="flex flex-wrap gap-x-4 gap-y-1.5">
+            @for (opt of field.options ?? []; track opt.value) {
+              <label class="inline-flex items-center gap-1.5 text-xs text-default cursor-pointer">
+                <input
+                  type="checkbox"
+                  [checked]="isChecked(field.key, opt.value)"
+                  (change)="toggleCheck(field, opt.value, $any($event.target).checked)"
+                  class="h-3.5 w-3.5 accent-current"
+                />
+                {{ opt.label }}
+              </label>
+            }
+          </div>
+        }
+
+        @case ('duration') {
+          <div class="flex items-center gap-2">
+            <input
+              type="number"
+              [value]="durationAmount(field.key)"
+              (input)="onDurationAmount(field.key, $any($event.target).value)"
+              [attr.aria-label]="field.label"
+              min="1"
+              step="1"
+              class="w-20 px-2 py-1.5 text-xs bg-app text-default border border-subtle rounded-md focus:outline-none focus:border-accent"
+            />
+            <div class="flex-1">
+              <crm-mobile-select
+                [options]="durationUnits"
+                [value]="durationUnit(field.key)"
+                (valueChange)="onDurationUnit(field.key, $event)"
+              />
+            </div>
+          </div>
+        }
+
+        @case ('megabytes') {
+          <div class="flex items-center gap-2">
+            <input
+              type="number"
+              [value]="getMegabytes(field.key)"
+              (input)="onMegabytes(field.key, $any($event.target).value)"
+              [attr.aria-label]="field.label + ' (MB)'"
+              [min]="field.min ?? null"
+              [step]="field.step ?? 1"
+              class="w-24 px-2 py-1.5 text-xs bg-app text-default border border-subtle rounded-md focus:outline-none focus:border-accent"
+            />
+            <span class="text-xs text-muted">MB</span>
+          </div>
+        }
+
+        @case ('key_value') {
+          <div class="space-y-1.5">
+            @for (row of kvRows(field.key); track $index; let i = $index) {
+              <div class="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  [value]="row.k"
+                  (input)="setKvRow(field.key, i, 'k', $any($event.target).value)"
+                  [placeholder]="field.keyPlaceholder ?? 'Name'"
+                  [attr.aria-label]="field.label + ' row ' + (i + 1) + ' name'"
+                  class="w-2/5 min-w-0 px-2 py-1.5 text-xs bg-app text-default border border-subtle rounded-md focus:outline-none focus:border-accent"
+                />
+                <input
+                  type="text"
+                  [value]="row.v"
+                  (input)="setKvRow(field.key, i, 'v', $any($event.target).value)"
+                  [placeholder]="field.valuePlaceholder ?? 'Value'"
+                  [attr.aria-label]="field.label + ' row ' + (i + 1) + ' value'"
+                  class="flex-1 min-w-0 px-2 py-1.5 text-xs bg-app text-default border border-subtle rounded-md focus:outline-none focus:border-accent"
+                />
+                <button
+                  type="button"
+                  (click)="removeKvRow(field.key, i)"
+                  class="p-1 rounded hover:bg-red-500/10 text-muted hover:text-red-500"
+                  aria-label="Remove row"
+                >
+                  <lucide-icon name="trash-2" size="12"></lucide-icon>
+                </button>
+              </div>
+            }
+            <button
+              type="button"
+              (click)="addKvRow(field.key)"
+              class="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:brightness-110"
+            >
+              <lucide-icon name="plus" size="12"></lucide-icon>
+              Add row
+            </button>
+          </div>
+        }
+
+        @case ('template_vars') {
+          @let tpl = templateSlots();
+          @if (tpl.state === 'none') {
+            <p class="text-[11px] text-muted">Choose a template to fill its variables.</p>
+          } @else if (tpl.state === 'loading') {
+            <p class="text-[11px] text-muted">Loading the template…</p>
+          } @else if (tpl.state === 'unavailable') {
+            <p class="text-[11px] text-amber-600 dark:text-amber-400">
+              This template isn't an approved WhatsApp template — choose another one.
+            </p>
+          } @else if (tpl.slots.length === 0) {
+            <p class="text-[11px] text-muted">
+              @if (tpl.named) {
+                This template fills its variables from the contact automatically.
+              } @else {
+                This template has no variables.
+              }
+            </p>
+          } @else {
+            <div class="space-y-1.5">
+              @for (slot of tpl.slots; track slot) {
+                <div class="flex items-center gap-1.5">
+                  <span class="w-10 flex-shrink-0 text-[11px] font-mono text-muted">{{
+                    slotLabel(slot)
+                  }}</span>
+                  <input
+                    #varInput
+                    type="text"
+                    [value]="templateVar(field.key, slot)"
+                    (input)="setTemplateVar(field.key, slot, $any($event.target).value)"
+                    [placeholder]="templateVarPlaceholder"
+                    [attr.aria-label]="'Template variable ' + slot"
+                    class="flex-1 min-w-0 px-2 py-1.5 text-xs bg-app text-default border border-subtle rounded-md focus:outline-none focus:border-accent"
+                  />
+                  <crm-variable-picker
+                    mode="token"
+                    [sessionVariables]="sessionVariables"
+                    (insert)="insertTemplateVarToken(varInput, field.key, slot, $event)"
+                  />
+                </div>
+              }
+            </div>
+          }
+        }
+
+        @case ('media_upload') {
+          <app-media-upload-field
+            [value]="getValue(field.key)"
+            (valueChange)="setValue(field.key, $event)"
+          />
+        }
+
+        @case ('list_sections') {
+          <app-list-sections-editor
+            [value]="getValue(field.key)"
+            [nodeId]="nodeId"
+            [pendingPortLabel]="pendingPortLabel"
+            [nodeIsPending]="nodeIsPending"
+            (valueChange)="setValue(field.key, $event)"
+            (portClick)="portClick.emit($event)"
+            (portRemoved)="portRemoved.emit($event)"
+          />
+        }
+
         @case ('button_list') {
           <div class="space-y-1.5">
             <!-- Tracked by position: the id is editable, so tracking by it
@@ -165,16 +322,9 @@
                   maxlength="20"
                   class="flex-1 min-w-0 px-1.5 py-1 text-xs bg-surface text-default border border-subtle rounded focus:outline-none focus:border-accent"
                 />
-                <input
-                  type="text"
-                  [value]="btn.id"
-                  (change)="commitButtonId(field.key, i, $any($event.target))"
-                  [attr.aria-label]="'Button ' + (i + 1) + ' id'"
-                  title="Button id — the reply value the bot matches on"
-                  placeholder="id"
-                  maxlength="32"
-                  class="w-20 px-1.5 py-1 text-[10px] font-mono bg-surface text-muted border border-subtle rounded focus:outline-none focus:border-accent"
-                />
+                <span class="text-[10px] text-muted tabular-nums flex-shrink-0">
+                  {{ btn.title.length }}/20
+                </span>
                 <button
                   type="button"
                   (click)="removeButtonItem(field.key, i)"

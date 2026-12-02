@@ -48,9 +48,7 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
     cfg = ctx.node_config or {}
     seconds = _resolve_duration_seconds(cfg)
     if seconds is None or seconds <= 0:
-        return _shared.errored_result(
-            "delay.duration_seconds (or {amount, unit}) required and > 0"
-        )
+        return _shared.errored_result("delay.duration_seconds (or {amount, unit}) required and > 0")
     if seconds > _MAX_DELAY_SECONDS:
         return _shared.errored_result(
             f"delay > {_MAX_DELAY_SECONDS}s ({_MAX_DELAY_SECONDS // 86400} days) rejected"

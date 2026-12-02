@@ -9,8 +9,8 @@ Config shape::
     {
       "title_template": "Bot appointment for {{contact.full_name}}",
       "duration_minutes": 30,
-      "scheduled_at_from": "answers.slot",   # ISO-8601 string from an Ask node
-      "assigned_to_user_id": "<uuid>",       # required
+      "scheduled_at_from": "answers.slot",   # ISO-8601 — Ask Question "Date & time"
+      "assigned_to_user_id": "<uuid>",       # null = contact owner
       "location": "Zoom",                    # optional
       "purpose": null                        # optional
     }
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from src.app.core.chatbots import channel_bridge
 from src.app.core.chatbots.engine import (
@@ -47,13 +48,29 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
             output={"reason": "book_appointment needs a contact_id"},
         )
     if not assignee_raw:
-        return _shared.errored_result("book_appointment.assigned_to_user_id is required")
+        # Empty choice in the builder = "Contact owner".
+        from src.app.core.chatbots import data_access as _dal
+
+        contact = await _dal.load_contact_for_bot_write(
+            ctx.session, org_id=ctx.run.org_id, contact_id=ctx.run.contact_id
+        )
+        if contact is None or contact.assigned_to_id is None:
+            return NodeResult(
+                next_edge_label="error",
+                skip_reason="no_contact_owner",
+                output={"reason": "contact has no owner assigned"},
+            )
+        assignee_raw = contact.assigned_to_id
     if not scheduled_at_path:
         return _shared.errored_result("book_appointment.scheduled_at_from is required")
 
     # Resolve the ISO datetime from the run answers.
     answers = (ctx.run_context or {}).get("answers") or {}
-    key = scheduled_at_path.split(".", 1)[1] if scheduled_at_path.startswith("answers.") else scheduled_at_path
+    key = (
+        scheduled_at_path.split(".", 1)[1]
+        if scheduled_at_path.startswith("answers.")
+        else scheduled_at_path
+    )
     scheduled_raw = answers.get(key)
     if not scheduled_raw:
         return NodeResult(
@@ -69,10 +86,15 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
             skip_reason="unparseable_scheduled_at",
             output={"value": scheduled_raw},
         )
+    if scheduled_at.tzinfo is None:
+        # Ask Question's "Date & time" answer is the customer's wall-
+        # clock time — read it in the org's timezone.
+        from src.app.core.tenants.service import get_organization_by_id
 
-    contact_data = await _shared.load_contact_data(
-        ctx.session, contact_id=ctx.run.contact_id
-    )
+        org = await get_organization_by_id(ctx.session, ctx.run.org_id)
+        scheduled_at = scheduled_at.replace(tzinfo=ZoneInfo(org.timezone if org else "UTC"))
+
+    contact_data = await _shared.load_contact_data(ctx.session, contact_id=ctx.run.contact_id)
     title = channel_bridge.render_variables(
         title_template,
         run_context=ctx.run_context,

@@ -384,17 +384,41 @@ async def _process_step_inner(session: AsyncSession, *, run: ChatbotRun) -> dict
         await _mark_errored(session, run, error=str(exc))
         return {"result": "errored", "reason": str(exc)}
 
+    # A handler-reported error either follows a wired error / failed
+    # port, or stops the run — it never falls through to whichever
+    # outbound edge happens to be first.
+    if result.error is not None and _error_route(bot.graph or {}, node_id, result) is None:
+        _dal.insert_step_run(
+            session,
+            org_id=run.org_id,
+            run_id=run.id,
+            node_id=node_id,
+            node_type=node_type,
+            status="errored",
+            output=result.output,
+            error=result.error,
+        )
+        await _mark_errored(session, run, error=result.error)
+        return {"result": "errored", "reason": result.error}
+
     # Persist step_run audit row for this hop.
+    if result.error is not None:
+        step_status = "errored"
+    elif result.skip_reason:
+        step_status = "skipped"
+    else:
+        step_status = "completed"
     _dal.insert_step_run(
         session,
         org_id=run.org_id,
         run_id=run.id,
         node_id=node_id,
         node_type=node_type,
-        status=("skipped" if result.skip_reason else "completed"),
+        status=step_status,
         output=result.output,
         output_edge_label=result.next_edge_label,
         skip_reason=result.skip_reason,
+        error=result.error,
     )
 
     # Merge context_patch into run.context (immutable-style copy so
@@ -599,6 +623,15 @@ def _find_next_node(
         if e.get("label") is None:
             return e.get("target")
     return outbound[0].get("target")
+
+
+def _error_route(graph: dict[str, Any], source_id: str, result: NodeResult) -> str | None:
+    """Target node for an errored result: only an explicitly labelled
+    port the operator wired (``failed`` / ``error``). ``None`` means
+    the run stops errored."""
+    if result.next_edge_label is None:
+        return None
+    return _find_next_node(graph, source_id, result.next_edge_label)
 
 
 def _dispatch_process_step(run_id: uuid.UUID) -> None:

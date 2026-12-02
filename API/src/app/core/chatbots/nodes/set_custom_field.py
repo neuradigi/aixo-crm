@@ -49,9 +49,7 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
             return _shared.errored_result(f"save_to rejected: {exc}")
 
     # Interpolate variables in the value.
-    contact_data = await _shared.load_contact_data(
-        ctx.session, contact_id=ctx.run.contact_id
-    )
+    contact_data = await _shared.load_contact_data(ctx.session, contact_id=ctx.run.contact_id)
     channel = _shared.channel_of(ctx)
     value_str = channel_bridge.render_variables(
         str(raw_value),
@@ -92,9 +90,7 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
     except InvalidSaveTarget as exc:
         return _shared.errored_result(f"set_custom_field write rejected: {exc}")
 
-    return NodeResult(
-        output={"save_to": save_to, "value": value_str, "save_result": save_result}
-    )
+    return NodeResult(output={"save_to": save_to, "value": value_str, "save_result": save_result})
 
 
 register_node(_NODE_TYPE, handle)

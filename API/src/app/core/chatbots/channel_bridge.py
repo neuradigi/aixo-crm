@@ -229,27 +229,35 @@ async def send_bot_interactive_buttons(
     body_text: str,
     buttons: list[dict[str, str]],
     header_text: str | None = None,
+    header_media: dict[str, Any] | None = None,
     footer_text: str | None = None,
     is_test: bool = False,
 ) -> dict[str, Any]:
-    """Send WhatsApp reply-buttons (max 3)."""
-    interactive_payload = {
+    """Send WhatsApp reply-buttons (max 3), optionally under a media
+    header (``{type, file_key | media_id, filename, mime_type}``) —
+    Meta allows a header of text OR media, so media wins when set."""
+    interactive_payload: dict[str, Any] = {
         "kind": "reply_buttons",
         "body": body_text,
         "buttons": [{"id": b["id"], "title": b["title"]} for b in buttons],
     }
-    if header_text:
+    if header_media:
+        interactive_payload["header"] = {"media": dict(header_media)}
+    elif header_text:
         interactive_payload["header"] = {"text": header_text}
     if footer_text:
         interactive_payload["footer"] = footer_text
 
     if is_test:
-        return {
+        transcript: dict[str, Any] = {
             "send_kind": "interactive_buttons",
             "body": body_text,
             "buttons": buttons,
             "test_mode": True,
         }
+        if header_media:
+            transcript["header_media"] = header_media
+        return transcript
 
     ref = await _dispatch_channel_send(
         session,
@@ -267,12 +275,15 @@ async def send_bot_interactive_buttons(
         interactive_payload=interactive_payload,
         channel_message_id=ref.channel_message_id,
     )
-    return {
+    sent: dict[str, Any] = {
         "send_kind": "interactive_buttons",
         "body": body_text,
         "buttons": buttons,
         "message_id": str(msg_id),
     }
+    if header_media:
+        sent["header_media"] = header_media
+    return sent
 
 
 async def send_bot_interactive_list(
@@ -355,6 +366,9 @@ async def _dispatch_channel_send(
             session,
             phone_id=getattr(conversation, "received_via_phone_id", None),
         )
+        interactive = await _with_meta_header_media(
+            adapter, org_id=conversation.org_id, interactive=interactive
+        )
     else:
         adapter = resolve(conversation.channel)
 
@@ -367,6 +381,49 @@ async def _dispatch_channel_send(
     if interactive is not None:
         send_kwargs["interactive"] = interactive
     return await adapter.send(**send_kwargs)
+
+
+async def _with_meta_header_media(
+    adapter: Any,
+    *,
+    org_id: uuid.UUID,
+    interactive: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Swap a stored media header for one Meta can send: an uploaded
+    file (``file_key``) is registered with Meta via ``POST
+    /{phone_id}/media`` on every send — Meta media ids expire 30 days
+    after upload, so the bot never stores one. A legacy pasted
+    ``media_id`` is passed through untouched."""
+    header = (interactive or {}).get("header")
+    media = header.get("media") if isinstance(header, dict) else None
+    if not isinstance(media, dict) or interactive is None:
+        return interactive
+
+    media_id = media.get("media_id")
+    if not media_id:
+        from src.app.core.conversations.media_upload import upload_to_meta
+        from src.app.shared.storage import get_storage
+        from src.app.shared.storage.keys import assert_org_key
+
+        key = assert_org_key(org_id, str(media.get("file_key") or ""))
+        media_id = await upload_to_meta(
+            phone_id=adapter._phone_id,
+            token=adapter._token,
+            api_version=adapter._api_version,
+            file_bytes=await get_storage().get(key),
+            mime_type=str(media.get("mime_type") or ""),
+            filename=str(media.get("filename") or "file"),
+        )
+    return {
+        **interactive,
+        "header": {
+            "media": {
+                "type": media.get("type"),
+                "id": media_id,
+                "filename": media.get("filename"),
+            }
+        },
+    }
 
 
 async def _persist_bot_outbound(

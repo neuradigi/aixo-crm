@@ -64,9 +64,7 @@ _WELCOME_BOT: dict[str, Any] = {
                 "type": "text_button",
                 "position": {"x": 100, "y": 100},
                 "config": {
-                    "body": (
-                        "👋 Welcome to {{contact.first_name}}! How can I help today?"
-                    ),
+                    "body": ("👋 Welcome to {{contact.first_name}}! How can I help today?"),
                     "buttons": [
                         {"id": "browse", "title": "Browse products"},
                         {"id": "pricing", "title": "See pricing"},
@@ -303,9 +301,7 @@ async def install_default_chatbots(
     existing_names = {
         (row[0] or "").lower()
         for row in (
-            await session.execute(
-                select(Chatbot.name).where(Chatbot.org_id == org_id)
-            )
+            await session.execute(select(Chatbot.name).where(Chatbot.org_id == org_id))
         ).all()
     }
 
@@ -365,9 +361,7 @@ async def install_default_chatbots(
     return {"installed": installed, "skipped": skipped}
 
 
-async def count_installed(
-    session: AsyncSession, *, org_id: uuid.UUID
-) -> int:
+async def count_installed(session: AsyncSession, *, org_id: uuid.UUID) -> int:
     """How many seeded (category=Seeded) bots the org already has —
     used by the backfill migration to short-circuit."""
     stmt = (

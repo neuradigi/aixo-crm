@@ -24,6 +24,8 @@ Checks (per README §Cases 10-11 + 33):
   4. ``connect_flow`` chain depth ≤ 5 (Case #33). Recursively
      resolves ``target_bot_id`` on every ``connect_flow`` node in
      the same org until we hit a leaf or exceed the cap.
+  5. Publish only — :func:`validate_for_publish` checks message steps
+     against WhatsApp's limits (labels, rows, media, template).
 
 Trigger card is stored separately on ``tbl_chatbots.trigger_config``
 (Decision §3), so it does NOT appear as a node here — the validator
@@ -133,6 +135,139 @@ def validate_graph(graph: ChatbotGraph) -> None:
         )
 
 
+# --- Publish-time message checks -----------------------------------------
+
+# Commerce stubs (Step 7) — kept loadable on drafts, never allowed live.
+_UNAVAILABLE_TYPES: dict[str, str] = {
+    "catalog_message": "Catalog",
+    "single_product": "Single Product",
+    "multi_product": "Multi Product",
+}
+_HEADER_MEDIA_TYPES = frozenset({"image", "video", "document"})
+
+# WhatsApp Cloud API interactive-message limits.
+_BODY_MAX = 1024
+_BUTTON_TITLE_MAX = 20
+_LIST_BUTTON_MAX = 20
+_LIST_TITLE_MAX = 24
+_LIST_DESCRIPTION_MAX = 72
+_LIST_ROWS_MAX = 10
+
+
+def validate_for_publish(graph: ChatbotGraph) -> None:
+    """Checks that only bite when a bot goes live — drafts save half-
+    built steps freely. Catches what WhatsApp would reject mid-chat
+    (over-long labels, too many rows, no media, no template) before a
+    customer ever reaches the step. Raises :class:`InvalidGraph` with
+    an operator-facing reason on the first failure."""
+    for n in graph.nodes:
+        cfg = n.config or {}
+        if n.type in _UNAVAILABLE_TYPES:
+            raise InvalidGraph(
+                f"{_UNAVAILABLE_TYPES[n.type]} steps aren't available yet — "
+                "remove the step to go live"
+            )
+        if n.type == "text_button":
+            _check_body("Text Button", cfg)
+            _check_buttons("Text Button", cfg)
+        elif n.type == "media_button":
+            _check_body("Media Button", cfg)
+            _check_buttons("Media Button", cfg)
+            _check_header_media(cfg)
+        elif n.type == "list":
+            _check_body("List", cfg)
+            _check_list(cfg)
+        elif n.type == "template" and not cfg.get("template_id"):
+            raise InvalidGraph("Template step: choose a template")
+
+
+def _check_body(step: str, cfg: dict) -> None:
+    body = str(cfg.get("body") or "").strip()
+    if not body:
+        raise InvalidGraph(f"{step} step: the message is empty")
+    if len(body) > _BODY_MAX:
+        raise InvalidGraph(f"{step} step: the message is longer than {_BODY_MAX} characters")
+
+
+def _check_unique_titles(step: str, what: str, titles: list[str]) -> None:
+    seen: set[str] = set()
+    for title in titles:
+        key = title.strip().lower()
+        if key in seen:
+            raise InvalidGraph(
+                f'{step} step: two {what}s are both labelled "{title}" — '
+                "the bot can't tell which one the customer picked"
+            )
+        seen.add(key)
+
+
+def _check_buttons(step: str, cfg: dict) -> None:
+    buttons = cfg.get("buttons")
+    if not isinstance(buttons, list) or not 1 <= len(buttons) <= 3:
+        raise InvalidGraph(f"{step} step: add 1 to 3 buttons")
+    titles: list[str] = []
+    for btn in buttons:
+        title = str((btn or {}).get("title") or "").strip() if isinstance(btn, dict) else ""
+        if not title:
+            raise InvalidGraph(f"{step} step: a button has no label")
+        if len(title) > _BUTTON_TITLE_MAX:
+            raise InvalidGraph(
+                f'{step} step: button "{title}" is longer than {_BUTTON_TITLE_MAX} characters'
+            )
+        titles.append(title)
+    _check_unique_titles(step, "button", titles)
+
+
+def _check_header_media(cfg: dict) -> None:
+    media = cfg.get("header_media")
+    if (
+        not isinstance(media, dict)
+        or media.get("type") not in _HEADER_MEDIA_TYPES
+        or not (media.get("file_key") or media.get("media_id"))
+    ):
+        raise InvalidGraph("Media Button step: upload an image, video or document")
+
+
+def _check_list(cfg: dict) -> None:
+    button_text = str(cfg.get("button_text") or "").strip()
+    if not button_text or len(button_text) > _LIST_BUTTON_MAX:
+        raise InvalidGraph(
+            f"List step: the menu button label must be 1-{_LIST_BUTTON_MAX} characters"
+        )
+    sections = cfg.get("sections")
+    if not isinstance(sections, list) or not sections:
+        raise InvalidGraph("List step: add at least one option")
+    titles: list[str] = []
+    for section in sections:
+        rows = section.get("rows") if isinstance(section, dict) else None
+        if not isinstance(rows, list) or not rows:
+            raise InvalidGraph("List step: every section needs at least one option")
+        section_title = str(section.get("title") or "").strip()
+        if len(sections) > 1 and not section_title:
+            raise InvalidGraph("List step: with more than one section, every section needs a title")
+        if len(section_title) > _LIST_TITLE_MAX:
+            raise InvalidGraph(
+                f'List step: section "{section_title}" is longer than {_LIST_TITLE_MAX} characters'
+            )
+        for row in rows:
+            title = str((row or {}).get("title") or "").strip() if isinstance(row, dict) else ""
+            if not title:
+                raise InvalidGraph("List step: an option has no title")
+            if len(title) > _LIST_TITLE_MAX:
+                raise InvalidGraph(
+                    f'List step: option "{title}" is longer than {_LIST_TITLE_MAX} characters'
+                )
+            if len(str(row.get("description") or "")) > _LIST_DESCRIPTION_MAX:
+                raise InvalidGraph(
+                    f'List step: the description of "{title}" is longer than '
+                    f"{_LIST_DESCRIPTION_MAX} characters"
+                )
+            titles.append(title)
+    if len(titles) > _LIST_ROWS_MAX:
+        raise InvalidGraph(f"List step: WhatsApp allows at most {_LIST_ROWS_MAX} options")
+    _check_unique_titles("List", "option", titles)
+
+
 async def validate_graph_with_db(
     graph: ChatbotGraph,
     *,
@@ -157,9 +292,7 @@ async def validate_graph_with_db(
             continue
         target = (n.config or {}).get("target_bot_id")
         if not target:
-            raise InvalidGraph(
-                f"connect_flow node '{n.id}' missing config.target_bot_id"
-            )
+            raise InvalidGraph(f"connect_flow node '{n.id}' missing config.target_bot_id")
         try:
             target_uuid = uuid.UUID(str(target))
         except (TypeError, ValueError) as exc:
@@ -206,9 +339,7 @@ async def _walk_connect_chain(
             f"trim the chain or restructure the flow"
         )
     if bot_id in visited:
-        raise InvalidGraph(
-            f"connect_flow chain forms a cycle at bot {bot_id}"
-        )
+        raise InvalidGraph(f"connect_flow chain forms a cycle at bot {bot_id}")
     visited = visited | {bot_id}
 
     target_bot = await dal.get_chatbot(session, org_id=org_id, chatbot_id=bot_id)
@@ -216,9 +347,7 @@ async def _walk_connect_chain(
         # Missing target — deleted or belongs to another org. Caller
         # deals with the 404 UX; here we just refuse to save the
         # graph that would dangle.
-        raise InvalidGraph(
-            f"connect_flow target bot {bot_id} not found in org"
-        )
+        raise InvalidGraph(f"connect_flow target bot {bot_id} not found in org")
 
     target_graph_dict = target_bot.graph or {}
     next_targets: list[uuid.UUID] = []

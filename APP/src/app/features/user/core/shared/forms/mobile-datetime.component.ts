@@ -23,6 +23,22 @@ export interface DateTimePreset {
   readonly at: (now: Date) => Date;
 }
 
+interface TimeOption {
+  readonly value: number;
+  readonly label: string;
+}
+
+function twoDigitOptions(count: number): TimeOption[] {
+  return Array.from({ length: count }, (_, value) => ({
+    value,
+    label: String(value).padStart(2, '0'),
+  }));
+}
+
+const HOUR_OPTIONS = twoDigitOptions(24);
+const MINUTE_OPTIONS = twoDigitOptions(60);
+const HHMM = /^([01]\d|2[0-3]):([0-5]\d)/;
+
 /**
  * In-viewport date + time picker. Same idea as `<crm-mobile-select>`:
  * a trigger button plus a panel constrained to its own parent width,
@@ -30,8 +46,9 @@ export interface DateTimePreset {
  * `<input type="datetime-local">` popups do in Chrome DevTools' mobile
  * emulation).
  *
- * Value shape mirrors the native `datetime-local` input:
- * `"YYYY-MM-DDTHH:mm"` (no seconds, no timezone). Empty string clears.
+ * Value shape mirrors the native inputs: `"YYYY-MM-DDTHH:mm"` for
+ * `datetime-local` (no seconds, no timezone), `"YYYY-MM-DD"` in `date`
+ * mode, `"HH:mm"` in `time` mode. Empty string clears.
  */
 @Component({
   selector: 'crm-mobile-datetime',
@@ -57,8 +74,9 @@ export class MobileDateTimeComponent implements ControlValueAccessor {
   /** Optional `max` boundary — same shape. */
   readonly max = input<string>('');
   /** `'datetime'` (default) — calendar + time inputs, emits
-   *  `YYYY-MM-DDTHH:mm`. `'date'` — calendar only, emits `YYYY-MM-DD`. */
-  readonly mode = input<'datetime' | 'date'>('datetime');
+   *  `YYYY-MM-DDTHH:mm`. `'date'` — calendar only, emits `YYYY-MM-DD`.
+   *  `'time'` — hour + minute columns only, emits `HH:mm`. */
+  readonly mode = input<'datetime' | 'date' | 'time'>('datetime');
   /** Optional quick picks rendered as chips under the field ("Tomorrow
    *  10:00"…). A pick earlier than `min` is clamped to `min`. */
   readonly presets = input<ReadonlyArray<DateTimePreset>>([]);
@@ -123,11 +141,15 @@ export class MobileDateTimeComponent implements ControlValueAccessor {
     });
 
     // Refine the panel position once the actual panel is in the DOM
-    // (its measured height is more reliable than the estimate).
+    // (its measured height is more reliable than the estimate), and in
+    // time mode bring the selected hour + minute into view.
     effect(() => {
       if (this.open() && this.panelRef()) {
         // Run in a microtask so layout settles before we read offsetHeight.
-        queueMicrotask(() => this.refinePosition());
+        queueMicrotask(() => {
+          this.refinePosition();
+          this.scrollTimeColumnsToSelection();
+        });
       }
     });
 
@@ -226,6 +248,12 @@ export class MobileDateTimeComponent implements ControlValueAccessor {
     return p ? p.getMinutes() : 0;
   });
 
+  /** A real value is set — time-mode columns highlight nothing until then. */
+  protected readonly hasValue = computed(() => this.parseValue(this.currentValue()) !== null);
+
+  protected readonly hourOptions = HOUR_OPTIONS;
+  protected readonly minuteOptions = MINUTE_OPTIONS;
+
   /** Selected day (midnight-local Date) — for highlighting the grid. */
   protected readonly selectedDay = computed<Date | null>(() => {
     const p = this.parseValue(this.currentValue());
@@ -292,7 +320,7 @@ export class MobileDateTimeComponent implements ControlValueAccessor {
     const rect = trigger.getBoundingClientRect();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const PANEL_W = Math.min(320, vw - 16);
+    const PANEL_W = Math.min(this.mode() === 'time' ? 220 : 320, vw - 16);
     const h = Math.min(estimatedHeight, vh - 16);
     const spaceBelow = vh - rect.bottom;
     const spaceAbove = rect.top;
@@ -401,10 +429,32 @@ export class MobileDateTimeComponent implements ControlValueAccessor {
     this.applyTime(this.selectedHour(), m);
   }
 
+  /** Time-mode column picks — each keeps the other half of the time. */
+  protected pickHour(h: number): void {
+    this.applyTime(h, this.selectedMinute());
+  }
+
+  protected pickMinute(m: number): void {
+    this.applyTime(this.selectedHour(), m);
+  }
+
   private applyTime(h: number, m: number): void {
     const parsed = this.parseValue(this.currentValue()) ?? new Date();
     const next = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate(), h, m);
     this.emit(next);
+  }
+
+  /** Centre each time column on its selected option (no-op outside
+   *  time mode or before a value is set). */
+  private scrollTimeColumnsToSelection(): void {
+    if (this.mode() !== 'time') return;
+    const panel = this.panelRef()?.nativeElement;
+    panel?.querySelectorAll<HTMLElement>('[data-time-column]').forEach((column) => {
+      const selected = column.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (selected) {
+        column.scrollTop = selected.offsetTop - (column.clientHeight - selected.offsetHeight) / 2;
+      }
+    });
   }
 
   private emit(d: Date): void {
@@ -449,6 +499,20 @@ export class MobileDateTimeComponent implements ControlValueAccessor {
    *  the placeholder and the calendar stays on the current month. */
   private parseValue(value: string): Date | null {
     if (!value) return null;
+    if (this.mode() === 'time') {
+      // `HH:mm[:ss]` — anchored to today only so the hour/minute
+      // helpers can share the Date-based path.
+      const match = HHMM.exec(value);
+      if (!match) return null;
+      const now = new Date();
+      return new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+        Number(match[1]),
+        Number(match[2]),
+      );
+    }
     // Accept `YYYY-MM-DDTHH:mm[:ss]` — split on `T` so we sidestep the
     // native `Date(string)` timezone-guessing (which flips UTC vs local
     // silently across browsers).
@@ -462,17 +526,21 @@ export class MobileDateTimeComponent implements ControlValueAccessor {
 
   /** ISO shape without timezone. `date` mode emits `YYYY-MM-DD`
    *  (matches `<input type="date">`); `datetime` mode emits
-   *  `YYYY-MM-DDTHH:mm` (matches `datetime-local`). */
+   *  `YYYY-MM-DDTHH:mm` (matches `datetime-local`); `time` mode emits
+   *  `HH:mm` (matches `<input type="time">`). */
   private formatIso(d: Date): string {
     const p = (n: number): string => String(n).padStart(2, '0');
+    const timePart = `${p(d.getHours())}:${p(d.getMinutes())}`;
+    if (this.mode() === 'time') return timePart;
     const datePart = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
     if (this.mode() === 'date') return datePart;
-    return `${datePart}T${p(d.getHours())}:${p(d.getMinutes())}`;
+    return `${datePart}T${timePart}`;
   }
 
-  /** Trigger label — `05 Aug 2026, 14:30` or `05 Aug 2026`. */
+  /** Trigger label — `05 Aug 2026, 14:30`, `05 Aug 2026` or `14:30`. */
   private formatDisplay(d: Date): string {
     const p = (n: number): string => String(n).padStart(2, '0');
+    if (this.mode() === 'time') return `${p(d.getHours())}:${p(d.getMinutes())}`;
     const month = d.toLocaleString('en', { month: 'short' });
     const datePart = `${p(d.getDate())} ${month} ${d.getFullYear()}`;
     if (this.mode() === 'date') return datePart;

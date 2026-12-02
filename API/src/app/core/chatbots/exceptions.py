@@ -39,3 +39,13 @@ class NodeNotAvailable(ChatbotError):
     yet configured (e.g. WA Commerce catalog / product nodes without
     a Meta Commerce catalog configured). Handler returns an errored
     NodeResult with this reason; engine cancels the run."""
+
+
+class ChatbotMediaRejected(ChatbotError):
+    """An uploaded Media Button file fails WhatsApp's type / size rules.
+    Carries the HTTP status the media validator picked (413 / 415 /
+    422) and an operator-facing message."""
+
+    def __init__(self, *, http_status: int, message: str) -> None:
+        super().__init__(message)
+        self.http_status = http_status

@@ -18,12 +18,16 @@ export type OutputTopology = 'single' | 'labeled' | 'dynamic';
  * Schema-driven form field descriptor. One field per `configSchema`
  * entry; the `NodeConfigFormComponent` renders any schema uniformly.
  *
- * `key` uses dot notation (`header_media.type`) so nested defaults
+ * `key` uses dot notation (`condition.left.path`) so nested defaults
  * flatten cleanly. Nested arrays of primitives are handled by the
- * `string_list` field; nested arrays of objects (buttons, list rows)
- * are handled by dedicated repeaters (`button_list`, `list_rows`).
- * Complex-shape fields without a dedicated renderer fall back to a
- * per-field JSON textarea via `type: 'json'`.
+ * `string_list` field; nested arrays of objects have dedicated editors
+ * (`button_list`, `list_sections`); flat string maps use `key_value`.
+ * `json` is a raw textarea, kept only for developer-facing fields (the
+ * API Request body).
+ *
+ * Unit-converting fields store the backend's unit and show a friendlier
+ * one: `duration` stores seconds (shown as minutes / hours / days),
+ * `megabytes` stores bytes (shown as MB).
  */
 export type FieldType =
   | 'text'
@@ -32,7 +36,14 @@ export type FieldType =
   | 'select'
   | 'boolean'
   | 'string_list'
+  | 'multi_check'
   | 'button_list'
+  | 'list_sections'
+  | 'media_upload'
+  | 'template_vars'
+  | 'key_value'
+  | 'duration'
+  | 'megabytes'
   | 'json'
   | 'variable'
   | 'ref';
@@ -60,8 +71,11 @@ export interface FieldSchema {
   /** `ref` fields: label of the empty choice (stored as `null`), e.g.
    *  "Contact owner" or "Org default". */
   emptyLabel?: string;
+  /** `key_value` fields: placeholders for the two inputs of a row. */
+  keyPlaceholder?: string;
+  valuePlaceholder?: string;
   /** Show a red asterisk next to the label so the operator knows the
-   *  backend will reject a Save with this field empty. Purely visual —
+   *  backend will reject a Publish with this field empty. Purely visual —
    *  actual validation stays on the backend so the two never drift. */
   required?: boolean;
 }
@@ -78,11 +92,21 @@ export interface NodeTypeMeta {
   outputs: OutputTopology;
   /** Labelled port names for `outputs: 'labeled'` topology. */
   labels?: readonly string[];
+  /** `labeled` nodes whose success path is the unlabelled default edge
+   *  (kept unlabelled so bots saved before the labelled ports existed
+   *  stay wired): the default port's display title, listed first. */
+  defaultPortTitle?: string;
+  /** `dynamic` nodes: fixed ports listed after the per-button / per-row
+   *  ones (`no_match`, `session_expired`). */
+  fallbackPorts?: readonly string[];
   /** Empty-state / marketing description for the palette tile. */
   hint: string;
   /** v1 gating — commerce + AI nodes are visible but their runtime
    *  is a stub (`error` port only). Frontend renders a "Beta" chip. */
   beta?: boolean;
+  /** Left out of the palette (runtime not available yet). Bots that
+   *  already carry the node still render it; Publish rejects it. */
+  hidden?: boolean;
   /** Default config the palette drops onto the canvas. */
   defaultConfig: Record<string, unknown>;
   /** Form fields rendered on the node card. When absent the node
@@ -98,6 +122,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     type: 'text_button', label: 'Text Button', icon: 'list',
     category: 'message', paletteTab: 'messages', outputs: 'dynamic',
     hint: 'Send a message with up to 3 reply buttons.',
+    fallbackPorts: ['no_match', 'session_expired'],
     defaultConfig: {
       body: 'How can I help?',
       buttons: [{ id: 'yes', title: 'Yes' }, { id: 'no', title: 'No' }],
@@ -106,34 +131,34 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
       { key: 'body', label: 'Message', type: 'textarea', rows: 3, maxLength: 1024,
         placeholder: 'Enter message here', help: 'Max 1024 characters.', required: true },
       { key: 'buttons', label: 'Buttons', type: 'button_list', maxItems: 3,
-        help: 'Up to 3 reply buttons. Each button becomes an output port.', required: true },
+        help: 'Up to 3 buttons, 20 characters each. Connect each button to its next step.',
+        required: true },
     ],
   },
   {
     type: 'media_button', label: 'Media Button', icon: 'image',
     category: 'message', paletteTab: 'messages', outputs: 'dynamic',
     hint: 'Send an image / video / doc + reply buttons.',
+    fallbackPorts: ['no_match', 'session_expired'],
     defaultConfig: {
       body: 'Take a look:',
-      header_media: { type: 'image', media_id: '' },
+      header_media: null,
       buttons: [{ id: 'yes', title: 'Yes' }, { id: 'no', title: 'No' }],
     },
     configSchema: [
-      { key: 'header_media.type', label: 'Media type', type: 'select', options: [
-        { value: 'image', label: 'Image' }, { value: 'video', label: 'Video' },
-        { value: 'document', label: 'Document' },
-      ] },
-      { key: 'header_media.media_id', label: 'Media ID', type: 'text',
-        placeholder: 'WA media ID or file token',
-        help: 'Upload flow lands in a follow-up; paste an ID for now.' },
+      { key: 'header_media', label: 'Image, video or document', type: 'media_upload',
+        required: true,
+        help: 'Shown above the message. JPG / PNG up to 5 MB, MP4 up to 16 MB, PDF / Office up to 100 MB.' },
       { key: 'body', label: 'Message', type: 'textarea', rows: 3, maxLength: 1024, required: true },
-      { key: 'buttons', label: 'Buttons', type: 'button_list', maxItems: 3, required: true },
+      { key: 'buttons', label: 'Buttons', type: 'button_list', maxItems: 3, required: true,
+        help: 'Up to 3 buttons, 20 characters each. Connect each button to its next step.' },
     ],
   },
   {
     type: 'list', label: 'List', icon: 'list',
     category: 'message', paletteTab: 'messages', outputs: 'dynamic',
     hint: 'Send a selectable list (up to 10 rows).',
+    fallbackPorts: ['no_match', 'session_expired'],
     defaultConfig: {
       body: 'Pick one:', button_text: 'Choose',
       sections: [{ title: 'Options', rows: [
@@ -141,17 +166,18 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
       ] }],
     },
     configSchema: [
-      { key: 'body', label: 'Body', type: 'textarea', rows: 2, maxLength: 1024,
-        placeholder: 'Pick one:' },
-      { key: 'button_text', label: 'Button label', type: 'text', maxLength: 20,
-        placeholder: 'Choose', help: 'Text on the WA "open list" button. Max 20 chars.' },
-      { key: 'sections', label: 'Sections + rows', type: 'json',
-        help: 'Array of { title, rows: [{id, title, description?}] }. Section editor UI lands in a follow-up.' },
+      { key: 'body', label: 'Message', type: 'textarea', rows: 2, maxLength: 1024,
+        placeholder: 'Pick one:', required: true },
+      { key: 'button_text', label: 'Menu button label', type: 'text', maxLength: 20,
+        placeholder: 'Choose', required: true,
+        help: 'The customer taps this to open the list. Max 20 characters.' },
+      { key: 'sections', label: 'Options', type: 'list_sections', required: true,
+        help: 'Up to 10 options in total. Connect each option to its next step.' },
     ],
   },
   {
     type: 'catalog_message', label: 'Catalog', icon: 'file-text',
-    category: 'message', paletteTab: 'messages', outputs: 'single', beta: true,
+    category: 'message', paletteTab: 'messages', outputs: 'single', beta: true, hidden: true,
     hint: 'WA Business Commerce catalog (requires setup).',
     defaultConfig: {},
     configSchema: [
@@ -164,7 +190,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
   },
   {
     type: 'single_product', label: 'Single Product', icon: 'package',
-    category: 'message', paletteTab: 'messages', outputs: 'single', beta: true,
+    category: 'message', paletteTab: 'messages', outputs: 'single', beta: true, hidden: true,
     hint: 'Show one product card (requires WA Commerce).',
     defaultConfig: {},
     configSchema: [
@@ -178,7 +204,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
   },
   {
     type: 'multi_product', label: 'Multi Product', icon: 'package',
-    category: 'message', paletteTab: 'messages', outputs: 'single', beta: true,
+    category: 'message', paletteTab: 'messages', outputs: 'single', beta: true, hidden: true,
     hint: 'Show multiple products (requires WA Commerce).',
     defaultConfig: {},
     configSchema: [
@@ -192,15 +218,15 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
   },
   {
     type: 'template', label: 'Template', icon: 'file-text',
-    category: 'message', paletteTab: 'messages', outputs: 'single',
-    hint: 'Send an approved WA / Email template.',
+    category: 'message', paletteTab: 'messages', outputs: 'labeled',
+    labels: ['failed'], defaultPortTitle: 'Sent',
+    hint: 'Send an approved WhatsApp template (works after the 24h window).',
     defaultConfig: { template_id: '', variables: {} },
     configSchema: [
       { key: 'template_id', label: 'Template', type: 'ref', ref: 'template', required: true,
         emptyLabel: '— Choose a template —',
-        help: 'Active WhatsApp and Email templates. WhatsApp templates must be approved by Meta to send.' },
-      { key: 'variables', label: 'Variables', type: 'json',
-        help: 'Object mapping template variable names to values or {{expressions}}.' },
+        help: 'WhatsApp templates approved by Meta. Use one to message a customer more than 24 hours after their last reply.' },
+      { key: 'variables', label: 'Variables', type: 'template_vars' },
     ],
   },
 
@@ -224,11 +250,12 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
       { key: 'expected_format', label: 'Expected format', type: 'select', options: [
         { value: 'text', label: 'Free text' }, { value: 'email', label: 'Email' },
         { value: 'phone', label: 'Phone number' }, { value: 'number', label: 'Number' },
-        { value: 'date', label: 'Date' }, { value: 'url', label: 'URL' },
+        { value: 'date', label: 'Date' }, { value: 'datetime', label: 'Date & time' },
+        { value: 'url', label: 'URL' },
       ] },
       { key: 'max_retries', label: 'Max retries on invalid', type: 'number', min: 0, max: 5, step: 1 },
-      { key: 'timeout_seconds', label: 'Timeout (seconds)', type: 'number', min: 30, step: 60,
-        help: 'How long to wait for a reply before firing the "timeout" branch.' },
+      { key: 'timeout_seconds', label: 'Wait for a reply', type: 'duration',
+        help: 'After this long without a reply the "Timeout" branch runs.' },
       { key: 'retry_message', label: 'Retry message', type: 'textarea', rows: 2, maxLength: 1024,
         help: 'Sent when the reply doesn\'t match the expected format.' },
     ],
@@ -247,7 +274,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
       { key: 'save_to', label: 'Save address to', type: 'variable',
         placeholder: 'contact.custom.address',
         help: 'Parsed street / city / postal are written under this key.' },
-      { key: 'timeout_seconds', label: 'Timeout (seconds)', type: 'number', min: 30, step: 60 },
+      { key: 'timeout_seconds', label: 'Wait for a reply', type: 'duration' },
     ],
   },
   {
@@ -265,7 +292,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
         placeholder: 'contact.custom.location',
         help: '{lat, lng} object is written under this key.' },
       { key: 'max_retries', label: 'Max retries on invalid', type: 'number', min: 0, max: 5, step: 1 },
-      { key: 'timeout_seconds', label: 'Timeout (seconds)', type: 'number', min: 30, step: 60 },
+      { key: 'timeout_seconds', label: 'Wait for a reply', type: 'duration' },
     ],
   },
   {
@@ -283,13 +310,14 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
       { key: 'prompt', label: 'Question', type: 'textarea', rows: 2, maxLength: 1024 },
       { key: 'save_to', label: 'Save file ID to', type: 'variable',
         placeholder: 'contact.custom.uploaded_file_id' },
-      { key: 'allowed_types', label: 'Allowed types', type: 'string_list',
-        placeholder: 'image / video / document / audio, press Enter',
-        help: 'Any inbound media type not in this list fires the "invalid" branch.' },
-      { key: 'max_size_bytes', label: 'Max size (bytes)', type: 'number', min: 1024, step: 1024,
-        help: 'Files above this size fire "invalid". Default 10 MiB (10485760).' },
+      { key: 'allowed_types', label: 'Allowed file types', type: 'multi_check', options: [
+        { value: 'image', label: 'Image' }, { value: 'video', label: 'Video' },
+        { value: 'document', label: 'Document' }, { value: 'audio', label: 'Audio' },
+      ], help: 'Any other file type fires the "Invalid" branch.' },
+      { key: 'max_size_bytes', label: 'Max file size', type: 'megabytes', min: 0.1, step: 1,
+        help: 'Larger files fire the "Invalid" branch.' },
       { key: 'max_retries', label: 'Max retries on invalid', type: 'number', min: 0, max: 5, step: 1 },
-      { key: 'timeout_seconds', label: 'Timeout (seconds)', type: 'number', min: 30, step: 60 },
+      { key: 'timeout_seconds', label: 'Wait for a reply', type: 'duration' },
     ],
   },
 
@@ -320,7 +348,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
       ] },
       { key: 'condition.right.value', label: 'Right side (value)', type: 'text',
         placeholder: 'A literal to compare against',
-        help: 'Ignored for "exists" / "does not exist". For lists use JSON: ["a", "b"].' },
+        help: 'Ignored for "exists" / "does not exist".' },
     ],
   },
   {
@@ -383,13 +411,14 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
       ] },
       { key: 'url', label: 'URL', type: 'text', placeholder: 'https://api.example.com/webhook',
         help: 'HTTPS only. DNS + IP resolved server-side and blocked from private ranges (SSRF-safe).' },
-      { key: 'headers', label: 'Headers', type: 'json',
-        help: 'Object of { "Header-Name": "value" }. {{expressions}} allowed.' },
+      { key: 'headers', label: 'Headers', type: 'key_value',
+        keyPlaceholder: 'Header name', valuePlaceholder: 'Value or {{expression}}' },
       { key: 'body_template', label: 'Request body', type: 'json',
         help: 'JSON body (any shape) — or null for GET / no body. {{expressions}} allowed.' },
       { key: 'timeout_seconds', label: 'Timeout (seconds)', type: 'number', min: 1, max: 30, step: 1 },
-      { key: 'capture', label: 'Capture into answers', type: 'json',
-        help: 'Object mapping answers keys to JSONPath ($.foo.bar) into the response body.' },
+      { key: 'capture', label: 'Save from the response', type: 'key_value',
+        keyPlaceholder: 'Answer name', valuePlaceholder: '$.path.in.response',
+        help: 'Each row saves one response value as answers.<name>.' },
     ],
   },
 
@@ -455,8 +484,9 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
         help: 'Read budget from a prior Ask Question answer, or a contact.custom.<key>.' },
       { key: 'expected_close_date_from', label: 'Expected close date from', type: 'variable',
         placeholder: 'answers.close_date' },
-      { key: 'custom_field_map', label: 'Custom field map', type: 'json',
-        help: 'Object mapping lead custom-field keys to answers/contact paths or literals.' },
+      { key: 'custom_field_map', label: 'Custom fields', type: 'key_value',
+        keyPlaceholder: 'Lead field key', valuePlaceholder: 'answers.budget or a value',
+        help: 'Fill lead custom fields from answers, contact fields or fixed values.' },
     ],
   },
   {
@@ -476,7 +506,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
       { key: 'duration_minutes', label: 'Duration (minutes)', type: 'number', min: 5, max: 480, step: 5 },
       { key: 'scheduled_at_from', label: 'Slot from (answers path)', type: 'variable',
         placeholder: 'answers.slot',
-        help: 'Path to an ISO-8601 timestamp captured earlier in the flow.' },
+        help: 'The answer of an earlier Ask Question step with the "Date & time" format.' },
       { key: 'assigned_to_user_id', label: 'Assigned to', type: 'ref', ref: 'user',
         emptyLabel: 'Contact owner',
         help: 'Whose calendar to check + book.' },
@@ -568,6 +598,17 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
   },
 ] as const;
 
+/** Display titles for port keys that read poorly when humanized. */
+const PORT_TITLES: Record<string, string> = {
+  no_match: 'No match',
+  session_expired: 'Window closed (24h)',
+};
+
+/** Display title for an output port key (`no_match` → `No match`). */
+export function portTitle(label: string): string {
+  return PORT_TITLES[label] ?? humanizeKey(label);
+}
+
 /** `handed_off` → `Handed off` — display text for raw port / status keys. */
 export function humanizeKey(value: string | null | undefined): string {
   if (!value) return '';
@@ -585,5 +626,5 @@ export function getNodeType(type: string): NodeTypeMeta | undefined {
 }
 
 export function nodesByTab(tab: PaletteTab): NodeTypeMeta[] {
-  return NODE_TYPES.filter((n) => n.paletteTab === tab);
+  return NODE_TYPES.filter((n) => n.paletteTab === tab && !n.hidden);
 }

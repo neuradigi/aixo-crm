@@ -52,9 +52,7 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
     if not isinstance(condition, dict) or not condition:
         return _shared.errored_result("condition.condition (AST) is required")
 
-    contact_data = await _shared.load_contact_data(
-        ctx.session, contact_id=ctx.run.contact_id
-    )
+    contact_data = await _shared.load_contact_data(ctx.session, contact_id=ctx.run.contact_id)
     merged_context = _build_condition_context(ctx, contact_data or {})
 
     try:

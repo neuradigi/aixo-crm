@@ -18,12 +18,6 @@ import { ConfirmDialogService } from '../../../shared/confirm-dialog/confirm-dia
 import { MobileSelectComponent } from '../../../shared/forms/mobile-select.component';
 import { TriggerConfig } from '../../chatbots-api.service';
 
-const CHANNEL_OPTIONS = [
-  { value: 'any', label: 'Any channel (WhatsApp + Email)' },
-  { value: 'whatsapp', label: 'WhatsApp only' },
-  { value: 'email', label: 'Email only' },
-];
-
 const MODE_OPTIONS = [
   { value: 'any', label: 'Any inbound message (no filter)' },
   { value: 'keyword', label: 'Keyword match' },
@@ -80,11 +74,12 @@ const MODE_OPTIONS = [
             <label class="block text-[11px] font-medium text-muted mb-1.5 uppercase tracking-wide"
               >Channel</label
             >
-            <crm-mobile-select
-              [options]="channelOptions"
-              [value]="channel()"
-              (valueChange)="channel.set($any($event))"
-            />
+            <div
+              class="w-full px-3 py-2 text-xs bg-app text-default border border-subtle rounded-md"
+            >
+              WhatsApp
+            </div>
+            <p class="text-[11px] text-muted mt-1">Chat bots reply to WhatsApp conversations.</p>
           </div>
 
           <div>
@@ -254,7 +249,6 @@ export class TriggerConfigModalComponent {
   @Input({ required: true })
   set config(value: TriggerConfig) {
     this._initial = value;
-    this.channel.set(value.channel);
     this.mode.set(value.mode);
     this.keywords.set([...(value.keywords ?? [])]);
     this.regexPattern.set(value.regex_pattern ?? '');
@@ -265,10 +259,8 @@ export class TriggerConfigModalComponent {
   @Output() save = new EventEmitter<TriggerConfig>();
   @Output() close = new EventEmitter<void>();
 
-  readonly channelOptions = CHANNEL_OPTIONS;
   readonly modeOptions = MODE_OPTIONS;
 
-  readonly channel = signal<TriggerConfig['channel']>('any');
   readonly mode = signal<TriggerConfig['mode']>('any');
   readonly keywords = signal<string[]>([]);
   readonly regexPattern = signal<string>('');
@@ -345,7 +337,6 @@ export class TriggerConfigModalComponent {
     const pending = this.kwInputRef?.nativeElement.value.trim() ?? '';
     return (
       pending !== '' ||
-      this.channel() !== init.channel ||
       this.mode() !== init.mode ||
       JSON.stringify(this.keywords()) !== JSON.stringify(init.keywords ?? []) ||
       this.regexPattern() !== (init.regex_pattern ?? '') ||
@@ -375,7 +366,9 @@ export class TriggerConfigModalComponent {
     }
     this.validationError.set(null);
     const cfg: TriggerConfig = {
-      channel: this.channel(),
+      // Bots run on WhatsApp only — older 'any' / 'email' configs
+      // are normalised on the next save.
+      channel: 'whatsapp',
       mode: this.mode(),
       keywords: this.mode() === 'keyword' ? this.keywords() : [],
       regex_pattern: this.mode() === 'regex' ? this.regexPattern().trim() || null : null,

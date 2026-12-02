@@ -131,9 +131,7 @@ async def _sweep_chatbot_waits_async() -> dict[str, int]:
                 )
                 resumed += 1
             except Exception:  # noqa: BLE001
-                logger.exception(
-                    "chatbots.sweep_chatbot_waits failed run=%s", run.id
-                )
+                logger.exception("chatbots.sweep_chatbot_waits failed run=%s", run.id)
                 errored += 1
 
     if resumed or errored:

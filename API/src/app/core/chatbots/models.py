@@ -89,15 +89,15 @@ class Chatbot(Base, TenantScoped):
         JSONB,
         nullable=False,
         server_default=sql_text(
-            "'{\"channel\": \"any\", \"mode\": \"any\", \"keywords\": [], "
-            "\"regex_pattern\": null, \"case_sensitive\": false, "
-            "\"first_message_only\": false}'::jsonb"
+            '\'{"channel": "any", "mode": "any", "keywords": [], '
+            '"regex_pattern": null, "case_sensitive": false, '
+            '"first_message_only": false}\'::jsonb'
         ),
     )
     graph: Mapped[dict[str, Any]] = mapped_column(
         JSONB,
         nullable=False,
-        server_default=sql_text("'{\"nodes\": [], \"edges\": []}'::jsonb"),
+        server_default=sql_text('\'{"nodes": [], "edges": []}\'::jsonb'),
     )
     version_number: Mapped[int] = mapped_column(
         Integer,
@@ -306,18 +306,14 @@ class ChatbotMeter(Base, TenantScoped):
             "bot_id",
             "conversation_id",
             unique=True,
-            postgresql_where=sql_text(
-                "bot_id IS NOT NULL AND conversation_id IS NOT NULL"
-            ),
+            postgresql_where=sql_text("bot_id IS NOT NULL AND conversation_id IS NOT NULL"),
         ),
         # Exactly one per-org global row.
         Index(
             "uq_chatbot_meters_org_global",
             "org_id",
             unique=True,
-            postgresql_where=sql_text(
-                "bot_id IS NULL AND conversation_id IS NULL"
-            ),
+            postgresql_where=sql_text("bot_id IS NULL AND conversation_id IS NULL"),
         ),
     )
 

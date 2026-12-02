@@ -5,7 +5,7 @@ Config shape::
     {
       "prompt": "What's your first name?",
       "save_to": "contact.first_name",         # save_target_registry key
-      "expected_format": "text",                # text|email|phone|number|url|date|choice
+      "expected_format": "text",                # text|email|phone|number|url|date|datetime|choice
       "choices": [                              # required when expected_format=choice
         {"value": "yes", "aliases": ["y", "yep", "sure"]},
         {"value": "no",  "aliases": ["n", "nope"]}
@@ -86,9 +86,7 @@ async def _handle_first_pass(ctx: NodeExecutionContext) -> NodeResult:
     conversation = await _shared.load_conversation(
         ctx.session, conversation_id=ctx.run.conversation_id
     )
-    contact_data = await _shared.load_contact_data(
-        ctx.session, contact_id=ctx.run.contact_id
-    )
+    contact_data = await _shared.load_contact_data(ctx.session, contact_id=ctx.run.contact_id)
     channel = _shared.channel_of(ctx)
 
     body = channel_bridge.render_variables(
@@ -228,13 +226,13 @@ async def _handle_invalid(
     context_patch["retry_counts"] = retry_counts
 
     # Send retry message + re-park.
-    retry_message = str(cfg.get("retry_message") or "Sorry, I didn't understand — please try again.")
+    retry_message = str(
+        cfg.get("retry_message") or "Sorry, I didn't understand — please try again."
+    )
     conversation = await _shared.load_conversation(
         ctx.session, conversation_id=ctx.run.conversation_id
     )
-    contact_data = await _shared.load_contact_data(
-        ctx.session, contact_id=ctx.run.contact_id
-    )
+    contact_data = await _shared.load_contact_data(ctx.session, contact_id=ctx.run.contact_id)
     channel = _shared.channel_of(ctx)
     retry_body = channel_bridge.render_variables(
         retry_message,

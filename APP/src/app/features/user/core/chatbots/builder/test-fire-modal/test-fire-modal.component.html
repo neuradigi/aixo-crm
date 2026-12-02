@@ -64,20 +64,8 @@
           }
         </div>
 
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-[11px] font-medium text-muted mb-1.5 uppercase tracking-wide">
-              Channel
-            </label>
-            <crm-mobile-select
-              [options]="channelOptions"
-              [value]="channel()"
-              (valueChange)="channel.set($any($event))"
-            />
-          </div>
-          <label
-            class="flex items-center gap-2 pt-6 text-xs text-default cursor-pointer select-none"
-          >
+        <div>
+          <label class="flex items-center gap-2 text-xs text-default cursor-pointer select-none">
             <input
               type="checkbox"
               [checked]="firstMessage()"
@@ -124,7 +112,7 @@
           <div
             class="px-3 py-6 rounded-md border border-dashed border-subtle text-center text-xs text-muted"
           >
-            No nodes ran — the trigger didn't match. Try a different message or channel.
+            No nodes ran — the trigger didn't match. Try a different message.
           </div>
         } @else {
           <ol class="space-y-2">

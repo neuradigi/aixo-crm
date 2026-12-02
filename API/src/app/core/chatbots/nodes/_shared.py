@@ -206,10 +206,23 @@ def errored_result(reason: str) -> NodeResult:
     return NodeResult(error=reason, skip_reason=None, output={"error": reason})
 
 
+# Port a button / list node takes when the customer types something
+# that matches none of its options.
+NO_MATCH_LABEL = "no_match"
+
+
+def has_outbound_edge(ctx: NodeExecutionContext, label: str) -> bool:
+    """True iff the operator wired an edge from this node's ``label`` port."""
+    edges = (getattr(ctx.bot, "graph", None) or {}).get("edges") or []
+    return any(e.get("source") == ctx.node_id and e.get("label") == label for e in edges)
+
+
 __all__ = [
+    "NO_MATCH_LABEL",
     "channel_of",
     "clear_resume_flag",
     "errored_result",
+    "has_outbound_edge",
     "is_resumed_from_park",
     "load_conversation",
     "load_contact_data",

@@ -23,13 +23,13 @@ from src.app.core.chatbots.engine import (
     NODE_REGISTRY,
     NodeExecutionContext,
     NodeResult,
+    _error_route,
     _find_next_node,
     _pick_entry_node_id,
     register_node,
     resolve_handler,
 )
 from src.app.core.conversations.models import ConversationChannel
-
 
 # --- Entry-node selection ------------------------------------------------
 
@@ -137,6 +137,24 @@ def test_find_next_labeled_edge_miss_returns_none() -> None:
 
 
 # --- Node registry contract ----------------------------------------------
+
+
+def test_error_without_wired_port_stops_the_run() -> None:
+    """An errored node must never fall through to an arbitrary edge."""
+    graph = {"edges": [{"id": "e1", "source": "a", "target": "b", "label": "yes"}]}
+    assert _error_route(graph, "a", NodeResult(error="boom")) is None
+    assert _error_route(graph, "a", NodeResult(error="boom", next_edge_label="failed")) is None
+
+
+def test_error_with_wired_failed_port_follows_it() -> None:
+    graph = {
+        "edges": [
+            {"id": "e1", "source": "a", "target": "b"},
+            {"id": "e2", "source": "a", "target": "c", "label": "failed"},
+        ]
+    }
+    result = NodeResult(error="boom", next_edge_label="failed")
+    assert _error_route(graph, "a", result) == "c"
 
 
 def test_register_and_resolve_node() -> None:

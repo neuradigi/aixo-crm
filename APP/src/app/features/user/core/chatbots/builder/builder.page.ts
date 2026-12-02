@@ -29,7 +29,7 @@ import { HasUnsavedChanges } from '../../shared/guards/unsaved-changes.guard';
 import { ChatbotsApiService, TriggerConfig } from '../chatbots-api.service';
 import { CanvasNode, CanvasStateService } from './canvas-state.service';
 import { NodeConfigFormComponent } from './node-config-form/node-config-form.component';
-import { NodeTypeMeta, getNodeType, humanizeKey } from './node-type-registry';
+import { NodeTypeMeta, getNodeType, humanizeKey, portTitle } from './node-type-registry';
 import { ChatbotHistoryModalComponent } from './history-modal/history-modal.component';
 import { ChatbotMinimapComponent } from './minimap/minimap.component';
 import { ChatbotStatsModalComponent } from './stats-modal/stats-modal.component';
@@ -349,9 +349,11 @@ export class ChatbotBuilderPageComponent implements HasUnsavedChanges {
   }
 
   /** Per-node list of output ports. `single` topology → one unlabelled
-   *  "next" port. `labeled` → one port per meta.labels entry (fixed).
+   *  "next" port. `labeled` → the unlabelled default port when the node
+   *  names one (`defaultPortTitle`), then one port per meta.labels entry.
    *  `dynamic` → one port per config-driven item (text_button /
-   *  media_button = per button, list = per row across sections). Each
+   *  media_button = per button, list = per row across sections), then
+   *  the node's fixed `fallbackPorts` (No match / Window closed). Each
    *  port's `label` is what gets persisted on the edge — for dynamic
    *  nodes we use the button/row `id` so the backend engine can look
    *  up the matched button reliably. */
@@ -360,9 +362,26 @@ export class ChatbotBuilderPageComponent implements HasUnsavedChanges {
     if (!meta) return [{ label: null, title: 'next' }];
     if (meta.outputs === 'single') return [{ label: null, title: 'next' }];
     if (meta.outputs === 'labeled') {
-      return (meta.labels ?? []).map((l) => ({ label: l, title: humanizeKey(l) }));
+      const labeled = (meta.labels ?? []).map((l) => ({ label: l, title: portTitle(l) }));
+      return meta.defaultPortTitle
+        ? [{ label: null, title: meta.defaultPortTitle }, ...labeled]
+        : labeled;
     }
-    // dynamic — read the config to enumerate ports.
+    const fallback = (meta.fallbackPorts ?? []).map((l) => ({ label: l, title: portTitle(l) }));
+    return [...this.itemPortsFor(node), ...fallback];
+  }
+
+  /** Ports drawn in the card's bottom section. Button / list nodes draw
+   *  their per-item ports inline in the form rows, so only their fixed
+   *  fallback ports (No match / Window closed) go here. */
+  footerPortsFor(node: CanvasNode): { label: string | null; title: string }[] {
+    const meta = getNodeType(node.type);
+    if (meta?.outputs !== 'dynamic') return this.outputPortsFor(node);
+    return (meta.fallbackPorts ?? []).map((l) => ({ label: l, title: portTitle(l) }));
+  }
+
+  /** `dynamic` nodes: one port per configured button / list row. */
+  private itemPortsFor(node: CanvasNode): { label: string | null; title: string }[] {
     const cfg = node.config ?? {};
     if (node.type === 'text_button' || node.type === 'media_button') {
       const buttons = Array.isArray(cfg['buttons']) ? (cfg['buttons'] as unknown[]) : [];
@@ -531,6 +550,10 @@ export class ChatbotBuilderPageComponent implements HasUnsavedChanges {
         (Array.isArray(cur) && cur.length === 0)
       ) {
         return true;
+      }
+      if (field.type === 'media_upload') {
+        const media = cur as Record<string, unknown>;
+        if (!media['file_key'] && !media['media_id']) return true;
       }
     }
     return false;
@@ -1328,10 +1351,10 @@ export class ChatbotBuilderPageComponent implements HasUnsavedChanges {
     });
   }
 
-  /** Display name for the trigger's channel. */
+  /** Display name for the trigger's channel. Bots run on WhatsApp
+   *  only — an older 'any' trigger fires on WhatsApp, an 'email' one
+   *  never fires. */
   channelLabel(channel: string | null | undefined): string {
-    if (channel === 'whatsapp') return 'WhatsApp';
-    if (channel === 'email') return 'Email';
-    return 'Any channel';
+    return channel === 'email' ? 'Email (not supported)' : 'WhatsApp';
   }
 }

@@ -13,7 +13,7 @@ import { FormsModule } from '@angular/forms';
 import { LucideAngularModule } from 'lucide-angular';
 
 import { CanvasStateService } from '../canvas-state.service';
-import { NODE_TYPES, NodeTypeMeta, PaletteTab } from '../node-type-registry';
+import { NodeTypeMeta, PaletteTab, nodesByTab } from '../node-type-registry';
 
 /**
  * Left-rail palette (tasks/chatbot-builder Step 13 / mockup.html).
@@ -39,7 +39,7 @@ export class ChatbotPaletteComponent {
   readonly filteredTiles = computed(() => {
     const t = this.tab();
     const term = this.search().trim().toLowerCase();
-    let rows: NodeTypeMeta[] = NODE_TYPES.filter((n) => n.paletteTab === t);
+    let rows: NodeTypeMeta[] = nodesByTab(t);
     if (term) {
       rows = rows.filter((n) => n.label.toLowerCase().includes(term) || n.type.includes(term));
     }

@@ -20,13 +20,13 @@ from src.app.core.chatbots.validators import (
     resolve_validator,
     validate_choice,
     validate_date,
+    validate_datetime,
     validate_email,
     validate_number,
     validate_phone,
     validate_text,
     validate_url,
 )
-
 
 # --- Registry side-effect --------------------------------------------------
 
@@ -81,6 +81,17 @@ def test_validate_date_multiple_shapes() -> None:
     assert validate_date("13/08/2026") == (True, "2026-08-13")
     assert validate_date("13-08-2026") == (True, "2026-08-13")
     assert validate_date("not a date")[0] is False
+
+
+def test_validate_datetime_needs_date_and_time() -> None:
+    assert validate_datetime("12/12/2026 3pm") == (True, "2026-12-12T15:00")
+    assert validate_datetime("2026-12-12 15:30") == (True, "2026-12-12T15:30")
+    assert validate_datetime("12 Dec 2026 at 3:30 PM") == (True, "2026-12-12T15:30")
+    assert validate_datetime("12-12-2026, 10.30 am") == (True, "2026-12-12T10:30")
+    # A date alone would book midnight — rejected so the retry asks again.
+    assert validate_datetime("12/12/2026")[0] is False
+    assert validate_datetime("tomorrow")[0] is False
+    assert resolve_validator("datetime") is validate_datetime
 
 
 def test_validate_choice_matches_value_or_aliases() -> None:

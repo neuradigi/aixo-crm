@@ -123,8 +123,7 @@ async def list_save_targets(
     """
     if entity not in _SUPPORTED_ENTITIES:
         raise InvalidSaveTarget(
-            f"entity '{entity}' has no save-to picker; supported: "
-            f"{sorted(_SUPPORTED_ENTITIES)}"
+            f"entity '{entity}' has no save-to picker; supported: {sorted(_SUPPORTED_ENTITIES)}"
         )
 
     out: list[SaveTarget] = []
@@ -160,7 +159,9 @@ async def list_save_targets(
                 entity=entity,
                 field_key=cf.field_key,
                 display_label=cf.field_label,
-                format=cf.field_type.value if hasattr(cf.field_type, "value") else str(cf.field_type),
+                format=cf.field_type.value
+                if hasattr(cf.field_type, "value")
+                else str(cf.field_type),
                 is_custom=True,
                 qualified_key=f"{entity}.custom.{cf.field_key}",
             )
@@ -196,20 +197,15 @@ async def validate_save_target(
         is_custom = True
     else:
         raise InvalidSaveTarget(
-            f"save_to '{qualified_key}' must be '<entity>.<field>' or "
-            f"'<entity>.custom.<field>'"
+            f"save_to '{qualified_key}' must be '<entity>.<field>' or '<entity>.custom.<field>'"
         )
 
     if entity not in _SUPPORTED_ENTITIES:
-        raise InvalidSaveTarget(
-            f"entity '{entity}' not supported for save_to"
-        )
+        raise InvalidSaveTarget(f"entity '{entity}' not supported for save_to")
 
     if is_custom:
         if not _CUSTOM_KEY_RE.match(key):
-            raise InvalidSaveTarget(
-                f"custom field key '{key}' must match ^[a-z0-9_]{{1,40}}$"
-            )
+            raise InvalidSaveTarget(f"custom field key '{key}' must match ^[a-z0-9_]{{1,40}}$")
         blocklist = _SYSTEM_COLUMN_BLOCKLIST.get(entity, frozenset())
         if key in blocklist:
             raise InvalidSaveTarget(
@@ -222,9 +218,7 @@ async def validate_save_target(
             field_key=key,
         )
         if cf is None:
-            raise InvalidSaveTarget(
-                f"custom field '{entity}.custom.{key}' not defined in org"
-            )
+            raise InvalidSaveTarget(f"custom field '{entity}.custom.{key}' not defined in org")
         return SaveTarget(
             entity=entity,
             field_key=key,
@@ -280,9 +274,7 @@ async def write_save_target(
         # nothing hits the DB.
         return {"entity": "run_variable", "field_key": qualified_key.split(".", 1)[1]}
 
-    target = await validate_save_target(
-        session, org_id=org_id, qualified_key=qualified_key
-    )
+    target = await validate_save_target(session, org_id=org_id, qualified_key=qualified_key)
 
     if target.entity == "contact":
         if contact_id is None:
@@ -313,9 +305,7 @@ async def write_save_target(
         # run against Conversation → Contact, not a walk_in row).
         # The picker already excludes walk_in; this is defence-in-
         # depth in case a graph is imported from a different env.
-        raise InvalidSaveTarget(
-            "walk_in save targets aren't supported from bots (Case #21)"
-        )
+        raise InvalidSaveTarget("walk_in save targets aren't supported from bots (Case #21)")
 
     raise InvalidSaveTarget(f"unsupported entity '{target.entity}' for bot save_to")
 
@@ -328,9 +318,7 @@ async def _write_to_contact(
     target: SaveTarget,
     value: Any,
 ) -> dict[str, Any]:
-    contact = await dal.load_contact_for_bot_write(
-        session, org_id=org_id, contact_id=contact_id
-    )
+    contact = await dal.load_contact_for_bot_write(session, org_id=org_id, contact_id=contact_id)
     if contact is None:
         raise InvalidSaveTarget(f"contact {contact_id} not found in org")
 
@@ -344,9 +332,7 @@ async def _write_to_contact(
         # picker allow-list. hasattr() also rejects fields that
         # were removed from the ORM since the graph was saved.
         if not hasattr(contact, target.field_key):
-            raise InvalidSaveTarget(
-                f"contact has no column '{target.field_key}'"
-            )
+            raise InvalidSaveTarget(f"contact has no column '{target.field_key}'")
         setattr(contact, target.field_key, value)
 
     return {
@@ -365,9 +351,7 @@ async def _write_to_lead(
     target: SaveTarget,
     value: Any,
 ) -> dict[str, Any]:
-    lead = await dal.load_lead_for_bot_write(
-        session, org_id=org_id, lead_id=lead_id
-    )
+    lead = await dal.load_lead_for_bot_write(session, org_id=org_id, lead_id=lead_id)
     if lead is None:
         raise InvalidSaveTarget(f"lead {lead_id} not found in org")
 

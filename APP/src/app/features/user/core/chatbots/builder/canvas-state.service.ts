@@ -368,14 +368,6 @@ export class CanvasStateService {
     this.markDirty();
   }
 
-  /** A button / port id changed — keep its outgoing edge attached. */
-  renamePortLabel(nodeId: string, from: string, to: string): void {
-    this.edges.update((rows) =>
-      rows.map((e) => (e.source === nodeId && e.label === from ? { ...e, label: to } : e)),
-    );
-    this.markDirty();
-  }
-
   /** A button / port was removed — drop the edge that hung off it. */
   dropPortEdges(nodeId: string, label: string): void {
     this.edges.update((rows) => rows.filter((e) => !(e.source === nodeId && e.label === label)));

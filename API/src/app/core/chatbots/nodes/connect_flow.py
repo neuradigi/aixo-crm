@@ -96,9 +96,7 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
     # expects, seeded with the carried answers + incremented depth.
     synthetic_event: dict = {
         "org_id": str(ctx.run.org_id),
-        "conversation_id": (
-            str(ctx.run.conversation_id) if ctx.run.conversation_id else None
-        ),
+        "conversation_id": (str(ctx.run.conversation_id) if ctx.run.conversation_id else None),
         "contact_id": str(ctx.run.contact_id) if ctx.run.contact_id else None,
         "message_id": None,
         "text": (ctx.run_context or {}).get("last_inbound_text"),

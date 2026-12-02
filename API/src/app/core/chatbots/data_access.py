@@ -117,9 +117,7 @@ async def list_chatbots(
         .all()
     )
     total = (
-        await session.execute(
-            select(func.count()).select_from(Chatbot).where(*conditions)
-        )
+        await session.execute(select(func.count()).select_from(Chatbot).where(*conditions))
     ).scalar_one()
     return list(rows), int(total)
 
@@ -603,9 +601,7 @@ async def load_lead_for_bot_write(
     from src.app.core.leads.models import Lead
 
     return (
-        await session.execute(
-            select(Lead).where(Lead.org_id == org_id, Lead.id == lead_id)
-        )
+        await session.execute(select(Lead).where(Lead.org_id == org_id, Lead.id == lead_id))
     ).scalar_one_or_none()
 
 
@@ -622,9 +618,7 @@ async def load_conversation_for_bot(
     from src.app.core.conversations.models import Conversation
 
     return (
-        await session.execute(
-            select(Conversation).where(Conversation.id == conversation_id)
-        )
+        await session.execute(select(Conversation).where(Conversation.id == conversation_id))
     ).scalar_one_or_none()
 
 

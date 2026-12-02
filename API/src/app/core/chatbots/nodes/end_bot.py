@@ -62,9 +62,7 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
 
     # Optional final line — plain text send.
     if final_message and conversation is not None and not ctx.is_test:
-        contact_data = await _shared.load_contact_data(
-            ctx.session, contact_id=ctx.run.contact_id
-        )
+        contact_data = await _shared.load_contact_data(ctx.session, contact_id=ctx.run.contact_id)
         rendered = channel_bridge.render_variables(
             str(final_message),
             run_context=ctx.run_context,

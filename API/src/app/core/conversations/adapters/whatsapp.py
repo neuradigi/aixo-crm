@@ -158,6 +158,7 @@ def _make_rate_limit_error(response: httpx.Response) -> WhatsAppRateLimited:
 # validated input shape — by the time we reach the adapter the
 # Pydantic discriminated union has already enforced Meta's char limits.
 _INTERACTIVE_KINDS = {"reply_buttons", "cta_url", "list"}
+_HEADER_MEDIA_TYPES = {"image", "video", "document"}
 
 
 def _build_interactive_envelope(
@@ -184,7 +185,16 @@ def _build_interactive_envelope(
     block: dict[str, Any] = {"body": body}
 
     header = interactive.get("header")
-    if isinstance(header, dict) and header.get("text"):
+    media = header.get("media") if isinstance(header, dict) else None
+    if isinstance(media, dict) and media.get("id") and media.get("type") in _HEADER_MEDIA_TYPES:
+        # Chatbot Media Button — image / video / document header on
+        # reply buttons, referenced by an uploaded Meta media id.
+        media_type = media["type"]
+        media_obj: dict[str, Any] = {"id": media["id"]}
+        if media_type == "document" and media.get("filename"):
+            media_obj["filename"] = media["filename"]
+        block["header"] = {"type": media_type, media_type: media_obj}
+    elif isinstance(header, dict) and header.get("text"):
         block["header"] = {"type": "text", "text": header["text"]}
 
     footer = interactive.get("footer")

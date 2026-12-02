@@ -16,7 +16,6 @@ import { LucideAngularModule } from 'lucide-angular';
 
 import { extractApiError } from '@core/services/api-error.util';
 
-import { MobileSelectComponent } from '../../../shared/forms/mobile-select.component';
 import { ChatbotsApiService, TestFireResponse, TriggerConfig } from '../../chatbots-api.service';
 import { humanizeKey, nodeTypeLabel } from '../node-type-registry';
 
@@ -32,7 +31,7 @@ import { humanizeKey, nodeTypeLabel } from '../node-type-registry';
 @Component({
   selector: 'app-chatbot-test-modal',
   standalone: true,
-  imports: [CommonModule, FormsModule, LucideAngularModule, MobileSelectComponent],
+  imports: [CommonModule, FormsModule, LucideAngularModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './test-fire-modal.component.html',
 })
@@ -46,17 +45,11 @@ export class ChatbotTestFireModalComponent {
   @Output() readonly close = new EventEmitter<void>();
 
   readonly message = signal<string>('');
-  readonly channel = signal<'whatsapp' | 'email'>('whatsapp');
   readonly firstMessage = signal<boolean>(false);
 
   readonly running = signal<boolean>(false);
   readonly error = signal<string | null>(null);
   readonly result = signal<TestFireResponse | null>(null);
-
-  readonly channelOptions = [
-    { value: 'whatsapp', label: 'WhatsApp' },
-    { value: 'email', label: 'Email' },
-  ];
 
   /** Suggest the trigger's keywords as one-click chips so the
    *  operator can test a matching phrase with zero typing. Only
@@ -83,7 +76,8 @@ export class ChatbotTestFireModalComponent {
     this.api
       .testFire(this.botId, {
         simulated_inbound_text: text,
-        simulated_channel: this.channel(),
+        // Bots run on WhatsApp only.
+        simulated_channel: 'whatsapp',
         simulated_is_first_message: this.firstMessage(),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))

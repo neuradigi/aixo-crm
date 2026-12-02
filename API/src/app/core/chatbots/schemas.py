@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -417,3 +417,15 @@ class VariablesListResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     groups: list[VariableGroupRead]
+
+
+class ChatbotMediaRead(BaseModel):
+    """A file uploaded for a Media Button header. ``file_key`` is the
+    org-scoped storage key the node config keeps; the bot registers
+    the file with Meta at send time."""
+
+    type: Literal["image", "video", "document"]
+    file_key: str
+    filename: str
+    mime_type: str
+    size_bytes: int

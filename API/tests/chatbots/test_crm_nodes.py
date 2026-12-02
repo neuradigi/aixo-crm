@@ -16,7 +16,6 @@ import pytest
 
 from src.app.core.chatbots.engine import NODE_REGISTRY
 
-
 # --- Registry side-effect --------------------------------------------------
 
 
@@ -121,15 +120,22 @@ async def test_create_lead_test_mode_returns_created_port() -> None:
 
 
 @pytest.mark.asyncio
-async def test_book_appointment_rejects_missing_assignee() -> None:
+async def test_book_appointment_no_assignee_and_no_contact_owner_takes_error_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty assignee = "Contact owner"; a contact without an owner
+    routes to the error port instead of erroring the whole run."""
+    from src.app.core.chatbots import data_access as chatbots_dal
     from src.app.core.chatbots.nodes.book_appointment import handle
 
-    fake_ctx = _make_ctx(
-        node_config={"scheduled_at_from": "answers.slot"},
-    )
+    async def _no_owner(*_a: object, **_k: object) -> SimpleNamespace:
+        return SimpleNamespace(assigned_to_id=None)
+
+    monkeypatch.setattr(chatbots_dal, "load_contact_for_bot_write", _no_owner)
+    fake_ctx = _make_ctx(node_config={"scheduled_at_from": "answers.slot"})
     result = await handle(fake_ctx)
-    assert result.error is not None
-    assert "assigned_to_user_id" in result.error
+    assert result.next_edge_label == "error"
+    assert result.skip_reason == "no_contact_owner"
 
 
 @pytest.mark.asyncio

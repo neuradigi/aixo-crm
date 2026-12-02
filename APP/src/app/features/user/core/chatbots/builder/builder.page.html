@@ -656,7 +656,6 @@
                     [sessionVariables]="sessionVariables()"
                     (patch)="patchNodeConfig(node.id, $event)"
                     (portClick)="onOutputPortClick(node.id, $event.label, $event.event)"
-                    (portRenamed)="canvas.renamePortLabel(node.id, $event.from, $event.to)"
                     (portRemoved)="canvas.dropPortEdges(node.id, $event)"
                   ></app-node-config-form>
                 } @else {
@@ -684,19 +683,19 @@
                 }
               </div>
 
-              <!-- Bottom output-port section — hidden for node types
-                   that render inline per-button ports (text_button /
-                   media_button — those live inside the button rows in
-                   the config form, matching Pabbly). Everything else
-                   (single / labeled / list) still uses this stacked
-                   port list. Uses `@if` rather than `[hidden]` because
+              <!-- Bottom output-port section. Button / list nodes
+                   draw their per-item ports inline in the form rows
+                   (matching Pabbly), so only their No match / Window
+                   closed ports land here; every other node lists all
+                   its ports. Uses `@if` rather than `[hidden]` because
                    Tailwind's `flex` utility wins the specificity fight
                    against the browser's `[hidden]` UA rule. -->
-              @if (node.type !== 'text_button' && node.type !== 'media_button') {
+              @let footerPorts = footerPortsFor(node);
+              @if (footerPorts.length) {
                 <div
                   class="flex flex-col items-end gap-1.5 px-3.5 pb-3 pt-2 border-t border-subtle bg-app/30"
                 >
-                  @for (port of outputPortsFor(node); track port.label ?? '__default__') {
+                  @for (port of footerPorts; track port.label ?? '__default__') {
                     <div
                       class="flex items-center gap-2 text-[11px] text-muted relative w-full justify-end group"
                     >

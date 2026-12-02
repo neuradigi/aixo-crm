@@ -12,9 +12,9 @@ Config shape::
       "variables": {"1": "{{contact.first_name}}", "2": "{{answers.q_name}}"}
     }
 
-Save-time validation (Step 2's graph validator, extended in a
-follow-up): reject if ``template_id`` doesn't resolve to an
-approved template in the org.
+Output ports: the default (unlabelled) edge = sent; ``failed`` when
+Meta / the send guards reject it. Publish rejects a Template step with
+no template picked.
 """
 
 from __future__ import annotations
@@ -30,6 +30,10 @@ from src.app.core.chatbots.engine import (
 from src.app.core.chatbots.nodes import _shared
 
 _NODE_TYPE = "template"
+# Wired by the operator to recover from a rejected send (blocked
+# number, unapproved template, missing variables). Unwired → the run
+# stops errored.
+_FAILED_LABEL = "failed"
 
 
 async def handle(ctx: NodeExecutionContext) -> NodeResult:
@@ -48,9 +52,7 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
     conversation = await _shared.load_conversation(
         ctx.session, conversation_id=ctx.run.conversation_id
     )
-    contact_data = await _shared.load_contact_data(
-        ctx.session, contact_id=ctx.run.contact_id
-    )
+    contact_data = await _shared.load_contact_data(ctx.session, contact_id=ctx.run.contact_id)
     channel = _shared.channel_of(ctx)
 
     # Resolve variable expressions ({{contact.first_name}} etc) in
@@ -75,33 +77,28 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
             }
         )
 
-    # v1 dispatch: reuse `conversations.service.send_template_message`
-    # which handles WA-side approval checking + Meta send +
-    # persisting the outbound Message. That path sets
-    # `sender_user_id` — bot-authored templates need it NULL, so we
-    # patch after send. Future polish: a bot-authored template send
-    # helper on channel_bridge that mirrors send_bot_interactive_*.
+    # Reuse `conversations.service.send_template_message` — it owns the
+    # WA approval check + Meta send + the outbound Message row. Bot
+    # sends pass no user (the row is tagged with the run instead) so
+    # the send never claims the conversation for a person.
     from src.app.core.conversations.service import send_template_message
 
     try:
         msg = await send_template_message(
             ctx.session,
             conversation_id=conversation.id,
-            user_id=uuid.UUID(int=0),  # placeholder — patched below
+            user_id=None,
             template_id=template_id,
             variables=resolved_variables,
+            chatbot_run_id=ctx.run.id,
         )
-    except ValueError as exc:
-        return _shared.errored_result(f"template send rejected: {exc}")
     except Exception as exc:  # noqa: BLE001
-        return _shared.errored_result(f"template send failed: {exc}")
-
-    # Retag the outbound row as bot-authored so human-takeover
-    # detection (Case #10) sees it as a bot message + not a stray
-    # human send.
-    msg.chatbot_run_id = ctx.run.id
-    msg.sender_user_id = None
-    await ctx.session.commit()
+        reason = f"template send failed: {exc}"
+        return NodeResult(
+            next_edge_label=_FAILED_LABEL,
+            error=reason,
+            output={"error": reason, "template_id": str(template_id)},
+        )
 
     return NodeResult(
         output={

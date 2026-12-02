@@ -193,9 +193,7 @@ async def verify(
         return None
 
     row = (
-        await session.execute(
-            select(ChatbotPendingReply).where(ChatbotPendingReply.nonce == nonce)
-        )
+        await session.execute(select(ChatbotPendingReply).where(ChatbotPendingReply.nonce == nonce))
     ).scalar_one_or_none()
     if row is None:
         return None

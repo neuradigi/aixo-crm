@@ -18,8 +18,10 @@ Responsibilities:
 
 from __future__ import annotations
 
+import mimetypes
 import uuid
-from typing import Any
+from pathlib import PurePath
+from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,20 +29,25 @@ from src.app.core.chatbots import data_access as dal
 from src.app.core.chatbots import engine as _engine
 from src.app.core.chatbots import save_target_registry as save_targets
 from src.app.core.chatbots.exceptions import (
+    ChatbotMediaRejected,
     ChatbotNotFound,
     ChatbotVersionConflict,
     InvalidGraph,
 )
-from src.app.core.chatbots.graph import validate_graph_with_db
+from src.app.core.chatbots.graph import validate_for_publish, validate_graph_with_db
 from src.app.core.chatbots.models import Chatbot, ChatbotVersion
 from src.app.core.chatbots.schemas import (
     ChatbotCreate,
     ChatbotGraph,
+    ChatbotMediaRead,
     ChatbotUpdate,
     TriggerConfig,
 )
 from src.app.core.chatbots.trigger_matcher import UnsafeRegex, lint_regex_pattern
+from src.app.core.conversations.media_upload import MediaUploadError, validate_attachment
 from src.app.shared.audit import log_entity_change
+from src.app.shared.storage import get_storage
+from src.app.shared.storage.keys import assert_org_key
 
 
 async def create_chatbot_service(
@@ -268,6 +275,7 @@ async def publish_chatbot_service(
         session=session,
         current_bot_id=bot.id,
     )
+    validate_for_publish(graph_obj)
     # Re-validate save targets too — the picker rejects sensitive
     # targets, but a custom field could have been renamed since last
     # save.
@@ -779,3 +787,62 @@ async def _validate_graph_and_save_targets(
             org_id=org_id,
             qualified_key=qk,
         )
+
+
+# --- Media Button uploads -------------------------------------------------
+
+
+def _media_prefix(org_id: uuid.UUID) -> str:
+    return f"{org_id}/chatbots/media/"
+
+
+MediaKind = Literal["image", "video", "document"]
+
+
+def _media_type_for(mime_type: str) -> MediaKind:
+    if mime_type.startswith("image/"):
+        return "image"
+    if mime_type.startswith("video/"):
+        return "video"
+    return "document"
+
+
+async def upload_bot_media_service(
+    *,
+    org_id: uuid.UUID,
+    filename: str,
+    mime_type: str,
+    data: bytes,
+) -> ChatbotMediaRead:
+    """Store a Media Button header file under the org's chatbot media
+    folder. The kind (image / video / document) follows the MIME type,
+    and WhatsApp's per-kind MIME + size rules are enforced here so a
+    file the bot could never send is refused at upload, not mid-chat."""
+    media_type = _media_type_for(mime_type)
+    try:
+        validate_attachment(type_=media_type, mime_type=mime_type, size_bytes=len(data))
+    except MediaUploadError as exc:
+        raise ChatbotMediaRejected(http_status=exc.http_status, message=exc.user_message) from exc
+
+    extension = mimetypes.guess_extension(mime_type) or ""
+    file_key = f"{_media_prefix(org_id)}{uuid.uuid4().hex}{extension}"
+    await get_storage().put(file_key, data, content_type=mime_type)
+    return ChatbotMediaRead(
+        type=media_type,
+        file_key=file_key,
+        filename=PurePath(filename).name[:200] or f"file{extension}",
+        mime_type=mime_type,
+        size_bytes=len(data),
+    )
+
+
+async def read_bot_media_service(*, org_id: uuid.UUID, file_key: str) -> tuple[bytes, str]:
+    """Bytes + content type of an uploaded Media Button file, for the
+    builder's preview. Raises ``FileNotFoundError`` for any key outside
+    this org's chatbot media folder."""
+    key = assert_org_key(org_id, file_key)
+    if not key.startswith(_media_prefix(org_id)):
+        raise FileNotFoundError(file_key)
+    data = await get_storage().get(key)
+    content_type = mimetypes.guess_type(key)[0] or "application/octet-stream"
+    return data, content_type

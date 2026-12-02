@@ -78,11 +78,11 @@ def test_auth_case_insensitive() -> None:
 @pytest.mark.parametrize(
     "verdict_line",
     [
-        "spf=neutral",       # neutral is not a fail
-        "spf=none",          # no policy found
+        "spf=neutral",  # neutral is not a fail
+        "spf=none",  # no policy found
         "dkim=neutral",
         "dkim=none",
-        "arc=pass",          # ARC is a separate spec; we don't gate on it
+        "arc=pass",  # ARC is a separate spec; we don't gate on it
     ],
 )
 def test_auth_passes_on_non_fail_verdicts(verdict_line: str) -> None:

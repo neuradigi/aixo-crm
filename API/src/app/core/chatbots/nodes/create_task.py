@@ -50,9 +50,7 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
     if priority not in {"low", "medium", "high"}:
         return _shared.errored_result("create_task.priority must be low|medium|high")
 
-    contact_data = await _shared.load_contact_data(
-        ctx.session, contact_id=ctx.run.contact_id
-    )
+    contact_data = await _shared.load_contact_data(ctx.session, contact_id=ctx.run.contact_id)
     title = channel_bridge.render_variables(
         title_template,
         run_context=ctx.run_context,
@@ -64,9 +62,7 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
     assignee_id: uuid.UUID | None = None
     if assignee_mode == "specific":
         if not assignee_raw:
-            return _shared.errored_result(
-                "create_task.assignee_user_id required for specific mode"
-            )
+            return _shared.errored_result("create_task.assignee_user_id required for specific mode")
         try:
             assignee_id = uuid.UUID(str(assignee_raw))
         except (TypeError, ValueError) as exc:
@@ -101,9 +97,7 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
             )
         assignee_id = creator
     else:
-        return _shared.errored_result(
-            f"create_task.assignee_mode {assignee_mode!r} not supported"
-        )
+        return _shared.errored_result(f"create_task.assignee_mode {assignee_mode!r} not supported")
 
     due_at = datetime.now(UTC) + timedelta(hours=due_in_hours)
 

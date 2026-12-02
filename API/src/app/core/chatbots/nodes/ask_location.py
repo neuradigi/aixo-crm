@@ -35,9 +35,7 @@ _DEFAULT_TIMEOUT_SECONDS = 22 * 3600
 _DEFAULT_MAX_RETRIES = 2
 
 # "12.9716, 77.5946" or "12.9716,77.5946" or "lat=12.97 lng=77.59"
-_LAT_LNG_RE = re.compile(
-    r"(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)"
-)
+_LAT_LNG_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)")
 
 
 async def handle(ctx: NodeExecutionContext) -> NodeResult:
@@ -57,9 +55,7 @@ async def _handle_first_pass(ctx: NodeExecutionContext) -> NodeResult:
     conversation = await _shared.load_conversation(
         ctx.session, conversation_id=ctx.run.conversation_id
     )
-    contact_data = await _shared.load_contact_data(
-        ctx.session, contact_id=ctx.run.contact_id
-    )
+    contact_data = await _shared.load_contact_data(ctx.session, contact_id=ctx.run.contact_id)
     channel = _shared.channel_of(ctx)
     body = channel_bridge.render_variables(
         prompt, run_context=ctx.run_context, contact_data=contact_data, channel=channel
@@ -171,9 +167,7 @@ async def _handle_resume(ctx: NodeExecutionContext) -> NodeResult:
     )
 
 
-async def _handle_invalid(
-    ctx: NodeExecutionContext, context_patch: dict
-) -> NodeResult:
+async def _handle_invalid(ctx: NodeExecutionContext, context_patch: dict) -> NodeResult:
     cfg = ctx.node_config or {}
     max_retries = int(cfg.get("max_retries") or _DEFAULT_MAX_RETRIES)
     retry_counts = dict((ctx.run_context or {}).get("retry_counts") or {})

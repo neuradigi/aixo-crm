@@ -20,11 +20,17 @@ Two-phase handler:
     the run with ``park_key=("button_click", conversation_id)``.
   * **Resume from park** — match the customer's reply text against
     the button titles / numbered index, advance via the button's
-    ``id`` as the outbound-edge label. No match → take the unlabeled
-    default edge or end.
+    ``id`` as the outbound-edge label. No match → the ``no_match``
+    port when wired, else the buttons are sent again and the run
+    keeps waiting.
+
+:mod:`media_button` reuses :func:`send_and_park` +
+:func:`resolve_button_reply` with a media header.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 from src.app.core.chatbots import channel_bridge
 from src.app.core.chatbots.engine import (
@@ -39,31 +45,34 @@ _NODE_TYPE = "text_button"
 
 async def handle(ctx: NodeExecutionContext) -> NodeResult:
     if _shared.is_resumed_from_park(ctx):
-        return _resolve_button_reply(ctx)
-    return await _send_and_park(ctx)
+        return await resolve_button_reply(ctx)
+    return await send_and_park(ctx)
 
 
-async def _send_and_park(ctx: NodeExecutionContext) -> NodeResult:
+async def send_and_park(
+    ctx: NodeExecutionContext,
+    *,
+    header_media: dict[str, Any] | None = None,
+) -> NodeResult:
+    """Send the body + reply buttons (with an optional media header)
+    and park until the customer answers."""
     cfg = ctx.node_config or {}
     body_raw = str(cfg.get("body") or "")
     buttons = cfg.get("buttons") or []
+    kind = ctx.node_type
 
     if not body_raw:
-        return _shared.errored_result("text_button.body is required")
+        return _shared.errored_result(f"{kind}.body is required")
     if not isinstance(buttons, list) or not (1 <= len(buttons) <= 3):
-        return _shared.errored_result("text_button.buttons must be a list of 1-3 items")
+        return _shared.errored_result(f"{kind}.buttons must be a list of 1-3 items")
     for btn in buttons:
         if not isinstance(btn, dict) or "id" not in btn or "title" not in btn:
-            return _shared.errored_result(
-                "each button needs id + title"
-            )
+            return _shared.errored_result("each button needs id + title")
         title = str(btn["title"])
         if not title or len(title) > 20:
-            return _shared.errored_result(
-                "button title must be 1-20 characters (WA API limit)"
-            )
+            return _shared.errored_result("button title must be 1-20 characters (WA API limit)")
     if len(body_raw) > 1024:
-        return _shared.errored_result("text_button.body exceeds 1024 chars (WA API limit)")
+        return _shared.errored_result(f"{kind}.body exceeds 1024 chars (WA API limit)")
 
     conversation = await _shared.load_conversation(
         ctx.session,
@@ -95,13 +104,15 @@ async def _send_and_park(ctx: NodeExecutionContext) -> NodeResult:
     if conversation is None:
         # Test-fire runs may have no conversation — just record the
         # transcript entry and park.
-        transcript = {
+        transcript: dict[str, Any] = {
             "send_kind": "interactive_buttons",
             "body": body,
             "buttons": buttons,
             "test_mode": True,
             "no_conversation": True,
         }
+        if header_media is not None:
+            transcript["header_media"] = header_media
     else:
         transcript = await channel_bridge.send_bot_interactive_buttons(
             ctx.session,
@@ -110,6 +121,7 @@ async def _send_and_park(ctx: NodeExecutionContext) -> NodeResult:
             body_text=body,
             buttons=buttons,
             header_text=cfg.get("header_text"),
+            header_media=header_media,
             footer_text=cfg.get("footer_text"),
             is_test=ctx.is_test,
         )
@@ -121,34 +133,38 @@ async def _send_and_park(ctx: NodeExecutionContext) -> NodeResult:
     )
 
 
-def _resolve_button_reply(ctx: NodeExecutionContext) -> NodeResult:
+async def resolve_button_reply(
+    ctx: NodeExecutionContext,
+    *,
+    header_media: dict[str, Any] | None = None,
+) -> NodeResult:
     cfg = ctx.node_config or {}
     buttons = cfg.get("buttons") or []
     reply_text = str((ctx.run_context or {}).get("last_inbound_text") or "")
 
     edge_label = _shared.match_button_reply(reply_text, buttons)
-
     context_patch = _shared.clear_resume_flag()
 
-    if edge_label is None:
+    if edge_label is not None:
         return NodeResult(
-            # Follow the unlabeled default edge if the graph has one,
-            # else the engine's find-next falls through to the first
-            # unlabeled outbound.
-            next_edge_label=None,
+            next_edge_label=edge_label,
             context_patch=context_patch,
-            output={
-                "resume_reply": reply_text,
-                "matched": None,
-                "note": "no button matched; taking default edge",
-            },
+            output={"resume_reply": reply_text, "matched": edge_label},
         )
 
-    return NodeResult(
-        next_edge_label=edge_label,
-        context_patch=context_patch,
-        output={"resume_reply": reply_text, "matched": edge_label},
-    )
+    if _shared.has_outbound_edge(ctx, _shared.NO_MATCH_LABEL):
+        return NodeResult(
+            next_edge_label=_shared.NO_MATCH_LABEL,
+            context_patch=context_patch,
+            output={"resume_reply": reply_text, "matched": None},
+        )
+
+    # No "No match" branch wired — show the buttons again and keep
+    # waiting rather than guessing a branch for the customer.
+    resent = await send_and_park(ctx, header_media=header_media)
+    resent.context_patch = {**(resent.context_patch or {}), **context_patch}
+    resent.output = {**resent.output, "resume_reply": reply_text, "matched": None}
+    return resent
 
 
 register_node(_NODE_TYPE, handle)

@@ -72,6 +72,4 @@ def test_chatbot_create_defaults_are_sane() -> None:
 
 def test_chatbot_graph_extra_fields_rejected() -> None:
     with pytest.raises(ValidationError):
-        ChatbotGraph.model_validate(
-            {"nodes": [], "edges": [], "extra_field": "not allowed"}
-        )
+        ChatbotGraph.model_validate({"nodes": [], "edges": [], "extra_field": "not allowed"})

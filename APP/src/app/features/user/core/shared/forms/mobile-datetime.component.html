@@ -9,7 +9,10 @@
     <span class="truncate" [class.text-faint]="!currentValue()">
       {{ triggerLabel() }}
     </span>
-    <lucide-icon name="calendar" class="ml-1 h-3.5 w-3.5 shrink-0 text-faint" />
+    <lucide-icon
+      [name]="mode() === 'time' ? 'clock' : 'calendar'"
+      class="ml-1 h-3.5 w-3.5 shrink-0 text-faint"
+    />
   </button>
 
   @if (presets().length > 0) {
@@ -33,57 +36,113 @@
       role="dialog"
       aria-modal="false"
     >
-      <!-- Month nav -->
-      <div class="mb-2 flex items-center justify-between">
-        <button
-          type="button"
-          (click)="prevMonth()"
-          class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-default"
-          aria-label="Previous month"
-        >
-          <lucide-icon name="chevron-left" class="h-4 w-4" />
-        </button>
-        <div class="text-sm font-semibold text-default">{{ monthLabel() }}</div>
-        <button
-          type="button"
-          (click)="nextMonth()"
-          class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-default"
-          aria-label="Next month"
-        >
-          <lucide-icon name="chevron-right" class="h-4 w-4" />
-        </button>
-      </div>
-
-      <!-- Weekday header -->
-      <div class="grid grid-cols-7 gap-0.5 text-center text-[10px] font-semibold text-faint">
-        @for (w of weekdayLabels; track w) {
-          <div class="py-1">{{ w }}</div>
-        }
-      </div>
-
-      <!-- Day grid -->
-      <div class="mt-1 grid grid-cols-7 gap-0.5">
-        @for (day of gridDays(); track day.getTime()) {
+      @if (mode() === 'time') {
+        <!-- Time-only: hour + minute columns -->
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <div class="mb-1 text-center text-[10px] font-semibold text-faint">Hour</div>
+            <div
+              data-time-column
+              role="listbox"
+              aria-label="Hour"
+              class="relative h-48 space-y-0.5 overflow-y-auto rounded-md border border-subtle p-1"
+            >
+              @for (h of hourOptions; track h.value) {
+                <button
+                  type="button"
+                  role="option"
+                  [attr.aria-selected]="hasValue() && h.value === selectedHour()"
+                  (click)="pickHour(h.value)"
+                  class="inline-flex h-8 w-full items-center justify-center rounded-md text-[12px] tabular-nums transition"
+                  [class.bg-accent]="hasValue() && h.value === selectedHour()"
+                  [class.text-white]="hasValue() && h.value === selectedHour()"
+                  [class.text-default]="!hasValue() || h.value !== selectedHour()"
+                  [class.hover:bg-surface-2]="!hasValue() || h.value !== selectedHour()"
+                >
+                  {{ h.label }}
+                </button>
+              }
+            </div>
+          </div>
+          <div>
+            <div class="mb-1 text-center text-[10px] font-semibold text-faint">Minute</div>
+            <div
+              data-time-column
+              role="listbox"
+              aria-label="Minute"
+              class="relative h-48 space-y-0.5 overflow-y-auto rounded-md border border-subtle p-1"
+            >
+              @for (m of minuteOptions; track m.value) {
+                <button
+                  type="button"
+                  role="option"
+                  [attr.aria-selected]="hasValue() && m.value === selectedMinute()"
+                  (click)="pickMinute(m.value)"
+                  class="inline-flex h-8 w-full items-center justify-center rounded-md text-[12px] tabular-nums transition"
+                  [class.bg-accent]="hasValue() && m.value === selectedMinute()"
+                  [class.text-white]="hasValue() && m.value === selectedMinute()"
+                  [class.text-default]="!hasValue() || m.value !== selectedMinute()"
+                  [class.hover:bg-surface-2]="!hasValue() || m.value !== selectedMinute()"
+                >
+                  {{ m.label }}
+                </button>
+              }
+            </div>
+          </div>
+        </div>
+      } @else {
+        <!-- Month nav -->
+        <div class="mb-2 flex items-center justify-between">
           <button
             type="button"
-            [disabled]="isDisabled(day)"
-            (click)="pickDay(day)"
-            class="inline-flex h-8 w-full items-center justify-center rounded-md text-[12px] transition disabled:cursor-not-allowed disabled:opacity-30"
-            [class.text-faint]="!isCurrentMonth(day) && !isSameDay(day, selectedDay())"
-            [class.text-default]="isCurrentMonth(day) && !isSameDay(day, selectedDay())"
-            [class.hover:bg-surface-2]="!isSameDay(day, selectedDay()) && !isDisabled(day)"
-            [class.bg-accent]="isSameDay(day, selectedDay())"
-            [class.text-white]="isSameDay(day, selectedDay())"
-            [class.ring-1]="isSameDay(day, today) && !isSameDay(day, selectedDay())"
-            [class.ring-accent]="isSameDay(day, today) && !isSameDay(day, selectedDay())"
+            (click)="prevMonth()"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-default"
+            aria-label="Previous month"
           >
-            {{ day.getDate() }}
+            <lucide-icon name="chevron-left" class="h-4 w-4" />
           </button>
-        }
-      </div>
+          <div class="text-sm font-semibold text-default">{{ monthLabel() }}</div>
+          <button
+            type="button"
+            (click)="nextMonth()"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-surface-2 hover:text-default"
+            aria-label="Next month"
+          >
+            <lucide-icon name="chevron-right" class="h-4 w-4" />
+          </button>
+        </div>
 
-      <!-- Time row (hidden in date-only mode) -->
-      @if (mode() !== 'date') {
+        <!-- Weekday header -->
+        <div class="grid grid-cols-7 gap-0.5 text-center text-[10px] font-semibold text-faint">
+          @for (w of weekdayLabels; track w) {
+            <div class="py-1">{{ w }}</div>
+          }
+        </div>
+
+        <!-- Day grid -->
+        <div class="mt-1 grid grid-cols-7 gap-0.5">
+          @for (day of gridDays(); track day.getTime()) {
+            <button
+              type="button"
+              [disabled]="isDisabled(day)"
+              (click)="pickDay(day)"
+              class="inline-flex h-8 w-full items-center justify-center rounded-md text-[12px] transition disabled:cursor-not-allowed disabled:opacity-30"
+              [class.text-faint]="!isCurrentMonth(day) && !isSameDay(day, selectedDay())"
+              [class.text-default]="isCurrentMonth(day) && !isSameDay(day, selectedDay())"
+              [class.hover:bg-surface-2]="!isSameDay(day, selectedDay()) && !isDisabled(day)"
+              [class.bg-accent]="isSameDay(day, selectedDay())"
+              [class.text-white]="isSameDay(day, selectedDay())"
+              [class.ring-1]="isSameDay(day, today) && !isSameDay(day, selectedDay())"
+              [class.ring-accent]="isSameDay(day, today) && !isSameDay(day, selectedDay())"
+            >
+              {{ day.getDate() }}
+            </button>
+          }
+        </div>
+      }
+
+      <!-- Time row (datetime mode only) -->
+      @if (mode() === 'datetime') {
         <div class="mt-3 flex items-center gap-2 border-t border-subtle pt-3">
           <lucide-icon name="clock" class="h-3.5 w-3.5 text-faint" />
           <span class="text-[11px] font-medium text-muted">Time</span>
@@ -120,13 +179,23 @@
         >
           Clear
         </button>
-        <button
-          type="button"
-          (click)="pickToday()"
-          class="rounded-md px-2 py-1 font-medium text-accent hover:bg-surface-2"
-        >
-          Today
-        </button>
+        @if (mode() === 'time') {
+          <button
+            type="button"
+            (click)="close()"
+            class="rounded-md px-2 py-1 font-medium text-accent hover:bg-surface-2"
+          >
+            Done
+          </button>
+        } @else {
+          <button
+            type="button"
+            (click)="pickToday()"
+            class="rounded-md px-2 py-1 font-medium text-accent hover:bg-surface-2"
+          >
+            Today
+          </button>
+        }
       </div>
     </div>
   }

@@ -1,6 +1,7 @@
 """HTTP routes for the chatbots module.
 
-Ten endpoints under ``/api/v1/chatbots``. Trigger-dispatch subscriber
+Endpoints under ``/api/v1/chatbots`` (bot CRUD + lifecycle, plus the
+Media Button upload / preview pair). Trigger-dispatch subscriber
 lands in Step 5; test-fire in Step 6; signed-URL interstitial in
 Step 11.
 
@@ -19,7 +20,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.auth.dependencies import require_permissions
@@ -27,6 +28,7 @@ from src.app.core.chatbots import save_target_registry as save_targets
 from src.app.core.chatbots import service as chatbots_service
 from src.app.core.chatbots.exceptions import (
     ChatbotError,
+    ChatbotMediaRejected,
     ChatbotNotFound,
     ChatbotVersionConflict,
     InvalidGraph,
@@ -43,6 +45,7 @@ from src.app.core.chatbots.schemas import (
     ChatbotImportRequest,
     ChatbotImportResult,
     ChatbotListItem,
+    ChatbotMediaRead,
     ChatbotRead,
     ChatbotStats,
     ChatbotUpdate,
@@ -89,6 +92,8 @@ def _chatbot_http_map(exc: ChatbotError) -> HTTPException:
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"code": "invalid_save_target", "reason": str(exc)},
         )
+    if isinstance(exc, ChatbotMediaRejected):
+        return HTTPException(status_code=exc.http_status, detail=str(exc))
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail="unexpected chatbot error",
@@ -202,6 +207,54 @@ async def list_save_targets_endpoint(
         }
         for t in targets
     ]
+
+
+# --- Media Button uploads (mounted before '/{chatbot_id}') ----------------
+
+
+@router.post(
+    "/media",
+    response_model=ChatbotMediaRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_media_endpoint(
+    file: UploadFile = File(...),
+    _: User = Depends(require_permissions(PERM_EDIT)),
+) -> ChatbotMediaRead:
+    """Upload a Media Button header file (image / video / document).
+    Returns the storage key the node config keeps; WhatsApp type and
+    size limits are enforced here."""
+    org_id = _require_org_id()
+    data = await file.read()
+    try:
+        return await chatbots_service.upload_bot_media_service(
+            org_id=org_id,
+            filename=file.filename or "file",
+            mime_type=(file.content_type or "").lower(),
+            data=data,
+        )
+    except ChatbotError as exc:
+        raise _chatbot_http_map(exc) from exc
+
+
+@router.get("/media/{file_key:path}")
+async def read_media_endpoint(
+    file_key: str,
+    _: User = Depends(require_permissions(PERM_VIEW)),
+) -> Response:
+    """Serve an uploaded Media Button file to the builder's preview."""
+    org_id = _require_org_id()
+    try:
+        data, content_type = await chatbots_service.read_bot_media_service(
+            org_id=org_id, file_key=file_key
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="file not found") from exc
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 # --- bot CRUD ------------------------------------------------------------
@@ -410,9 +463,7 @@ async def get_stats_endpoint(
     runs excluded."""
     org_id = _require_org_id()
     try:
-        stats = await chatbots_service.get_stats_service(
-            db, org_id=org_id, chatbot_id=chatbot_id
-        )
+        stats = await chatbots_service.get_stats_service(db, org_id=org_id, chatbot_id=chatbot_id)
     except ChatbotError as exc:
         raise _chatbot_http_map(exc) from exc
     return ChatbotStats.model_validate(stats)

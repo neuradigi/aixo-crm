@@ -180,9 +180,7 @@ async def list_variables(
             )
         )
 
-    groups.append(
-        VariableGroup(key="runtime", label="Runtime", variables=list(_RUNTIME_STANDARD))
-    )
+    groups.append(VariableGroup(key="runtime", label="Runtime", variables=list(_RUNTIME_STANDARD)))
 
     return groups
 

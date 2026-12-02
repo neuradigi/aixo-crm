@@ -61,17 +61,16 @@ def test_every_chatbot_table_has_org_id_column() -> None:
         assert not org_id_col.nullable, f"{name}.org_id must be non-nullable"
         fks = list(org_id_col.foreign_keys)
         assert fks, f"{name}.org_id must have a FK"
-        assert any(
-            fk.column.table.name == "tbl_organizations" for fk in fks
-        ), f"{name}.org_id must reference tbl_organizations"
+        assert any(fk.column.table.name == "tbl_organizations" for fk in fks), (
+            f"{name}.org_id must reference tbl_organizations"
+        )
 
 
 def test_message_chatbot_run_id_column_added() -> None:
     """The Step-1 column addition on tbl_messages."""
     table = Base.metadata.tables["tbl_messages"]
     assert "chatbot_run_id" in table.columns, (
-        "tbl_messages.chatbot_run_id column missing — model modification "
-        "not registered."
+        "tbl_messages.chatbot_run_id column missing — model modification not registered."
     )
     col = table.columns["chatbot_run_id"]
     assert col.nullable, "chatbot_run_id must be nullable (bot vs human)"
@@ -80,8 +79,7 @@ def test_message_chatbot_run_id_column_added() -> None:
     fk = fks[0]
     assert fk.column.table.name == "tbl_chatbot_runs"
     assert fk.ondelete == "SET NULL", (
-        "chatbot_run_id FK must SET NULL so the message row survives "
-        "run garbage-collection"
+        "chatbot_run_id FK must SET NULL so the message row survives run garbage-collection"
     )
 
 
@@ -89,8 +87,7 @@ def test_contact_is_placeholder_column_added() -> None:
     """The Step-1 column addition on tbl_contacts."""
     table = Base.metadata.tables["tbl_contacts"]
     assert "is_placeholder" in table.columns, (
-        "tbl_contacts.is_placeholder column missing — model modification "
-        "not registered."
+        "tbl_contacts.is_placeholder column missing — model modification not registered."
     )
     col = table.columns["is_placeholder"]
     assert not col.nullable, "is_placeholder must be non-nullable"

@@ -40,9 +40,7 @@ _DEFAULT_TIMEOUT_SECONDS = 22 * 3600
 # but a simple pattern catches most.
 _US_ZIP_RE = re.compile(r"\b\d{5}(?:-\d{4})?\b")
 _IN_PIN_RE = re.compile(r"\b\d{6}\b")
-_UK_POSTCODE_RE = re.compile(
-    r"\b[A-Z]{1,2}\d{1,2}[A-Z]?\s*\d[A-Z]{2}\b", re.IGNORECASE
-)
+_UK_POSTCODE_RE = re.compile(r"\b[A-Z]{1,2}\d{1,2}[A-Z]?\s*\d[A-Z]{2}\b", re.IGNORECASE)
 
 
 async def handle(ctx: NodeExecutionContext) -> NodeResult:
@@ -64,9 +62,7 @@ async def _handle_first_pass(ctx: NodeExecutionContext) -> NodeResult:
     conversation = await _shared.load_conversation(
         ctx.session, conversation_id=ctx.run.conversation_id
     )
-    contact_data = await _shared.load_contact_data(
-        ctx.session, contact_id=ctx.run.contact_id
-    )
+    contact_data = await _shared.load_contact_data(ctx.session, contact_id=ctx.run.contact_id)
     channel = _shared.channel_of(ctx)
     body = channel_bridge.render_variables(
         prompt, run_context=ctx.run_context, contact_data=contact_data, channel=channel

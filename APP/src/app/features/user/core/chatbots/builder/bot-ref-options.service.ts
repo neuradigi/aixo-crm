@@ -1,5 +1,5 @@
 import { Injectable, Signal, WritableSignal, inject, signal } from '@angular/core';
-import { Observable, map } from 'rxjs';
+import { Observable, map, tap } from 'rxjs';
 
 import { extractApiError } from '@core/services/api-error.util';
 
@@ -18,8 +18,6 @@ export interface RefOptionsState {
 }
 
 const IDLE: RefOptionsState = { status: 'idle', options: [], error: null };
-
-const CHANNEL_GROUP: Record<string, string> = { whatsapp: 'WhatsApp', email: 'Email' };
 
 /**
  * Option lists for the builder's reference pickers (templates, teammates,
@@ -43,8 +41,16 @@ export class BotRefOptionsService {
     lead_stage: signal(IDLE),
   };
 
+  /** Body text per template id, from the last template load — the
+   *  Template node offers one input per `{{n}}` slot in it. */
+  private readonly templateBodies = signal<Record<string, string>>({});
+
   state(source: RefSource): Signal<RefOptionsState> {
     return this.states[source].asReadonly();
+  }
+
+  templateBody(templateId: string): string | null {
+    return this.templateBodies()[templateId] ?? null;
   }
 
   /** Start loading `source` unless it is already loading / loaded. */
@@ -66,17 +72,20 @@ export class BotRefOptionsService {
   private fetch(source: RefSource): Observable<MobileSelectOption[]> {
     switch (source) {
       case 'template':
+        // Only what the bot can actually send: active WhatsApp templates
+        // Meta has approved.
         return this.templatesApi
-          .list({ is_active: true, channel: ['whatsapp', 'email'], limit: 200 })
+          .list({ is_active: true, channel: 'whatsapp', external_status: 'approved', limit: 200 })
           .pipe(
+            tap((resp) =>
+              this.templateBodies.set(
+                Object.fromEntries(resp.items.map((t) => [t.id, t.body_text ?? ''])),
+              ),
+            ),
             map((resp) =>
               resp.items
-                .map((t) => ({
-                  value: t.id,
-                  label: t.name,
-                  group: CHANNEL_GROUP[t.channel] ?? t.channel,
-                }))
-                .sort((a, b) => a.group.localeCompare(b.group) || a.label.localeCompare(b.label)),
+                .map((t) => ({ value: t.id, label: t.name }))
+                .sort((a, b) => a.label.localeCompare(b.label)),
             ),
           );
       case 'user':

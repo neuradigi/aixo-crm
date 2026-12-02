@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from src.app.core.chatbots.exceptions import InvalidGraph
-from src.app.core.chatbots.graph import NODE_TYPES, validate_graph
+from src.app.core.chatbots.graph import NODE_TYPES, validate_for_publish, validate_graph
 from src.app.core.chatbots.schemas import ChatbotEdge, ChatbotGraph, ChatbotNode
 
 
@@ -127,3 +127,87 @@ def test_pydantic_rejects_edge_pointing_to_missing_node() -> None:
             nodes=[_node("a", "text_button")],
             edges=[_edge("e1", "a", "b")],
         )
+
+
+# --- Publish-time message checks -------------------------------------------
+
+
+def _graph_with(type_: str, config: dict) -> ChatbotGraph:
+    return ChatbotGraph(nodes=[ChatbotNode(id="n1", type=type_, config=config)], edges=[])
+
+
+_OK_BUTTONS = {"body": "Pick", "buttons": [{"id": "a", "title": "Yes"}, {"id": "b", "title": "No"}]}
+_OK_MEDIA = {"type": "image", "file_key": "o/chatbots/media/x.png", "mime_type": "image/png"}
+_OK_LIST = {
+    "body": "Pick",
+    "button_text": "Choose",
+    "sections": [{"title": "Options", "rows": [{"id": "a", "title": "Sales"}]}],
+}
+
+
+def test_publish_accepts_valid_message_steps() -> None:
+    validate_for_publish(_graph_with("text_button", _OK_BUTTONS))
+    validate_for_publish(_graph_with("media_button", {**_OK_BUTTONS, "header_media": _OK_MEDIA}))
+    validate_for_publish(_graph_with("list", _OK_LIST))
+    validate_for_publish(_graph_with("template", {"template_id": "t1"}))
+
+
+@pytest.mark.parametrize(
+    ("type_", "config", "reason"),
+    [
+        ("text_button", {**_OK_BUTTONS, "body": ""}, "message is empty"),
+        (
+            "text_button",
+            {"body": "x", "buttons": [{"id": "a", "title": "A" * 21}]},
+            "longer than 20",
+        ),
+        (
+            "text_button",
+            {"body": "x", "buttons": [{"id": "a", "title": "Yes"}, {"id": "b", "title": "yes"}]},
+            "both labelled",
+        ),
+        ("media_button", {**_OK_BUTTONS, "header_media": {"type": "image"}}, "upload"),
+        ("list", {**_OK_LIST, "button_text": ""}, "menu button label"),
+        (
+            "list",
+            {**_OK_LIST, "sections": [{"title": "S", "rows": [{"id": "a", "title": "B" * 25}]}]},
+            "longer than 24",
+        ),
+        (
+            "list",
+            {
+                **_OK_LIST,
+                "sections": [
+                    {"title": "S", "rows": [{"id": "a", "title": "A", "description": "d" * 73}]}
+                ],
+            },
+            "description",
+        ),
+        (
+            "list",
+            {
+                **_OK_LIST,
+                "sections": [
+                    {"title": "S", "rows": [{"id": f"r{i}", "title": f"R{i}"} for i in range(11)]}
+                ],
+            },
+            "at most 10",
+        ),
+        (
+            "list",
+            {
+                **_OK_LIST,
+                "sections": [
+                    _OK_LIST["sections"][0],
+                    {"title": "", "rows": [{"id": "b", "title": "B"}]},
+                ],
+            },
+            "needs a title",
+        ),
+        ("template", {"template_id": None}, "choose a template"),
+        ("catalog_message", {}, "aren't available"),
+    ],
+)
+def test_publish_rejects_broken_message_steps(type_: str, config: dict, reason: str) -> None:
+    with pytest.raises(InvalidGraph, match=reason):
+        validate_for_publish(_graph_with(type_, config))

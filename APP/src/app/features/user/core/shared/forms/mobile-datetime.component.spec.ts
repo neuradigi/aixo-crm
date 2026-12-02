@@ -61,3 +61,61 @@ describe('MobileDateTimeComponent presets', () => {
     expect(emitted).toEqual([min]);
   });
 });
+
+/**
+ * Time-only mode (workflow Wait "Days later, at a set time"): `HH:mm`
+ * in and out, hour + minute columns instead of a calendar.
+ */
+describe('MobileDateTimeComponent time mode', () => {
+  let fixture: ComponentFixture<MobileDateTimeComponent>;
+  let emitted: string[];
+
+  function setup(value: string): void {
+    emitted = [];
+    TestBed.configureTestingModule({ imports: [MobileDateTimeComponent] });
+    fixture = TestBed.createComponent(MobileDateTimeComponent);
+    fixture.componentRef.setInput('mode', 'time');
+    fixture.componentRef.setInput('value', value);
+    fixture.componentInstance.valueChange.subscribe((v) => emitted.push(v));
+    fixture.detectChanges();
+  }
+
+  function open(): void {
+    (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('button')!.click();
+    fixture.detectChanges();
+  }
+
+  function option(column: 'Hour' | 'Minute', label: string): HTMLButtonElement {
+    const options = document.querySelectorAll<HTMLButtonElement>(
+      `[aria-label="${column}"] [role="option"]`,
+    );
+    return Array.from(options).find((o) => o.textContent?.trim() === label)!;
+  }
+
+  it('shows the time on the trigger', () => {
+    setup('10:00');
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('10:00');
+  });
+
+  it('marks the saved hour and minute as selected, with no calendar', () => {
+    setup('10:00');
+    open();
+    expect(option('Hour', '10').getAttribute('aria-selected')).toBe('true');
+    expect(option('Minute', '00').getAttribute('aria-selected')).toBe('true');
+    expect(document.querySelector('[aria-label="Next month"]')).toBeNull();
+  });
+
+  it('picking an hour keeps the minutes and emits HH:mm', () => {
+    setup('10:30');
+    open();
+    option('Hour', '14').click();
+    expect(emitted).toEqual(['14:30']);
+  });
+
+  it('picking a minute keeps the hour', () => {
+    setup('09:00');
+    open();
+    option('Minute', '45').click();
+    expect(emitted).toEqual(['09:45']);
+  });
+});

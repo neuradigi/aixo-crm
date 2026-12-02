@@ -53,9 +53,11 @@ def test_hmac_sign_matches_stdlib() -> None:
     key = b"a" * 32
     payload = b"nonce.1234567890"
     theirs = _sign(payload, key)
-    ours = base64.urlsafe_b64encode(
-        hmac.new(key, payload, hashlib.sha256).digest()
-    ).rstrip(b"=").decode("ascii")
+    ours = (
+        base64.urlsafe_b64encode(hmac.new(key, payload, hashlib.sha256).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
     assert theirs == ours
 
 
@@ -106,7 +108,7 @@ def test_interstitial_shows_button_label_and_org() -> None:
 def test_interstitial_escapes_xss_in_button_label() -> None:
     html = render_interstitial(
         signature="sig",
-        button_label='<script>alert(1)</script>',
+        button_label="<script>alert(1)</script>",
         org_name="Test",
     )
     assert "<script>alert(1)</script>" not in html
@@ -119,7 +121,7 @@ def test_interstitial_escapes_xss_in_org_name() -> None:
         button_label="ok",
         org_name='"><img src=x onerror=alert(1)>',
     )
-    assert 'onerror=alert' not in html
+    assert "onerror=alert" not in html
     assert "&lt;img" in html or "&quot;" in html
 
 
