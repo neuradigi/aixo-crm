@@ -114,7 +114,7 @@ export class WorkflowEdgeComponent {
     if (lbl === 'yes' || lbl === 'a' || lbl === 'event_received') {
       return 'rgb(16 185 129)'; // emerald-500
     }
-    if (lbl === 'no' || lbl === 'b' || lbl === 'timeout') {
+    if (lbl === 'else' || lbl === 'b' || lbl === 'timeout') {
       return 'rgb(244 114 182)'; // pink-400
     }
     return 'rgb(148 163 184)'; // slate-400

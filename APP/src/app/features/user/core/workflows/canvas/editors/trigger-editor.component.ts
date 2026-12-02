@@ -10,15 +10,10 @@ import {
   output,
   signal,
 } from '@angular/core';
-import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { Observable, catchError, of, switchMap } from 'rxjs';
 
-import {
-  ConditionAst,
-  ConditionField,
-  ConditionFieldOption,
-} from '../../../shared/condition-builder/condition-ast';
+import { ConditionAst } from '../../../shared/condition-builder/condition-ast';
 import { ConditionBuilderComponent } from '../../../shared/condition-builder/condition-builder.component';
 import {
   MobileSelectComponent,
@@ -31,6 +26,7 @@ import {
 } from '../../workflows-api.service';
 import { StopRuleOption, stopRulesFor } from '../../stop-rules';
 import { CanvasNode, CanvasStateService } from '../canvas-state.service';
+import { conditionFieldsFor } from './condition-fields';
 import { EVENT_TYPES } from './editor-contract';
 
 /** Custom events publish on the bus as `custom.<event_key>`. */
@@ -191,20 +187,10 @@ export class TriggerEditorComponent {
   );
 
   /** The fields this event's conditions can test (none for custom
-   *  events — their payload isn't catalogued). */
-  readonly conditionFields = toSignal(
-    toObservable(this.eventType).pipe(
-      switchMap((eventType) =>
-        eventType
-          ? this.api.listConditionFields(eventType).pipe(catchError(() => of([])))
-          : of([] as ConditionField[]),
-      ),
-    ),
-    { initialValue: [] as ConditionField[] },
-  );
-
-  readonly loadConditionOptions = (path: string): Observable<ConditionFieldOption[]> =>
-    this.api.listConditionFieldValues(this.eventType(), path);
+   *  events — their payload isn't catalogued) and their value lists. */
+  private readonly conditionSource = conditionFieldsFor(this.api, this.eventType);
+  readonly conditionFields = this.conditionSource.fields;
+  readonly loadConditionOptions = this.conditionSource.loadOptions;
 
   constructor() {
     effect(() => {

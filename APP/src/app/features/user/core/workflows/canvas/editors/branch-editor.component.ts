@@ -1,46 +1,67 @@
-import { CommonModule } from '@angular/common';
-import { ChangeDetectionStrategy, Component, computed, effect, input, output } from '@angular/core';
-import { FormsModule } from '@angular/forms';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+} from '@angular/core';
 
-import { CanvasNode } from '../canvas-state.service';
-import { ConditionsBuilderComponent } from '../conditions-builder.component';
-import { ALWAYS_AVAILABLE, ConditionNode } from './editor-contract';
+import { ConditionAst } from '../../../shared/condition-builder/condition-ast';
+import { ConditionBuilderComponent } from '../../../shared/condition-builder/condition-builder.component';
+import { WorkflowsApiService } from '../../workflows-api.service';
+import { CanvasNode, CanvasStateService } from '../canvas-state.service';
+import { conditionFieldsFor } from './condition-fields';
 
-export interface Branch {
-  label: string;
-  conditions: ConditionNode | null;
-}
+/** The one arm the editor writes; no match → the `else` edge. */
+const YES_LABEL = 'yes';
 
 /**
- * `branch.if` config editor — yes / no fork. Operator configures the
- * `yes` branch's conditions; the `no` branch is implicit (fallthrough
- * when no other branch matches). Backend already enforces the dual
- * output edges via the node-type registry.
+ * `branch.if` editor — "when these conditions match take the yes exit,
+ * otherwise the else exit". Saves `config.branches` as one `yes` arm
+ * (the engine's `BranchIfConfig`). The conditions test the trigger
+ * event's fields; at run time they're checked against the lead's and
+ * contact's current values (`flow_control._condition_root`).
  */
-
 @Component({
   selector: 'app-branch-editor',
   standalone: true,
-  imports: [CommonModule, FormsModule, ConditionsBuilderComponent],
+  imports: [ConditionBuilderComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './branch-editor.component.html',
 })
 export class BranchEditorComponent {
+  private readonly state = inject(CanvasStateService);
+
   readonly node = input.required<CanvasNode>();
   readonly configChange = output<Record<string, unknown>>();
   readonly validityChange = output<boolean>();
 
-  readonly conditions = computed<ConditionNode | null>(
-    () => (this.node().config?.['conditions'] as ConditionNode | null) ?? null,
-  );
+  readonly eventType = computed(() => this.state.triggerEventType());
 
-  readonly variableGroups = [ALWAYS_AVAILABLE];
+  private readonly conditionFields = conditionFieldsFor(
+    inject(WorkflowsApiService),
+    this.eventType,
+  );
+  readonly fields = this.conditionFields.fields;
+  readonly loadOptions = this.conditionFields.loadOptions;
+
+  readonly conditions = computed<ConditionAst | null>(() => {
+    const branches = this.node().config?.['branches'];
+    const first = Array.isArray(branches)
+      ? (branches[0] as Record<string, unknown> | undefined)
+      : undefined;
+    return (first?.['conditions'] as ConditionAst | undefined) ?? null;
+  });
 
   constructor() {
     effect(() => this.validityChange.emit(this.conditions() !== null));
   }
 
-  onConditionsChange(tree: ConditionNode | null): void {
-    this.configChange.emit({ conditions: tree });
+  onConditionsChange(conditions: ConditionAst | null): void {
+    this.configChange.emit({
+      branches: [conditions ? { label: YES_LABEL, conditions } : { label: YES_LABEL }],
+    });
   }
 }

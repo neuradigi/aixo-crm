@@ -32,8 +32,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from pydantic import Field
+
 from src.app.core.events.conditions import evaluate_safe
-from src.app.core.workflows.actions import register_action
+from src.app.core.workflows.actions import ActionConfig, register_action
 from src.app.shared.http.safe_request import UnsafeUrl
 from src.app.shared.http.safe_request import request as safe_request
 
@@ -42,6 +44,34 @@ logger = logging.getLogger(__name__)
 
 _BRANCH_DEFAULT_LABEL = "else"
 _SWITCH_DEFAULT_LABEL = "default"
+
+
+class _BranchArm(ActionConfig):
+    label: str = Field(min_length=1, max_length=64)
+    conditions: dict[str, Any]
+
+
+class BranchIfConfig(ActionConfig):
+    """``branch.if`` (``tasks/workflow-builder-contract`` step 7): arms
+    checked in order — a label and an engine condition each; when none
+    matches the run takes the ``else`` edge."""
+
+    branches: list[_BranchArm] = Field(min_length=1, max_length=20)
+
+
+def _condition_root(context: dict[str, Any]) -> dict[str, Any]:
+    """What If/else conditions read: the event payload — the same paths
+    as trigger filters (``GET /workflows/condition-fields``) — with the
+    run's current contact / lead over their enrolment snapshot. The
+    context's own keys (``trigger_payload``, ``run_state``) stay
+    reachable for older paths."""
+    payload = context.get("trigger_payload") or {}
+    root: dict[str, Any] = dict(payload)
+    for key, value in context.items():
+        if isinstance(value, dict):
+            snapshot = payload.get(key)
+            root[key] = {**snapshot, **value} if isinstance(snapshot, dict) else value
+    return root
 
 
 async def _branch_handler(
@@ -57,6 +87,7 @@ async def _branch_handler(
     from src.app.core.workflows.engine import ActionResult
 
     branches = (node.get("config") or {}).get("branches") or []
+    root = _condition_root(context)
     for branch in branches:
         if not isinstance(branch, dict):
             continue
@@ -64,7 +95,7 @@ async def _branch_handler(
         conditions = branch.get("conditions") or {}
         if not isinstance(label, str) or not label:
             continue
-        if evaluate_safe(conditions, context):
+        if evaluate_safe(conditions, root):
             return ActionResult(next_edge_label=label)
 
     return ActionResult(next_edge_label=_BRANCH_DEFAULT_LABEL)
@@ -514,7 +545,7 @@ def register() -> None:
     flow-control handlers. Imported at workflows package init so
     the registry knows about them before any engine dispatch."""
     # Step 6 — branch + switch.
-    register_action("branch.if", lambda: _branch_handler)
+    register_action("branch.if", lambda: _branch_handler, config_model=BranchIfConfig)
     register_action("branch.switch", lambda: _switch_handler)
     # Step 11 — wait / a-b / goal / wait-for-event / webhook /
     # notify / internal-note.

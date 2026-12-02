@@ -405,13 +405,14 @@ const FLOW_CONTROL_NODES: WorkflowNodeType[] = [
     type: 'branch.if',
     category: 'flow_control',
     label: 'If / else',
-    description: 'Branch on a condition: yes or no.',
+    description: 'Take the yes exit when the conditions match, otherwise else.',
     icon: 'GitBranch',
     colorClass: 'bg-yellow-500/10 border-yellow-500/30',
     inputPorts: 1,
+    // The engine names the no-match exit `else` (`flow_control.py`).
     outputs: [
       { label: 'yes', display: 'yes' },
-      { label: 'no', display: 'no' },
+      { label: 'else', display: 'else' },
     ],
   },
   {

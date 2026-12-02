@@ -67,9 +67,10 @@ def test_lead_auto_triage_graph_has_expected_structure():
     assert nodes_by_type.get("tagging.add_tag") == 1
     assert nodes_by_type.get("flow_control.notify_user") == 1
     assert nodes_by_type.get("record.create_task") == 1
-    # Slack hot-path send + two goals (main + slack).
+    # Slack hot-path send that joins the main path; one Goal step
+    # (workflow-builder-contract step 6b).
     assert nodes_by_type.get("send.slack") == 1
-    assert nodes_by_type.get("flow_control.goal") == 2
+    assert nodes_by_type.get("flow_control.goal") == 1
 
     # Trigger fires on lead.created.
     trigger = next(n for n in graph["nodes"] if n["type"] == "trigger")

@@ -687,8 +687,9 @@ async def _build_handler_context(
     ``trigger_payload.*`` path still work.
 
     ``record`` is the run's live lead / invoice: its current status
-    (and, for a lead, stage and owner) overlay the enrolment-time
-    snapshot, so an If/else on ``lead.status`` sees a later close.
+    (and, for a lead, stage, owner, source, score, budget and custom
+    fields) overlay the enrolment-time snapshot, so an If/else on
+    ``lead.status`` sees a later close. The contact is always read live.
     """
     contact_dict: dict[str, Any] | None = None
     if run.contact_id is not None:
@@ -711,6 +712,7 @@ async def _build_handler_context(
                 "last_name": _name_parts[1] if len(_name_parts) > 1 else None,
                 "email": contact.email,
                 "phone": contact.phone,
+                "custom_data": contact.custom_data or {},
             }
     trigger_payload = run.trigger_payload or {}
     context: dict[str, Any] = {
@@ -733,6 +735,12 @@ async def _build_handler_context(
             live["pipeline_stage"] = getattr(record, "pipeline_stage", None)
             owner = getattr(record, "assigned_to_id", None)
             live["assigned_to_id"] = str(owner) if owner else None
+            source = getattr(record, "source", None)
+            live["source"] = getattr(source, "value", source)
+            live["score"] = getattr(record, "lead_score", None)
+            budget = getattr(record, "budget", None)
+            live["budget"] = float(budget) if budget is not None else None
+            live["custom_data"] = getattr(record, "custom_data", None) or {}
         snapshot = context.get(run.entity_type)
         context[run.entity_type] = {**(snapshot if isinstance(snapshot, dict) else {}), **live}
     return context

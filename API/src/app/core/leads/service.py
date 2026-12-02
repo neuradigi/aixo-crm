@@ -348,7 +348,7 @@ async def _publish_lead_assigned(
             "assigned_at": datetime.now(UTC).isoformat(),
             "lead": {
                 "id": str(lead.id),
-                "source": str(lead.source) if lead.source else None,
+                "source": lead.source.value if lead.source else None,
                 "status": (
                     lead.status.value if hasattr(lead.status, "value") else str(lead.status)
                 ),
@@ -416,11 +416,11 @@ async def _publish_lead_created(session: AsyncSession, *, org_id: uuid.UUID, lea
         payload: dict = {
             "lead_id": str(lead.id),
             "contact_id": str(lead.contact_id),
-            "source": str(lead.source) if lead.source else None,
+            "source": lead.source.value if lead.source else None,
             "created_at": (lead.created_at.isoformat() if lead.created_at else None),
             "lead": {
                 "id": str(lead.id),
-                "source": str(lead.source) if lead.source else None,
+                "source": lead.source.value if lead.source else None,
                 "status": (
                     lead.status.value if hasattr(lead.status, "value") else str(lead.status)
                 ),
@@ -1210,7 +1210,7 @@ async def _publish_lead_status_changed(
                 "id": str(lead.id),
                 "pipeline_stage": to_stage,
                 "status": to_status,
-                "source": str(lead.source) if lead.source else None,
+                "source": lead.source.value if lead.source else None,
                 "assigned_to_id": (str(lead.assigned_to_id) if lead.assigned_to_id else None),
                 "budget": float(lead.budget) if lead.budget is not None else None,
                 "lost_reason": lead.lost_reason,
@@ -1316,7 +1316,7 @@ async def _publish_lead_updated(
                 "id": str(lead.id),
                 "pipeline_stage": lead.pipeline_stage,
                 "status": lead.status.value if hasattr(lead.status, "value") else str(lead.status),
-                "source": str(lead.source) if lead.source else None,
+                "source": lead.source.value if lead.source else None,
                 "assigned_to_id": (str(lead.assigned_to_id) if lead.assigned_to_id else None),
                 "budget": float(lead.budget) if lead.budget is not None else None,
             },
