@@ -9,7 +9,8 @@ ids come from the config models' annotations
 A draft may still hold an id that's gone (a person who left, a deleted
 template); it can't go live until the step is fixed. The live tier also
 checks the settings keyed by name rather than id — an Update field
-step's custom field and value, a Move stage step's stage — and refuses
+step's custom field and value, a Move stage step's stage — that a send
+step's template can go out on its channel (D13), and refuses
 "Enroll in workflow" links that would make active workflows enroll each
 other in a circle (D6).
 """
@@ -31,6 +32,7 @@ from src.app.core.users import data_access as users_da
 from src.app.core.workflows import data_access as _da
 from src.app.core.workflows.actions import ConfigPath, IdKind, get_spec, iter_org_refs
 from src.app.core.workflows.actions.records import custom_field_key, custom_value_problem
+from src.app.core.workflows.actions.send import SEND_STEP_CHANNELS, send_blocker
 from src.app.core.workflows.exceptions import InvalidGraph
 from src.app.core.workflows.graph import validate_graph
 from src.app.core.workflows.schemas import ClearedSetting, GraphNode, WorkflowGraph
@@ -80,8 +82,9 @@ class _Ref:
 
 
 def _send_template_ref(node: GraphNode, *, live: bool) -> _Ref | None:
-    """Send steps get their config model with the template picker
-    (plan step 14); until then their ``template_id`` is read here."""
+    """The ``template_id`` of a send step without a config model (the
+    channels that can't be added yet, D8), so import still clears a
+    foreign one."""
     raw = node.config.get("template_id")
     if raw is None or raw == "":
         if live:
@@ -188,6 +191,42 @@ async def _check_lead_stages(
             raise _bad_setting(node, "lost_reason", f"moving to '{stage.name}' needs a reason")
 
 
+#: Why a send step's template can't go out, in words.
+_SEND_BLOCKERS = {
+    "template_unavailable": "the template isn't published or is turned off",
+    "template_wrong_channel": "that template is for another channel",
+    "template_not_approved": "that WhatsApp template isn't approved by Meta",
+    "template_needs_values": "that template has values only a person can fill in",
+}
+
+
+async def _check_send_templates(
+    session: AsyncSession, *, org_id: uuid.UUID, graph: WorkflowGraph
+) -> None:
+    """A send step's template can go out on the step's channel (D13,
+    :func:`actions.send.send_blocker`) — one query for every send step."""
+    picks: list[tuple[GraphNode, str, uuid.UUID]] = []
+    for node in graph.nodes:
+        channel = SEND_STEP_CHANNELS.get(node.type)
+        if channel is None:
+            continue
+        try:
+            template_id = uuid.UUID(str(node.config.get("template_id")))
+        except (ValueError, TypeError):
+            continue
+        picks.append((node, channel, template_id))
+    if not picks:
+        return
+    ids = list({template_id for _, _, template_id in picks})
+    rows, _ = await templates_da.list_templates(session, org_id=org_id, ids=ids, limit=len(ids))
+    by_id = {template.id: (template, wa_row) for template, wa_row in rows}
+    for node, channel, template_id in picks:
+        template, wa_row = by_id.get(template_id, (None, None))
+        blocker = send_blocker(template, wa_row, channel)
+        if blocker is not None:
+            raise _bad_setting(node, "template_id", _SEND_BLOCKERS.get(blocker, blocker))
+
+
 _ENROLL_TYPE = "lifecycle.enroll_in_workflow"
 
 
@@ -253,8 +292,9 @@ async def validate_graph_with_db(
     workflow_id: uuid.UUID | None = None,
 ) -> None:
     """Pure checks in both tiers; in the live tier also the org check
-    on every id the graph holds, on custom fields and lead stages and,
-    given the ``workflow_id`` being saved, the enrolment-loop check.
+    on every id the graph holds, on custom fields, lead stages and send
+    templates and, given the ``workflow_id`` being saved, the
+    enrolment-loop check.
     Raises :class:`InvalidGraph` naming what's wrong."""
     validate_graph(graph, live=live)
     if not live:
@@ -270,6 +310,7 @@ async def validate_graph_with_db(
             )
     await _check_custom_fields(session, org_id=org_id, graph=graph)
     await _check_lead_stages(session, org_id=org_id, graph=graph)
+    await _check_send_templates(session, org_id=org_id, graph=graph)
     if workflow_id is not None:
         await _ensure_no_enroll_loop(session, org_id=org_id, workflow_id=workflow_id, graph=graph)
 

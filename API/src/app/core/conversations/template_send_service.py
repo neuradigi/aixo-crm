@@ -96,15 +96,20 @@ class TemplatePreview:
     problem: str | None = None
 
 
-def template_unavailable_reason(template: MessageTemplate | None) -> str | None:
+def template_unavailable_reason(
+    template: MessageTemplate | None,
+    *,
+    channels: tuple[ConversationChannel, ...] = _SENDABLE_CHANNELS,
+) -> str | None:
     """Why a library template can't be auto-sent right now, or None.
 
     Shared by scheduling (refuse up front) and sending (re-check at due
     time — the template may have been archived, deactivated or lost its
-    Meta approval since)."""
+    Meta approval since). ``channels`` are the ones the caller sends on
+    (a workflow send step passes its own)."""
     if template is None:
         return "template_unavailable"
-    if template.channel not in _SENDABLE_CHANNELS:
+    if template.channel not in channels:
         return "template_wrong_channel"
     if template.internal_status != TemplateInternalStatus.published or not template.is_active:
         return "template_unavailable"

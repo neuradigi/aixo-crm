@@ -150,7 +150,11 @@ record; membership-checked; unresolvable -> skip with a reason (no silent fallba
 
 **D13. Templates.** Pickers and the live-tier check use
 `conversations.template_send_service.auto_send_blocker` (same set as Update Status); run-time
-sends check the same rule for every channel, email included.
+sends check the same rule for every channel, email included. *As built (step 14):* every
+channel uses the availability half (`template_unavailable_reason` for the step's channel —
+published, turned on, WhatsApp approved); only WhatsApp also uses the fill rule. Email / SMS steps
+fill event values (`{{task.title}}`, `{{invoice.number}}` …) that the Update Status email fill
+rule doesn't know, so applying it would skip the seeded workflows' sends.
 
 **D14. Saved workflows with old steps are flagged, not converted** (user decision). "Needs
 attention" on the workflows list = the live-tier validator's issues (cached per workflow,
@@ -249,7 +253,7 @@ migrated; goal as an end-of-path marker.
 | 11 | User reference (D12): task, appointment, notify — one `UserRef` picker, resolved live to an active org member or the step skips with the reason; old saved shapes lifted on load | `recipients.py`, `records.py`, `flow_control.py`, `user-ref-picker` + three editors, canvas state, registry defaults, gallery, tests |
 | 12 | Update field (field picker over the record's own + custom fields, type-aware value, checked against the company at live save) + Move lead stage (stage picker, lost reason); Auto-Triage stamp steps removed | `records.py`, `graph_service.py`, `service.py` / `router.py` (`record-fields`, `lead-stages`), leads / pipelines / custom-fields lookups, `update-field-editor`, `move-stage-editor`, canvas state, registry, gallery, tests |
 | 13 | Invoice lines (dedicated bounded model, one transaction): `CreateInvoiceConfig` (1–20 lines), `create_draft(lines=…)` saves draft + lines in one commit; old keys lifted on load | `create-invoice-editor`, `records.py`, `billing/service.py`, canvas state, registry, tests |
-| 14 | Sends: SMS template picker; `auto_send_blocker` for every channel | `send-sms-editor`, `send.py`, tests |
+| 14 | Sends: one template picker for email / WhatsApp / SMS (`send-template-picker`; WhatsApp + SMS editors merged into `send-phone-editor`); `SendEmailConfig` / `SendPhoneConfig`; `send_blocker` at live save and on every send | `send.py`, `graph_service.py`, `template_send_service.py`, templates DAL, `recipients.py`, `seeds.py`, editors, canvas state, tests |
 | 15 | Webhook editor + `workflows.webhooks` permission (+ grant to Owner/Admin) + redaction | `webhook-editor`, `flow_control.py`, `permissions.py` + migration, `service.py`, tests |
 | 16 | Gallery / presets canonical; empty the no-model allowlist | `templates_gallery.py`, `seeds.py`, tests |
 

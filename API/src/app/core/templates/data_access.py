@@ -219,6 +219,7 @@ def _apply_list_filters(
     is_active: bool | None = None,
     q: str | None = None,
     display_status: TemplateDisplayStatus | list[TemplateDisplayStatus] | None = None,
+    ids: list[uuid.UUID] | None = None,
 ) -> Select:
     """WHERE clauses shared by the library list, its total and the
     channel counts — one builder, so a count always equals the rows the
@@ -229,6 +230,8 @@ def _apply_list_filters(
     display_statuses = _as_list(display_status)
 
     stmt = stmt.where(MessageTemplate.org_id == org_id)
+    if ids is not None:
+        stmt = stmt.where(MessageTemplate.id.in_(ids))
     if channels:
         stmt = stmt.where(MessageTemplate.channel.in_(channels))
     else:
@@ -272,6 +275,7 @@ async def list_templates(
     is_active: bool | None = None,
     q: str | None = None,
     display_status: TemplateDisplayStatus | list[TemplateDisplayStatus] | None = None,
+    ids: list[uuid.UUID] | None = None,
     limit: int = 50,
     offset: int = 0,
     sort: str = "updated",
@@ -283,7 +287,8 @@ async def list_templates(
     ``True`` so operators never see an inactive template; the library
     page passes ``None`` so admins can review everything.
     ``display_status`` filters on the merged status the library's tabs
-    use. Returns ``(rows, total)`` where each row is
+    use. ``ids`` limits the list to those templates (a batch read).
+    Returns ``(rows, total)`` where each row is
     ``(MessageTemplate, whatsapp_extension)`` — a LEFT OUTER JOIN onto
     the WhatsApp extension so its Meta fields come back without an N+1
     fetch. Non-WA rows carry None.
@@ -298,6 +303,7 @@ async def list_templates(
         "is_active": is_active,
         "q": q,
         "display_status": display_status,
+        "ids": ids,
     }
     total = (
         await session.execute(

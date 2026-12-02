@@ -38,6 +38,7 @@ typo in the workflow node config doesn't silently send nowhere.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
@@ -54,6 +55,8 @@ logger = logging.getLogger(__name__)
 # Hard caps to defend against pathological custom-resolver configs.
 _MAX_PATH_DEPTH = 10
 _MAX_SEGMENT_LEN = 64
+#: A literal phone number in E.164 form (``+919876543210``).
+_E164 = re.compile(r"\+[1-9]\d{7,14}")
 _MAX_RESOLVED_LEN = 320  # email's RFC 5321 max is 254; pad for phones / URLs.
 
 
@@ -270,7 +273,7 @@ async def _custom(
     context: dict[str, Any],
 ) -> str | None:
     """Walk a dot-path against the trigger payload, or return a
-    literal email/phone.
+    literal email / E.164 phone number.
 
     Reads the value from two places to accommodate both config
     shapes the UI writes:
@@ -296,7 +299,7 @@ async def _custom(
     # Literal email — no dot walk. Bare emails contain "@" and don't
     # look like dotted paths ("first.last@example.com" is treated as
     # a literal because it contains @, even though it has dots).
-    if "@" in value:
+    if "@" in value or _E164.fullmatch(value):
         return _trim(value)
 
     segments = value.split(".")

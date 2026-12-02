@@ -60,7 +60,10 @@ def test_build_preset_graph_no_delay_produces_two_node_dag():
     # User Welcome uses the ``custom`` resolver against the payload path
     # (workflow's stock ``user.email`` resolver needs a user_id, which a
     # signup-event payload doesn't carry).
-    assert send["config"]["recipient"] == {"kind": "custom", "path": "user.email"}
+    assert (send["config"]["recipient"], send["config"]["recipient_custom"]) == (
+        "custom",
+        "user.email",
+    )
 
 
 def test_build_preset_graph_positive_delay_inserts_wait_node():

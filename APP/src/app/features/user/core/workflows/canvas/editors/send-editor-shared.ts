@@ -1,12 +1,12 @@
 /**
- * Shared logic for the 7 send editors. Each channel editor (email,
- * whatsapp, sms, fb, ig, push, slack) reads `template_id` + recipient +
- * category from `node.config` and emits patches via the same shape.
+ * Shared logic for the send editors. Each one (email, WhatsApp / SMS,
+ * fb, ig, push, slack) reads `template_id` + recipient + category from
+ * `node.config` and emits patches via the same shape.
  *
  * Differences per channel:
- *   - email: tracking flags (`track_opens` / `track_clicks`)
- *   - whatsapp: filters to Meta-approved templates only
- *   - sms / fb / ig / push: no extras
+ *   - email / WhatsApp / SMS: `app-send-template-picker` lists only the
+ *     templates the step can send (step 14)
+ *   - fb / ig / push: no extras
  *   - slack: `slack_channel` instead of recipient
  */
 

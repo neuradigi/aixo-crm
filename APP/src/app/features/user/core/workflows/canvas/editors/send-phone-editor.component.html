@@ -1,0 +1,61 @@
+<div class="space-y-3">
+  <div>
+    <span class="mb-1 block text-[11px] font-medium text-muted">Template</span>
+    <app-send-template-picker
+      [channel]="channel()"
+      [value]="state().templateId"
+      (valueChange)="onTemplateChange($event)"
+      (unusableChange)="templateUnusable.set($event)"
+    />
+    @if (!state().templateId) {
+      <p class="mt-1 text-[10px] text-red-500">Template is required.</p>
+    }
+    @if (channel() === 'sms') {
+      <p class="mt-1 text-[10px] text-muted">
+        In India, the template must be DLT-registered with your SMS provider.
+      </p>
+    }
+  </div>
+
+  <div>
+    <span class="mb-1 block text-[11px] font-medium text-muted">Recipient phone</span>
+    <crm-mobile-select
+      [options]="recipientSelectOptions"
+      [value]="state().recipient"
+      placeholder="— pick a recipient —"
+      ariaLabel="Recipient phone"
+      (valueChange)="onRecipientChange($event)"
+    />
+    @if (state().recipient === 'custom') {
+      <input
+        type="text"
+        maxlength="255"
+        [ngModel]="state().customRecipient"
+        (ngModelChange)="onCustomChange($event)"
+        placeholder="Trigger field, or a number like +919876543210"
+        aria-label="Custom recipient phone"
+        class="mt-1 w-full rounded border border-subtle px-2 py-1.5 text-xs focus:border-muted focus:outline-none"
+      />
+    }
+    @if (
+      !state().recipient || (state().recipient === 'custom' && !state().customRecipient.trim())
+    ) {
+      <p class="mt-1 text-[10px] text-red-500">Recipient is required.</p>
+    }
+  </div>
+
+  <div>
+    <span class="mb-1 block text-[11px] font-medium text-muted">Category</span>
+    <crm-mobile-select
+      [options]="categorySelectOptions"
+      [value]="state().category"
+      ariaLabel="Category"
+      (valueChange)="onCategoryChange($event)"
+    />
+    @for (c of categoryOptions; track c.value) {
+      @if (c.value === state().category) {
+        <p class="mt-1 text-[10px] text-muted">{{ c.description }}</p>
+      }
+    }
+  </div>
+</div>

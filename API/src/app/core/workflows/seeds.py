@@ -285,13 +285,12 @@ class _PresetSpec:
     # action node type — see ``core/workflows/actions/send.py``.
     channel: str
     node_type: str
-    # ``config.recipient`` value the send node lands with. Either a
-    # bare string (stock resolver by name — ``"contact.email"`` /
-    # ``"contact.phone"``) or a dict for parameterised resolvers
-    # (e.g. ``{"kind": "custom", "path": "user.email"}`` for
-    # signup events where the recipient lives at the trigger
-    # payload path rather than on a persisted user row).
-    recipient: str | dict[str, Any]
+    # ``config.recipient`` the send node lands with — a resolver name
+    # (``"contact.email"`` / ``"contact.phone"``), or ``"custom"`` with
+    # ``recipient_custom`` holding the trigger payload path (signup
+    # events, where the recipient isn't a persisted user row).
+    recipient: str
+    recipient_custom: str | None = None
     conditions: dict[str, Any] = field(default_factory=dict)
     delay_seconds: int = 0
     # Attribute name in ``core.templates.seeds`` — resolved at call time
@@ -313,7 +312,8 @@ _PRESET_SPECS: list[_PresetSpec] = [
         # Use ``custom`` with the payload path instead — mirrors what
         # the automation module's ``user.email`` resolver did (read
         # ``payload.user.email``).
-        recipient={"kind": "custom", "path": "user.email"},
+        recipient="custom",
+        recipient_custom="user.email",
         template_seeder="seed_user_welcome_template",
     ),
     _PresetSpec(
@@ -520,6 +520,7 @@ def _build_preset_graph(spec: _PresetSpec, *, template_id: str) -> dict[str, Any
                 # translates the shape on existing rows; this seed writes
                 # the right key from the start for new orgs.
                 "recipient": spec.recipient,
+                **({"recipient_custom": spec.recipient_custom} if spec.recipient_custom else {}),
             },
         }
     )

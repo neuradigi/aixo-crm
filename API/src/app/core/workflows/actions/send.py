@@ -12,7 +12,9 @@ Each handler:
      ``ActionResult(skip_reason='recipient_not_found')``.
   2. Loads the template referenced by ``node.config.template_id``
      from :mod:`core.templates.data_access`. Missing template →
-     ``ActionResult(skip_reason='template_missing')``.
+     ``ActionResult(skip_reason='template_missing')``; a template that
+     can't go out on the step's channel (:func:`send_blocker`) → skipped
+     with that reason.
   3. Runs the compliance gate (:func:`_gate_or_skip`) with the
      category the template sets (:func:`_effective_category`):
      opt-out / frequency cap → skipped; quiet hours →
@@ -41,9 +43,11 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any
+from typing import Any, Literal
 
-from src.app.core.workflows.actions import register_action
+from pydantic import Field, model_validator
+
+from src.app.core.workflows.actions import ActionConfig, TemplateId, register_action
 from src.app.core.workflows.recipients import (
     UnknownResolver,
 )
@@ -61,6 +65,67 @@ _LEGACY_RECIPIENT_ALIASES: dict[str, str] = {
     "workflow.owner.email": "user.email",
     "lead.owner.email": "lead.owner",
 }
+
+
+# --- Step contracts (tasks/workflow-builder-contract step 14) -----------
+
+
+class _SendConfig(ActionConfig):
+    """A send step: the template (sendable on the step's channel —
+    checked at live save, :func:`send_blocker`), who gets it, and an
+    optional category. The template decides the category; only
+    ``marketing`` here changes anything (stricter)."""
+
+    template_id: TemplateId
+    recipient: str
+    recipient_custom: str | None = Field(default=None, max_length=255)
+    category: Literal["marketing", "transactional", "service"] | None = None
+
+    @model_validator(mode="after")
+    def _custom_needs_where(self) -> _SendConfig:
+        if self.recipient == "custom" and not (self.recipient_custom or "").strip():
+            raise ValueError("say where to send it (recipient_custom)")
+        return self
+
+
+class SendEmailConfig(_SendConfig):
+    recipient: Literal["contact.email", "lead.owner", "user.email", "custom"]
+
+
+class SendPhoneConfig(_SendConfig):
+    """WhatsApp and SMS: the contact's phone, or a path / number."""
+
+    recipient: Literal["contact.phone", "custom"]
+
+
+#: The send steps with a template picker -> the channel they send on.
+SEND_STEP_CHANNELS: dict[str, str] = {
+    "send.email": "email",
+    "send.whatsapp": "whatsapp",
+    "send.sms": "sms",
+}
+
+
+def send_blocker(template, wa_row, channel: str) -> str | None:
+    """Why ``template`` can't go out on a ``channel`` send step, or
+    ``None`` (D13). Like Update Status, the template must be of that
+    channel, published, turned on and — WhatsApp — Meta-approved; a
+    WhatsApp one also needs every parameter fillable, since the step
+    fills contact and company values only. Email and SMS steps also fill
+    the run's event values (task, invoice, appointment …), which Update
+    Status's email fill rule doesn't know, so that rule isn't applied.
+    ``wa_row`` is the WhatsApp template's extension row."""
+    from src.app.core.conversations.models import ConversationChannel
+    from src.app.core.conversations.template_send_service import (
+        auto_send_blocker_for,
+        template_unavailable_reason,
+    )
+
+    target = ConversationChannel(channel)
+    reason = template_unavailable_reason(template, channels=(target,))
+    if reason is None and target == ConversationChannel.whatsapp:
+        reason = auto_send_blocker_for(template, wa_row)
+    return reason
 
 
 # --- Internal helpers ---------------------------------------------------
@@ -293,6 +358,24 @@ async def _load_template(session, *, run, template_id_raw: Any):
     return template, None
 
 
+async def _sendable_template(session, *, run, node: dict[str, Any], channel: str):
+    """The step's template when it can go out on ``channel``:
+    ``(template, None)`` or ``(None, skip_reason)``. Re-checked on every
+    send — the template may have been archived, turned off or lost its
+    approval since the workflow went live."""
+    cfg = node.get("config") or {}
+    template, skip = await _load_template(session, run=run, template_id_raw=cfg.get("template_id"))
+    if skip is not None:
+        return None, skip
+    wa_row = None
+    if channel == "whatsapp":
+        from src.app.core.integrations.whatsapp import data_access as wa_da
+
+        wa_row = await wa_da.get_by_message_template_id(session, template.id, org_id=run.org_id)
+    blocker = send_blocker(template, wa_row, channel)
+    return (None, blocker) if blocker is not None else (template, None)
+
+
 def _render_template(template, context: dict[str, Any]) -> tuple[str, str | None]:
     """Lenient render via the templates module's resolver — missing
     variables substitute to empty strings so a slightly-stale
@@ -353,8 +436,7 @@ async def _send_email(session, *, run, step_run, node, context):
     if skip is not None:
         return _result_skipped(skip)
 
-    cfg = node.get("config") or {}
-    template, skip = await _load_template(session, run=run, template_id_raw=cfg.get("template_id"))
+    template, skip = await _sendable_template(session, run=run, node=node, channel="email")
     if skip is not None:
         return _result_skipped(skip)
     if await _already_sent_today(session, run=run, template=template):
@@ -433,8 +515,7 @@ async def _send_whatsapp(session, *, run, step_run, node, context):
     if skip is not None:
         return _result_skipped(skip)
 
-    cfg = node.get("config") or {}
-    template, skip = await _load_template(session, run=run, template_id_raw=cfg.get("template_id"))
+    template, skip = await _sendable_template(session, run=run, node=node, channel="whatsapp")
     if skip is not None:
         return _result_skipped(skip)
 
@@ -442,15 +523,7 @@ async def _send_whatsapp(session, *, run, step_run, node, context):
         WhatsAppNotConnected,
         resolve_whatsapp_adapter,
     )
-    from src.app.core.conversations.models import ConversationChannel
-    from src.app.core.templates.models import TemplateExternalStatus
 
-    if template.channel != ConversationChannel.whatsapp:
-        return _result_skipped("template_channel_mismatch")
-    if template.external_status != TemplateExternalStatus.approved:
-        return _result_skipped("template_not_approved")
-    if not template.is_active:
-        return _result_skipped("template_inactive")
     if await _already_sent_today(session, run=run, template=template):
         return _result_skipped("duplicate_today")
 
@@ -547,10 +620,7 @@ def _make_adapter_send(channel_name: str, channel_enum):
         if skip is not None:
             return _result_skipped(skip)
 
-        cfg = node.get("config") or {}
-        template, skip = await _load_template(
-            session, run=run, template_id_raw=cfg.get("template_id")
-        )
+        template, skip = await _sendable_template(session, run=run, node=node, channel=channel_name)
         if skip is not None:
             return _result_skipped(skip)
         if await _already_sent_today(session, run=run, template=template):
@@ -664,11 +734,12 @@ def register() -> None:
     # cycle at module import.
     from src.app.core.conversations.models import ConversationChannel
 
-    register_action("send.email", lambda: _send_email)
-    register_action("send.whatsapp", lambda: _send_whatsapp)
+    register_action("send.email", lambda: _send_email, config_model=SendEmailConfig)
+    register_action("send.whatsapp", lambda: _send_whatsapp, config_model=SendPhoneConfig)
     register_action(
         "send.sms",
         lambda: _make_adapter_send("sms", ConversationChannel.sms),
+        config_model=SendPhoneConfig,
     )
     # Saved steps keep running; new live workflows can't add these until
     # a contact can be addressed on the channel / Slack is connected at
@@ -706,4 +777,4 @@ def register() -> None:
 register()
 
 
-__all__ = ["register"]
+__all__ = ["SEND_STEP_CHANNELS", "register", "send_blocker"]

@@ -91,15 +91,8 @@
             (validityChange)="onValidityChange($event)"
           />
         }
-        @case ('send_whatsapp') {
-          <app-send-whatsapp-editor
-            [node]="node()"
-            (configChange)="onConfigChange($event)"
-            (validityChange)="onValidityChange($event)"
-          />
-        }
-        @case ('send_sms') {
-          <app-send-sms-editor
+        @case ('send_phone') {
+          <app-send-phone-editor
             [node]="node()"
             (configChange)="onConfigChange($event)"
             (validityChange)="onValidityChange($event)"

@@ -87,6 +87,7 @@ function fromSaved(graph: WorkflowGraph): WorkflowGraph {
         delete config['value_source'];
       }
       if (n.type === 'record.create_invoice') liftLegacyInvoiceKeys(config);
+      if (TEMPLATE_SEND_TYPES.has(n.type)) liftLegacySendKeys(config);
       return {
         ...n,
         label: n.label ?? (typeof legacyLabel === 'string' ? legacyLabel : undefined),
@@ -95,6 +96,38 @@ function fromSaved(graph: WorkflowGraph): WorkflowGraph {
     }),
     edges: cloned.edges,
   };
+}
+
+const TEMPLATE_SEND_TYPES: ReadonlySet<string> = new Set([
+  'send.email',
+  'send.whatsapp',
+  'send.sms',
+]);
+
+/** Recipient names the first send editors saved. */
+const LEGACY_RECIPIENTS: Readonly<Record<string, string>> = {
+  'workflow.owner.email': 'user.email',
+  'lead.owner.email': 'lead.owner',
+};
+
+/** Before builder step 14 a send step could hold its recipient as
+ *  `{kind, path}` (the presets), an old recipient name, and the email
+ *  editor's tracking flags the engine never read. Move them onto
+ *  `recipient` / `recipient_custom`. */
+function liftLegacySendKeys(config: Record<string, unknown>): void {
+  const recipient = config['recipient'];
+  if (typeof recipient === 'object' && recipient !== null) {
+    const { kind, path } = recipient as Record<string, unknown>;
+    if (typeof kind === 'string') config['recipient'] = kind;
+    else delete config['recipient'];
+    if (typeof path === 'string' && !('recipient_custom' in config)) {
+      config['recipient_custom'] = path;
+    }
+  } else if (typeof recipient === 'string' && LEGACY_RECIPIENTS[recipient]) {
+    config['recipient'] = LEGACY_RECIPIENTS[recipient];
+  }
+  delete config['track_opens'];
+  delete config['track_clicks'];
 }
 
 /** Before builder step 13 the invoice editor saved `template_id` /

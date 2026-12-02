@@ -250,6 +250,7 @@ async def test_activate_workflow(layered_client, seeded_admin):
         "workflows.activate",
         "templates.read",
         "templates.write",
+        "templates.publish",
     )
     token = await _login(
         layered_client,
@@ -259,6 +260,11 @@ async def test_activate_workflow(layered_client, seeded_admin):
     )
     headers = {"Authorization": f"Bearer {token}"}
     template_id = await _seed_template(layered_client, headers)
+    # A live send step needs a template that can go out (step 14, D13).
+    publish = await layered_client.post(
+        f"/api/v1/templates/{template_id}/publish", json={}, headers=headers
+    )
+    assert publish.status_code == 200, publish.text
 
     create_resp = await layered_client.post(
         "/api/v1/workflows",

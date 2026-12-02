@@ -23,10 +23,9 @@ import { RoutingEditorComponent } from './editors/routing-editor.component';
 import { SendEmailEditorComponent } from './editors/send-email-editor.component';
 import { SendFbEditorComponent } from './editors/send-fb-editor.component';
 import { SendIgEditorComponent } from './editors/send-ig-editor.component';
+import { SendPhoneEditorComponent } from './editors/send-phone-editor.component';
 import { SendPushEditorComponent } from './editors/send-push-editor.component';
 import { SendSlackEditorComponent } from './editors/send-slack-editor.component';
-import { SendSmsEditorComponent } from './editors/send-sms-editor.component';
-import { SendWhatsAppEditorComponent } from './editors/send-whatsapp-editor.component';
 import { SwitchEditorComponent } from './editors/switch-editor.component';
 import { TaggingEditorComponent } from './editors/tagging-editor.component';
 import { TriggerEditorComponent } from './editors/trigger-editor.component';
@@ -70,10 +69,9 @@ import { WebhookEditorComponent } from './editors/webhook-editor.component';
     SendEmailEditorComponent,
     SendFbEditorComponent,
     SendIgEditorComponent,
+    SendPhoneEditorComponent,
     SendPushEditorComponent,
     SendSlackEditorComponent,
-    SendSmsEditorComponent,
-    SendWhatsAppEditorComponent,
     SwitchEditorComponent,
     TaggingEditorComponent,
     TriggerEditorComponent,
@@ -119,8 +117,7 @@ export class NodeEditorComponent {
     const t = this.node().type;
     if (t === 'trigger' || t.startsWith('trigger.')) return 'trigger';
     if (t === 'send.email') return 'send_email';
-    if (t === 'send.whatsapp') return 'send_whatsapp';
-    if (t === 'send.sms') return 'send_sms';
+    if (t === 'send.whatsapp' || t === 'send.sms') return 'send_phone';
     if (t === 'send.facebook') return 'send_fb';
     if (t === 'send.instagram') return 'send_ig';
     if (t === 'send.push') return 'send_push';
