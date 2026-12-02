@@ -213,8 +213,10 @@ NO_MATCH_LABEL = "no_match"
 
 def reply_text_for_matching(ctx: NodeExecutionContext) -> str:
     """The customer's reply as the button / list matchers should read
-    it. An email reply carries a signature and often the quoted thread
-    below the answer, so only its first non-empty line counts."""
+        it. The trigger matcher already cut the quoted thread + signature
+        from an email reply; only its first non-empty line counts, so
+        "Yes
+    see you then" still picks the "Yes" option."""
     text = str((ctx.run_context or {}).get("last_inbound_text") or "")
     if channel_of(ctx) != "email":
         return text

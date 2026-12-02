@@ -51,6 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.chatbots import data_access as _dal
 from src.app.core.chatbots import engine as _engine
+from src.app.core.chatbots.email_reply import email_reply_text
 from src.app.core.chatbots.models import Chatbot
 from src.app.core.events import bus as events_bus
 from src.app.core.events.event_catalog import (
@@ -228,6 +229,16 @@ async def find_matching_bots(
     return [b for b in candidates if _bot_matches(b, text, is_first_message)]
 
 
+def _inbound_text(channel: str, text: str | None) -> str | None:
+    """What the bot reads from an inbound: an email reply minus its
+    quoted thread + signature (so a keyword in the quoted history never
+    fires a trigger and an Ask answer never stores it); other channels
+    as sent."""
+    if channel == "email" and text:
+        return email_reply_text(text)
+    return text
+
+
 async def has_any_matching_bot(
     session: AsyncSession,
     *,
@@ -240,6 +251,7 @@ async def has_any_matching_bot(
     :mod:`conversations.service`'s precedence rule (Decision §12).
     Short-circuits on the first match — cheaper than the full
     matcher pass when the answer is "yes"."""
+    text = _inbound_text(channel, text)
     candidates = await _dal.list_live_bots_for_channel(
         session,
         org_id=org_id,
@@ -266,7 +278,7 @@ async def on_inbound(envelope: dict[str, Any]) -> None:
     contact_id = _envelope_uuid(envelope, "contact_id")
     message_id = _envelope_uuid(envelope, "message_id")
     channel = envelope.get("channel") or ""
-    text = envelope.get("text")
+    text = _inbound_text(channel, envelope.get("text"))
     is_first_message = bool(envelope.get("is_first_message"))
 
     if org_id is None or conversation_id is None:

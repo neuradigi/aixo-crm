@@ -247,3 +247,39 @@ def test_matcher_listens_to_email_and_whatsapp(monkeypatch: pytest.MonkeyPatch) 
     )
     trigger_matcher.register_bus_subscribers()
     assert subscribed == [WHATSAPP_MESSAGE_RECEIVED, EMAIL_MESSAGE_RECEIVED]
+
+
+# --- Inbound reply cleanup --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            "12 MG Road\nPune\n\nOn Tue, 2 Dec 2026 Bot <bot@x.com> wrote:\n> Your address?",
+            "12 MG Road\nPune",
+        ),
+        (
+            "Asha Rao\n\nOn Tue, 2 Dec 2026 at 15:04, AIXO Bot <bot@x.com>\nwrote:\n> Name?",
+            "Asha Rao",
+        ),
+        ("Yes\n\n-----Original Message-----\nFrom: Bot\nSubject: Hi", "Yes"),
+        ("Sounds good\n--\nAsha Rao | Sales\n+91 90000 00001", "Sounds good"),
+        ("Book Friday\n\nSent from my iPhone", "Book Friday"),
+        ("Call me\n________________________________\nFrom: Bot <bot@x.com>\nSent: Tue", "Call me"),
+        ("> quoted only\n> nothing new", ""),
+    ],
+)
+def test_email_reply_text_keeps_only_the_new_answer(body: str, expected: str) -> None:
+    from src.app.core.chatbots.email_reply import email_reply_text
+
+    assert email_reply_text(body) == expected
+
+
+def test_matcher_strips_email_but_not_whatsapp_text() -> None:
+    from src.app.core.chatbots.trigger_matcher import _inbound_text
+
+    body = "pricing please\n\nOn Mon, Bot wrote:\n> demo"
+    assert _inbound_text("email", body) == "pricing please"
+    assert _inbound_text("whatsapp", body) == body
+    assert _inbound_text("email", None) is None

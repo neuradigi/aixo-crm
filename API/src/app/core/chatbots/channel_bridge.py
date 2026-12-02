@@ -512,29 +512,67 @@ async def _dispatch_channel_send(
     pre-flight in ``send_outbound`` because bot flows on blocked
     numbers can't happen (contact opt-out is checked upstream in
     the trigger matcher)."""
-    from src.app.core.conversations.adapters.whatsapp import resolve_whatsapp_adapter
+    from src.app.core.conversations.adapters.whatsapp import (
+        WhatsAppSendError,
+        resolve_whatsapp_adapter,
+    )
     from src.app.core.conversations.registry import resolve
 
-    if conversation.channel == ConversationChannel.whatsapp:
-        adapter = await resolve_whatsapp_adapter(
-            session,
-            phone_id=getattr(conversation, "received_via_phone_id", None),
-        )
-        interactive = await _with_meta_header_media(
-            adapter, org_id=conversation.org_id, interactive=interactive
-        )
-    else:
-        adapter = resolve(conversation.channel)
+    def _kwargs(send_interactive: dict[str, Any] | None) -> dict[str, Any]:
+        send_kwargs: dict[str, Any] = {
+            "org_id": conversation.org_id,
+            "external_id": conversation.external_id,
+            "text": text,
+            "attachments": attachments,
+        }
+        if send_interactive is not None:
+            send_kwargs["interactive"] = send_interactive
+        return send_kwargs
 
-    send_kwargs: dict[str, Any] = {
-        "org_id": conversation.org_id,
-        "external_id": conversation.external_id,
-        "text": text,
-        "attachments": attachments,
-    }
-    if interactive is not None:
-        send_kwargs["interactive"] = interactive
-    return await adapter.send(**send_kwargs)
+    if conversation.channel != ConversationChannel.whatsapp:
+        return await resolve(conversation.channel).send(**_kwargs(interactive))
+
+    adapter = await resolve_whatsapp_adapter(
+        session,
+        phone_id=getattr(conversation, "received_via_phone_id", None),
+    )
+    send_interactive, cached = await _with_meta_header_media(
+        adapter, org_id=conversation.org_id, interactive=interactive
+    )
+    try:
+        return await adapter.send(**_kwargs(send_interactive))
+    except WhatsAppSendError:
+        if not cached:
+            raise
+        # Meta no longer accepts the cached media id (deleted / number
+        # re-registered) — upload the file afresh and send once more.
+        send_interactive, _ = await _with_meta_header_media(
+            adapter, org_id=conversation.org_id, interactive=interactive, refresh=True
+        )
+        return await adapter.send(**_kwargs(send_interactive))
+
+
+# Meta media ids expire 30 days after upload. One is reused for 25 days
+# per (sending number, stored file), so repeat sends of the same Media
+# Button skip the re-upload. Per-process and best-effort: a restart or
+# another worker just uploads once more. A replaced file gets a new
+# storage key, so it never reuses the old id.
+_WA_MEDIA_ID_TTL = timedelta(days=25)
+_wa_media_ids: dict[tuple[str, str], tuple[str, datetime]] = {}
+
+
+def _cached_wa_media_id(phone_id: str, file_key: str) -> str | None:
+    hit = _wa_media_ids.get((phone_id, file_key))
+    if hit is None or hit[1] <= datetime.now(UTC):
+        return None
+    return hit[0]
+
+
+def _remember_wa_media_id(phone_id: str, file_key: str, media_id: str) -> None:
+    now = datetime.now(UTC)
+    for cache_key in [k for k, (_, expires) in _wa_media_ids.items() if expires <= now]:
+        del _wa_media_ids[cache_key]
+    _wa_media_ids[(phone_id, file_key)] = (media_id, now + _WA_MEDIA_ID_TTL)
 
 
 async def _with_meta_header_media(
@@ -542,17 +580,20 @@ async def _with_meta_header_media(
     *,
     org_id: uuid.UUID,
     interactive: dict[str, Any] | None,
-) -> dict[str, Any] | None:
-    """Swap a stored media header for one Meta can send: an uploaded
+    refresh: bool = False,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Swap a stored media header for one Meta can send. An uploaded
     file (``file_key``) is registered with Meta via ``POST
-    /{phone_id}/media`` on every send — Meta media ids expire 30 days
-    after upload, so the bot never stores one. A legacy pasted
-    ``media_id`` is passed through untouched."""
+    /{phone_id}/media`` and the id reused for 25 days (``refresh``
+    forces a new upload); a legacy pasted ``media_id`` is passed
+    through untouched. Returns the envelope and whether it carries a
+    cached id, so the caller can retry with a fresh upload."""
     header = (interactive or {}).get("header")
     media = header.get("media") if isinstance(header, dict) else None
     if not isinstance(media, dict) or interactive is None:
-        return interactive
+        return interactive, False
 
+    cached = False
     media_id = media.get("media_id")
     if not media_id:
         from src.app.core.conversations.media_upload import upload_to_meta
@@ -560,15 +601,19 @@ async def _with_meta_header_media(
         from src.app.shared.storage.keys import assert_org_key
 
         key = assert_org_key(org_id, str(media.get("file_key") or ""))
-        media_id = await upload_to_meta(
-            phone_id=adapter._phone_id,
-            token=adapter._token,
-            api_version=adapter._api_version,
-            file_bytes=await get_storage().get(key),
-            mime_type=str(media.get("mime_type") or ""),
-            filename=str(media.get("filename") or "file"),
-        )
-    return {
+        media_id = None if refresh else _cached_wa_media_id(adapter._phone_id, key)
+        cached = media_id is not None
+        if media_id is None:
+            media_id = await upload_to_meta(
+                phone_id=adapter._phone_id,
+                token=adapter._token,
+                api_version=adapter._api_version,
+                file_bytes=await get_storage().get(key),
+                mime_type=str(media.get("mime_type") or ""),
+                filename=str(media.get("filename") or "file"),
+            )
+            _remember_wa_media_id(adapter._phone_id, key, media_id)
+    envelope = {
         **interactive,
         "header": {
             "media": {
@@ -578,6 +623,7 @@ async def _with_meta_header_media(
             }
         },
     }
+    return envelope, cached
 
 
 async def _persist_bot_outbound(
