@@ -10,9 +10,16 @@ import {
   output,
   signal,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
+import { Observable, catchError, of, switchMap } from 'rxjs';
 
+import {
+  ConditionAst,
+  ConditionField,
+  ConditionFieldOption,
+} from '../../../shared/condition-builder/condition-ast';
+import { ConditionBuilderComponent } from '../../../shared/condition-builder/condition-builder.component';
 import {
   MobileSelectComponent,
   MobileSelectOption,
@@ -24,8 +31,7 @@ import {
 } from '../../workflows-api.service';
 import { StopRuleOption, stopRulesFor } from '../../stop-rules';
 import { CanvasNode, CanvasStateService } from '../canvas-state.service';
-import { ConditionsBuilderComponent } from '../conditions-builder.component';
-import { ConditionNode, EVENT_TYPES, variableGroupsForEvent } from './editor-contract';
+import { EVENT_TYPES } from './editor-contract';
 
 /** Custom events publish on the bus as `custom.<event_key>`. */
 const CUSTOM_EVENT_PREFIX = 'custom.';
@@ -58,8 +64,10 @@ const RE_ENROLLMENT_OPTIONS: Array<{
  *   - the workflow's re-enrolment rule (edited through canvas state and
  *     saved on the workflow — the engine reads it there, not from the
  *     trigger step).
- *   - `conditions` AST (via the shared builder; required to keep the
- *     trigger from firing on every event of that type).
+ *   - `conditions` — engine condition AST, edited with the shared
+ *     condition builder over the event's fields
+ *     (`GET /workflows/condition-fields`); without them every event of
+ *     that type fires.
  *
  * Valid when `event_type` is set. Conditions are optional but
  * recommended (without them, every event of the chosen type fires).
@@ -68,7 +76,7 @@ const RE_ENROLLMENT_OPTIONS: Array<{
 @Component({
   selector: 'app-trigger-editor',
   standalone: true,
-  imports: [CommonModule, FormsModule, ConditionsBuilderComponent, MobileSelectComponent],
+  imports: [CommonModule, FormsModule, ConditionBuilderComponent, MobileSelectComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './trigger-editor.component.html',
 })
@@ -178,11 +186,25 @@ export class TriggerEditorComponent {
 
   readonly reEnrollmentRule = this.state.reEnrollmentRule;
 
-  readonly conditions = computed<ConditionNode | null>(
-    () => (this.node().config?.['conditions'] as ConditionNode | null) ?? null,
+  readonly conditions = computed<ConditionAst | null>(
+    () => (this.node().config?.['conditions'] as ConditionAst | null) ?? null,
   );
 
-  readonly variableGroups = computed(() => variableGroupsForEvent(this.eventType()));
+  /** The fields this event's conditions can test (none for custom
+   *  events — their payload isn't catalogued). */
+  readonly conditionFields = toSignal(
+    toObservable(this.eventType).pipe(
+      switchMap((eventType) =>
+        eventType
+          ? this.api.listConditionFields(eventType).pipe(catchError(() => of([])))
+          : of([] as ConditionField[]),
+      ),
+    ),
+    { initialValue: [] as ConditionField[] },
+  );
+
+  readonly loadConditionOptions = (path: string): Observable<ConditionFieldOption[]> =>
+    this.api.listConditionFieldValues(this.eventType(), path);
 
   constructor() {
     effect(() => {
@@ -209,7 +231,7 @@ export class TriggerEditorComponent {
     this.state.setReEnrollmentRule(value);
   }
 
-  onConditionsChange(tree: ConditionNode | null): void {
-    this.configChange.emit({ conditions: tree });
+  onConditionsChange(conditions: ConditionAst | null): void {
+    this.configChange.emit({ conditions });
   }
 }

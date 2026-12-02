@@ -75,6 +75,26 @@ class GraphNode(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
 
 
+class ConditionFieldOut(BaseModel):
+    """A field a trigger or If/else condition can test
+    (``GET /workflows/condition-fields``). ``path`` is relative to the
+    event payload; ``enum`` fields have a value list
+    (``GET /workflows/condition-fields/values``)."""
+
+    path: str
+    label: str
+    type: str
+    group: str
+    help_text: str | None = None
+
+
+class ConditionFieldOptionOut(BaseModel):
+    """One allowed value of an ``enum`` condition field."""
+
+    value: str
+    label: str
+
+
 class ActionTypeOut(BaseModel):
     """One step type in ``GET /workflows/action-types`` — the engine's
     contract the canvas palette is driven by."""

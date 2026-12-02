@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 
 import { environment } from '../../../../../environments/environment';
+import { ConditionField, ConditionFieldOption } from '../shared/condition-builder/condition-ast';
 import { buildHttpParams } from '../shared/services/query-builder';
 
 /**
@@ -611,6 +612,20 @@ export class WorkflowsApiService {
 
   listCustomEventTypes(): Observable<CustomEventTypeOption[]> {
     return this.http.get<CustomEventTypeOption[]>(`${this.base}/custom-event-types`);
+  }
+
+  /** Fields a trigger / If-else condition can test for `eventType`. */
+  listConditionFields(eventType: string): Observable<ConditionField[]> {
+    return this.http.get<ConditionField[]>(`${this.base}/condition-fields`, {
+      params: buildHttpParams({ event_type: eventType }),
+    });
+  }
+
+  /** Allowed values of one list-type condition field. */
+  listConditionFieldValues(eventType: string, field: string): Observable<ConditionFieldOption[]> {
+    return this.http.get<ConditionFieldOption[]>(`${this.base}/condition-fields/values`, {
+      params: buildHttpParams({ event_type: eventType, field }),
+    });
   }
 
   // --- Step 16: gallery + clone-from-gallery -----------------------

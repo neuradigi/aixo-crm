@@ -75,6 +75,15 @@ class StepPermissionDenied(WorkflowError):
         self.permission = permission
 
 
+class ConditionFieldNotFound(WorkflowError):
+    """The event has no condition field at that path
+    (``GET /workflows/condition-fields/values``). Router maps to 404."""
+
+    def __init__(self, field: str) -> None:
+        super().__init__(f"no condition field '{field}' for this event")
+        self.field = field
+
+
 class WorkflowVersionConflict(WorkflowError):
     """A write was based on an older version than the one saved —
     someone else saved first (``tasks/workflow-builder-contract`` D11).

@@ -1,0 +1,196 @@
+<div class="space-y-2">
+  @if (unreadable()) {
+    <div
+      class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+    >
+      <p>This filter was saved in a form this editor can't show, so it's kept exactly as it is.</p>
+      <button
+        type="button"
+        (click)="clearUnreadable()"
+        [disabled]="disabled()"
+        class="mt-2 rounded-md border border-subtle bg-surface px-2 py-1 text-[11px] font-medium text-default hover:bg-surface-2 disabled:opacity-50"
+      >
+        Clear it and start again
+      </button>
+    </div>
+  } @else {
+    @if (fields().length === 0 && rules().length === 0) {
+      <p class="text-[11px] italic text-muted">There's nothing to filter on for this event.</p>
+    }
+
+    @for (rule of rules(); track $index; let i = $index; let last = $last) {
+      <div class="space-y-1.5 rounded-md border border-subtle bg-surface-2/50 p-2">
+        <div class="flex items-start gap-1">
+          <div class="min-w-0 flex-1">
+            @if (isKnown(rule.path)) {
+              <crm-mobile-select
+                [options]="fieldOptions()"
+                [value]="rule.path"
+                [searchable]="true"
+                placeholder="Pick a field"
+                ariaLabel="Field"
+                (valueChange)="setField(i, $event)"
+              />
+            } @else {
+              <div class="truncate px-1 py-1.5 font-mono text-xs text-default">{{ rule.path }}</div>
+              <p class="px-1 text-[10px] text-amber-600 dark:text-amber-400">
+                Not in this event's field list.
+              </p>
+            }
+          </div>
+          <button
+            type="button"
+            (click)="removeRule(i)"
+            [disabled]="disabled()"
+            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-faint hover:bg-surface hover:text-red-500 disabled:opacity-50"
+            aria-label="Remove condition"
+          >
+            <lucide-icon name="x" class="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        @if (rule.path) {
+          <div class="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-1.5">
+            <crm-mobile-select
+              [options]="opOptions(rule)"
+              [value]="rule.op"
+              ariaLabel="Comparison"
+              (valueChange)="setOp(i, $event)"
+            />
+            @if (!needsValue(rule)) {
+              <span class="self-center px-1 text-[11px] italic text-faint">No value needed</span>
+            } @else if (typeOf(rule.path) === 'enum') {
+              @if (valueOptions(rule.path); as pool) {
+                @if (isList(rule)) {
+                  <crm-mobile-select
+                    [options]="remainingOptions(rule)"
+                    [pickToAdd]="true"
+                    [searchable]="pool.length > 8"
+                    placeholder="Add a value…"
+                    ariaLabel="Add a value"
+                    (valueChange)="addListValue(i, $event)"
+                  />
+                } @else if (pool.length === 0) {
+                  <span class="self-center px-1 text-[11px] text-amber-600 dark:text-amber-400">
+                    No values set up yet
+                  </span>
+                } @else {
+                  <crm-mobile-select
+                    [options]="pool"
+                    [value]="textValue(rule)"
+                    [searchable]="pool.length > 8"
+                    placeholder="Pick a value"
+                    ariaLabel="Value"
+                    (valueChange)="setValue(i, $event)"
+                  />
+                }
+              } @else {
+                <span class="self-center px-1 text-[11px] italic text-faint">Loading…</span>
+              }
+            } @else if (typeOf(rule.path) === 'boolean') {
+              <div class="inline-flex self-center rounded-md border border-subtle bg-surface p-0.5">
+                <button
+                  type="button"
+                  (click)="setValue(i, 'true')"
+                  [disabled]="disabled()"
+                  [class]="rule.value === 'true' ? 'bg-accent text-white' : 'text-default'"
+                  class="rounded px-3 py-1 text-xs font-medium disabled:opacity-50"
+                >
+                  Yes
+                </button>
+                <button
+                  type="button"
+                  (click)="setValue(i, 'false')"
+                  [disabled]="disabled()"
+                  [class]="rule.value === 'false' ? 'bg-accent text-white' : 'text-default'"
+                  class="rounded px-3 py-1 text-xs font-medium disabled:opacity-50"
+                >
+                  No
+                </button>
+              </div>
+            } @else if (isList(rule)) {
+              <input
+                type="text"
+                [ngModel]="textValue(rule)"
+                (ngModelChange)="setTextList(i, $event)"
+                [disabled]="disabled()"
+                placeholder="Values, separated by commas"
+                aria-label="Values"
+                class="w-full rounded border border-subtle px-2 py-1.5 text-xs focus:border-muted focus:outline-none"
+              />
+            } @else {
+              <input
+                [type]="
+                  typeOf(rule.path) === 'date'
+                    ? 'date'
+                    : typeOf(rule.path) === 'datetime'
+                      ? 'datetime-local'
+                      : typeOf(rule.path) === 'number' || typeOf(rule.path) === 'currency'
+                        ? 'number'
+                        : 'text'
+                "
+                [ngModel]="textValue(rule)"
+                (ngModelChange)="setValue(i, $event === null ? '' : '' + $event)"
+                [disabled]="disabled()"
+                placeholder="Value"
+                aria-label="Value"
+                class="w-full rounded border border-subtle px-2 py-1.5 text-xs focus:border-muted focus:outline-none"
+              />
+            }
+          </div>
+
+          @if (isList(rule) && typeOf(rule.path) === 'enum' && listValues(rule).length > 0) {
+            <div class="flex flex-wrap gap-1">
+              @for (value of listValues(rule); track value) {
+                <span
+                  class="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] text-default"
+                >
+                  {{ valueLabel(rule.path, value) }}
+                  <button
+                    type="button"
+                    (click)="removeListValue(i, value)"
+                    [disabled]="disabled()"
+                    class="text-muted hover:text-red-500 disabled:opacity-50"
+                    [attr.aria-label]="'Remove ' + valueLabel(rule.path, value)"
+                  >
+                    <lucide-icon name="x" class="h-2.5 w-2.5" />
+                  </button>
+                </span>
+              }
+            </div>
+          }
+        }
+      </div>
+
+      @if (!last) {
+        <div class="flex items-center gap-2">
+          <span class="h-px flex-1 bg-surface-2"></span>
+          <button
+            type="button"
+            (click)="toggleConjunction()"
+            [disabled]="disabled()"
+            class="rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted hover:text-default disabled:opacity-50"
+            [title]="
+              conjunction() === 'all'
+                ? 'Every condition must match — click for any'
+                : 'Any condition can match — click for every'
+            "
+          >
+            {{ conjunction() === 'all' ? 'and' : 'or' }}
+          </button>
+          <span class="h-px flex-1 bg-surface-2"></span>
+        </div>
+      }
+    }
+
+    <button
+      type="button"
+      (click)="addRule()"
+      [disabled]="disabled() || fields().length === 0"
+      class="inline-flex items-center gap-1 rounded-md border border-dashed border-subtle bg-surface px-2.5 py-1.5 text-xs font-medium text-default hover:bg-surface-2 disabled:opacity-50"
+    >
+      <lucide-icon name="plus" class="h-3 w-3" />
+      Add condition
+    </button>
+  }
+</div>

@@ -61,10 +61,11 @@
     <p class="text-[10px] text-muted mb-2">
       Filter which events of this type should fire the workflow. Leave empty to fire on every event.
     </p>
-    <app-conditions-builder
-      [tree]="conditions()"
-      [variableGroups]="variableGroups()"
-      (treeChange)="onConditionsChange($event)"
+    <crm-condition-builder
+      [conditions]="conditions()"
+      [fields]="conditionFields()"
+      [loadOptions]="loadConditionOptions"
+      (conditionsChange)="onConditionsChange($event)"
     />
   </div>
 </div>

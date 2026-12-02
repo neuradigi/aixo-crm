@@ -37,6 +37,7 @@ from src.app.core.workflows import service as workflows_service
 from src.app.core.workflows import templates_gallery
 from src.app.core.workflows.exceptions import (
     ActivationBlocked,
+    ConditionFieldNotFound,
     DuplicateWorkflowName,
     FolderHasWorkflows,
     InvalidGraph,
@@ -64,6 +65,8 @@ from src.app.core.workflows.permissions import (
 from src.app.core.workflows.schemas import (
     ABStatsResponse,
     ActionTypeOut,
+    ConditionFieldOptionOut,
+    ConditionFieldOut,
     PairABRequest,
     RollbackRequest,
     ScheduleCreate,
@@ -108,6 +111,8 @@ def _workflow_http_map(exc: WorkflowError) -> HTTPException:
     HTTPException with the canonical status code per the Step-3
     spec. Carries ``reason`` for InvalidGraph + ActivationBlocked
     so the editor can render the specific failure mode."""
+    if isinstance(exc, ConditionFieldNotFound):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     if isinstance(exc, WorkflowNotFound):
         return HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -431,6 +436,37 @@ async def list_action_types_endpoint(
     canvas palette is driven by this."""
     rows = await workflows_service.list_action_types(db, caller_role_id=user.role_id)
     return [ActionTypeOut(**row) for row in rows]
+
+
+@router.get("/condition-fields", response_model=list[ConditionFieldOut])
+async def list_condition_fields_endpoint(
+    event_type: str = Query(..., min_length=1, max_length=120),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permissions(PERM_READ)),
+) -> list[ConditionFieldOut]:
+    """Fields a trigger or If/else condition can test for
+    ``event_type`` (``tasks/workflow-builder-contract`` step 7a)."""
+    rows = await workflows_service.list_condition_fields(
+        db, org_id=_require_org_id(), event_type=event_type
+    )
+    return [ConditionFieldOut(**row) for row in rows]
+
+
+@router.get("/condition-fields/values", response_model=list[ConditionFieldOptionOut])
+async def list_condition_field_values_endpoint(
+    event_type: str = Query(..., min_length=1, max_length=120),
+    field: str = Query(..., min_length=1, max_length=200),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permissions(PERM_READ)),
+) -> list[ConditionFieldOptionOut]:
+    """Allowed values of one list-type condition field."""
+    try:
+        rows = await workflows_service.list_condition_field_values(
+            db, org_id=_require_org_id(), event_type=event_type, field=field
+        )
+    except WorkflowError as exc:
+        raise _workflow_http_map(exc) from exc
+    return [ConditionFieldOptionOut(**row) for row in rows]
 
 
 # --- workflow CRUD --------------------------------------------------------

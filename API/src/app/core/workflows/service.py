@@ -46,6 +46,7 @@ from src.app.core.workflows._croniter_timeout import (
 )
 from src.app.core.workflows.actions import get_spec, list_specs
 from src.app.core.workflows.exceptions import (
+    ConditionFieldNotFound,
     DuplicateWorkflowName,
     FolderHasWorkflows,
     InvalidGraph,
@@ -269,6 +270,73 @@ async def list_workflows_with_schedule_summary(
         limit=limit,
         offset=offset,
     )
+
+
+# --- condition fields ----------------------------------------------------
+#
+# ``tasks/workflow-builder-contract`` step 7a: the fields a condition can
+# test (core + the org's pack + its custom fields) and their value lists
+# come from the Automations catalog, reused through its service (owner
+# decision 2026-12-02: reuse now, move it when Automations is removed).
+# Paths are relative to the event payload — the root trigger conditions
+# are evaluated against.
+
+
+async def _org_pack(session: AsyncSession, org_id: uuid.UUID) -> str | None:
+    from src.app.core.tenants import data_access as tenants_da
+
+    org = await tenants_da.get_organization_by_id(session, org_id)
+    return org.template_id if org is not None else None
+
+
+async def list_condition_fields(
+    session: AsyncSession, *, org_id: uuid.UUID, event_type: str
+) -> list[dict[str, Any]]:
+    """Fields a condition on ``event_type`` can test; ``[]`` for an
+    event without a catalogue entry (custom events, unknown types)."""
+    from src.app.core.automation import service as automation_service
+
+    entries = await automation_service.list_event_types_with_custom_fields(
+        session, org_id=org_id, template_id=await _org_pack(session, org_id)
+    )
+    entry = next((e for e in entries if e["event_type"] == event_type), None)
+    if entry is None:
+        return []
+    return [
+        {
+            "path": spec.path,
+            "label": spec.label,
+            "type": spec.type.value,
+            "group": spec.group,
+            "help_text": spec.help_text,
+        }
+        for spec in entry["condition_fields"]
+    ]
+
+
+async def list_condition_field_values(
+    session: AsyncSession, *, org_id: uuid.UUID, event_type: str, field: str
+) -> list[dict[str, str]]:
+    """Allowed values of one list-type condition field (lead sources,
+    stages, people, custom field options); ``[]`` for a field without a
+    value list. Raises :class:`ConditionFieldNotFound` when the event
+    has no such field."""
+    from src.app.core.automation import service as automation_service
+    from src.app.core.automation.exceptions import FieldNotEnum, FieldNotFound
+
+    try:
+        options = await automation_service.list_field_values(
+            session,
+            org_id=org_id,
+            event_type=event_type,
+            field=field,
+            template_id=await _org_pack(session, org_id),
+        )
+    except FieldNotEnum:
+        return []
+    except FieldNotFound as exc:
+        raise ConditionFieldNotFound(field) from exc
+    return [{"value": option.value, "label": option.label} for option in options]
 
 
 def live_issue(workflow: Workflow) -> str | None:
