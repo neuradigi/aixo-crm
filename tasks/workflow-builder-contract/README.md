@@ -243,7 +243,7 @@ migrated; goal as an end-of-path marker.
 | 6c | `re_enrollment_rule` home (row only; trigger editor via canvas state; built-in triggers stop writing it). Wait half delivered by workflow-sequences step 4 | canvas state / page, `trigger-editor`, `seeds.py`, `templates_gallery.py`, `sequence_seeds.py`, tests |
 | 7a | Shared condition builder (engine AST, `crm-mobile-select`) + `GET /workflows/condition-fields` (+ `/values`) reusing the Automations catalogue (D9 revised: reuse, not move); trigger filters use it | `shared/condition-builder/*` (new), `trigger-editor`, API service, workflows `router` / `service` / `schemas` / `exceptions`, tests |
 | 7b | If/else on the shared builder (`branches` + `else`), branch checks see the current lead / contact, the canvas's old builder deleted | `branch-editor`, `node-type-registry`, `engine.py`, `flow_control.py`, canvas builder removal, tests |
-| 8 | Switch with per-case exits | `switch-editor`, `node.component`, `flow_control.py` model, tests |
+| 8 | Switch with per-case exits (`BranchSwitchConfig`, exits from config via `outputsOf`, edges follow case renames); every branch exit must belong to a case; legacy display keys skipped by the config check | `switch-editor`, `node-type-registry`, `node.component`, `edge.component`, canvas page / state, `flow_control.py`, `graph.py`, tests |
 | 9 | Assignment pickers + `role_id:` pools + crash fix | `routing-editor`, `routing.py`, tests |
 | 10 | Tags + static contact groups + enroll / remove workflow pickers | `tagging-editor`, `enroll-editor`, `tagging.py`, `lifecycle.py`, tests |
 | 11 | User reference (D12): task, appointment, notify | `recipients.py`, `records.py`, `flow_control.py`, editors + picker, tests |

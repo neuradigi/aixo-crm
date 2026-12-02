@@ -29,7 +29,7 @@ import { ImportModalComponent } from './import-modal.component';
 import { NodeEditorComponent } from './node-editor.component';
 import { NodePaletteComponent } from './node-palette.component';
 import { NODE_HEIGHT, NODE_WIDTH, WorkflowNodeComponent } from './node.component';
-import { getNodeType } from './node-type-registry';
+import { getNodeType, outputsOf } from './node-type-registry';
 import { SaveChangeNoteModalComponent } from './save-change-note.modal.component';
 import { ScheduleConfigModalComponent } from './schedule-config-modal.component';
 import { SchedulesDrawerComponent } from './schedules-drawer.component';
@@ -1246,7 +1246,7 @@ export class WorkflowCanvasPageComponent {
   }): void {
     const node = this.nodeById().get(payload.nodeId);
     if (!node) return;
-    const outputs = getNodeType(node.type)?.outputs ?? [];
+    const outputs = outputsOf(node);
     const idx = Math.max(
       0,
       outputs.findIndex((o) => (o.label ?? null) === payload.portLabel),
@@ -1326,7 +1326,7 @@ export class WorkflowCanvasPageComponent {
     }
     const node = this.state.addNode(type, position);
     if (anchor) {
-      const portLabel = getNodeType(anchor.type)?.outputs[0]?.label ?? null;
+      const portLabel = outputsOf(anchor)[0]?.label ?? null;
       this.state.addEdge(anchor.id, node.id, portLabel);
       this.centerOnNode(node);
     }
@@ -1341,7 +1341,7 @@ export class WorkflowCanvasPageComponent {
   private appendAnchor(type: string): CanvasNode | null {
     const selected = this.state.selectedNode();
     if (!selected) return null;
-    const outputs = getNodeType(selected.type)?.outputs ?? [];
+    const outputs = outputsOf(selected);
     if (outputs.length !== 1) return null;
     if ((getNodeType(type)?.inputPorts ?? 1) === 0) return null;
     if (this.state.edges().some((e) => e.source === selected.id)) return null;

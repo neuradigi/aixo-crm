@@ -4,7 +4,7 @@ import { ChangeDetectionStrategy, Component, computed, inject, input, output } f
 import { ConfirmDialogService } from '../../shared/confirm-dialog/confirm-dialog.service';
 import { CanvasEdge, CanvasNode, CanvasStateService } from './canvas-state.service';
 import { NODE_HEIGHT, NODE_WIDTH } from './node.component';
-import { getNodeType } from './node-type-registry';
+import { outputsOf } from './node-type-registry';
 
 /**
  * SVG edge between two node ports.
@@ -72,7 +72,7 @@ export class WorkflowEdgeComponent {
   // Source output-port position in graph coordinates.
   private readonly sourcePort = computed(() => {
     const node = this.source();
-    const outputs = getNodeType(node.type)?.outputs ?? [];
+    const outputs = outputsOf(node);
     const idx = Math.max(
       0,
       outputs.findIndex((o) => (o.label ?? null) === (this.edge().label ?? null)),

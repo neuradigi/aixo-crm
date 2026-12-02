@@ -60,6 +60,16 @@ function fromSaved(graph: WorkflowGraph): WorkflowGraph {
       delete config['label'];
       delete config['__valid'];
       delete config['re_enrollment_rule'];
+      // Before builder step 8 the Switch editor saved its case values
+      // as `cases`, which the engine never read; they become cases.
+      if (n.type === 'branch.switch' && Array.isArray(config['cases'])) {
+        if (!('branches' in config)) {
+          config['branches'] = (config['cases'] as unknown[])
+            .filter((value): value is string => typeof value === 'string' && value !== '')
+            .map((value) => ({ label: value, value }));
+        }
+        delete config['cases'];
+      }
       return {
         ...n,
         label: n.label ?? (typeof legacyLabel === 'string' ? legacyLabel : undefined),
@@ -372,12 +382,29 @@ export class CanvasStateService {
     );
   }
 
-  updateNodeConfig(nodeId: string, patch: Record<string, unknown>): void {
+  /** Merge `patch` into a node's config. `exitRenames` moves the node's
+   *  outgoing edges from an old exit label to a new one (`null` drops
+   *  them) in the same undo step — for exits that come from the config
+   *  (Switch cases). */
+  updateNodeConfig(
+    nodeId: string,
+    patch: Record<string, unknown>,
+    exitRenames: ReadonlyMap<string, string | null> = new Map(),
+  ): void {
     if (!this.nodesSig().some((n) => n.id === nodeId)) return;
     this.pushUndo();
     this.nodesSig.update((arr) =>
       arr.map((n) => (n.id === nodeId ? { ...n, config: { ...(n.config ?? {}), ...patch } } : n)),
     );
+    if (exitRenames.size > 0) {
+      this.edgesSig.update((arr) =>
+        arr.flatMap((e) => {
+          if (e.source !== nodeId || e.label == null || !exitRenames.has(e.label)) return [e];
+          const label = exitRenames.get(e.label);
+          return label == null ? [] : [{ ...e, label }];
+        }),
+      );
+    }
     this.dirtySig.set(true);
   }
 

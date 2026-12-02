@@ -60,7 +60,8 @@ def test_a_draft_may_wait_for_its_condition_but_live_may_not():
 
 
 def test_the_old_canvas_shape_is_refused():
-    with pytest.raises(InvalidGraph, match="conditions"):
+    # Its `yes` exit belongs to no arm, and `conditions` isn't a setting.
+    with pytest.raises(InvalidGraph):
         validate_graph(_if_else({"conditions": {"kind": "and", "children": []}}))
 
 

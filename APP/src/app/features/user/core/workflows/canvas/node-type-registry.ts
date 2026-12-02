@@ -54,9 +54,28 @@ export interface WorkflowNodeType {
   inputPorts: 0 | 1;
   /** Ordered output port list. Empty for terminal-only nodes. */
   outputs: NodeOutputPort[];
+  /** Exits that come from the step's own config (Switch: one per
+   *  case) — overrides `outputs`; read them through `outputsOf`. */
+  outputsFor?: (config: Readonly<Record<string, unknown>>) => NodeOutputPort[];
   /** Config a newly added node starts with, so what the editor shows
    *  is what gets saved (e.g. Wait = 1 hour). */
   defaultConfig?: Readonly<Record<string, unknown>>;
+}
+
+/** Switch exits: one per case (its `label`), then `default`. */
+function switchOutputs(config: Readonly<Record<string, unknown>>): NodeOutputPort[] {
+  const branches = Array.isArray(config['branches']) ? config['branches'] : [];
+  const labels = branches
+    .map((branch) =>
+      typeof branch === 'object' && branch !== null
+        ? (branch as Record<string, unknown>)['label']
+        : null,
+    )
+    .filter((label): label is string => typeof label === 'string' && label !== '');
+  return [
+    ...labels.map((label) => ({ label, display: label })),
+    { label: 'default', display: 'default' },
+  ];
 }
 
 // --- Triggers ----------------------------------------------------------
@@ -423,10 +442,9 @@ const FLOW_CONTROL_NODES: WorkflowNodeType[] = [
     icon: 'GitFork',
     colorClass: 'bg-yellow-500/10 border-yellow-500/30',
     inputPorts: 1,
-    // Switch cases are operator-defined (Step 15); the canvas
-    // starts with a `default` output, the node-editor drawer adds
-    // more case labels later.
+    // One exit per case (its value), then `default` for no match.
     outputs: [{ label: 'default', display: 'default' }],
+    outputsFor: switchOutputs,
   },
   {
     type: 'flow_control.ab_split',
@@ -519,6 +537,17 @@ export const NODE_TYPES_BY_KEY: ReadonlyMap<string, WorkflowNodeType> = new Map(
 
 export function getNodeType(type: string): WorkflowNodeType | undefined {
   return NODE_TYPES_BY_KEY.get(type);
+}
+
+/** A node's exits — from its config when the type defines them there
+ *  (Switch), else the type's fixed list. */
+export function outputsOf(node: {
+  type: string;
+  config?: Record<string, unknown>;
+}): NodeOutputPort[] {
+  const type = getNodeType(node.type);
+  if (!type) return [];
+  return type.outputsFor ? type.outputsFor(node.config ?? {}) : type.outputs;
 }
 
 export const PALETTE_SECTIONS: ReadonlyArray<{

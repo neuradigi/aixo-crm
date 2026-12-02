@@ -211,11 +211,7 @@
           />
         }
         @case ('switch') {
-          <app-switch-editor
-            [node]="node()"
-            (configChange)="onConfigChange($event)"
-            (validityChange)="onValidityChange($event)"
-          />
+          <app-switch-editor [node]="node()" (validityChange)="onValidityChange($event)" />
         }
         @case ('ab_split') {
           <app-ab-split-editor

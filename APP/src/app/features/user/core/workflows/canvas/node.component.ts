@@ -3,7 +3,12 @@ import { ChangeDetectionStrategy, Component, computed, input, output } from '@an
 import { LucideAngularModule } from 'lucide-angular';
 
 import { CanvasNode } from './canvas-state.service';
-import { getNodeType, WorkflowNodeCategory, WorkflowNodeType } from './node-type-registry';
+import {
+  getNodeType,
+  outputsOf,
+  WorkflowNodeCategory,
+  WorkflowNodeType,
+} from './node-type-registry';
 
 /** Per-category SVG-safe styling for the node card — Tailwind's
  *  `fill-*` / `stroke-*` utilities so the same class strings work
@@ -222,7 +227,7 @@ export class WorkflowNodeComponent {
 
   readonly nodeType = computed<WorkflowNodeType | undefined>(() => getNodeType(this.node().type));
 
-  readonly outputs = computed(() => this.nodeType()?.outputs ?? []);
+  readonly outputs = computed(() => outputsOf(this.node()));
   readonly hasInputPort = computed(() => (this.nodeType()?.inputPorts ?? 1) > 0);
   readonly icon = computed(() => this.nodeType()?.icon ?? 'Box');
   readonly displayName = computed(() => {

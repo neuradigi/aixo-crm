@@ -1,49 +1,102 @@
 <div class="space-y-3">
   <div>
-    <label class="block text-[11px] font-medium text-muted mb-1">Path to switch on</label>
-    <input
-      type="text"
-      [ngModel]="path()"
-      (ngModelChange)="onPathChange($event)"
-      placeholder="e.g. lead.pipeline_stage"
-      class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted"
-    />
-    @if (!path().trim()) {
-      <p class="text-[10px] text-red-500 mt-1">Path is required.</p>
+    <span class="mb-1 block text-[11px] font-medium text-muted">Switch on</span>
+    @if (!eventType()) {
+      <p class="mb-2 text-[10px] text-amber-600 dark:text-amber-400">
+        Pick the trigger's event first — the cases use its fields.
+      </p>
     }
-  </div>
-
-  <div>
-    <label class="block text-[11px] font-medium text-muted mb-1">Cases (one per output edge)</label>
-    <div class="space-y-1.5">
-      @for (c of cases(); track $index) {
-        <div class="flex items-center gap-2">
-          <input
-            type="text"
-            [ngModel]="c"
-            (ngModelChange)="onCaseChange($index, $event)"
-            placeholder="value to match"
-            class="flex-1 text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted"
-          />
-          <button type="button" class="text-faint hover:text-red-500" (click)="removeCase($index)">
-            <lucide-icon name="x" class="w-3.5 h-3.5"></lucide-icon>
-          </button>
-        </div>
-      }
-    </div>
-    <button
-      type="button"
-      class="mt-2 text-[11px] px-2 py-1 rounded border border-subtle text-default hover:bg-surface-2"
-      (click)="addCase()"
-    >
-      <lucide-icon name="plus" class="inline-block w-3 h-3 mr-1"></lucide-icon>
-      Add case
-    </button>
-    @if (cases().length === 0) {
-      <p class="text-[10px] text-red-500 mt-1">At least one case is required.</p>
+    @if (pathKnown()) {
+      <crm-mobile-select
+        [options]="fieldOptions()"
+        [value]="path()"
+        [searchable]="true"
+        placeholder="Pick a field"
+        ariaLabel="Field to switch on"
+        (valueChange)="setPath($event)"
+      />
+    } @else {
+      <div class="truncate px-1 py-1.5 font-mono text-xs text-default">{{ path() }}</div>
+      <p class="px-1 text-[10px] text-amber-600 dark:text-amber-400">
+        Not in this event's field list.
+        <button type="button" (click)="setPath('')" class="font-medium underline">
+          Pick another field
+        </button>
+      </p>
     }
-    <p class="text-[10px] text-muted mt-1">
-      The <code>default</code> edge fires when no case matches.
+    <p class="mt-1 text-[10px] text-muted">
+      The run takes the exit of the case that matches, otherwise
+      <span class="font-medium text-default">default</span>. Lead and contact details are checked as
+      they are when the run reaches this step.
     </p>
   </div>
+
+  @if (path()) {
+    <div>
+      <span class="mb-1 block text-[11px] font-medium text-muted">Cases</span>
+      <div class="space-y-1.5">
+        @for (item of cases(); track $index; let i = $index) {
+          <div class="flex items-center gap-1">
+            <div class="min-w-0 flex-1">
+              @if (isEnum()) {
+                <crm-mobile-select
+                  [options]="optionsFor(item.label)"
+                  [value]="item.label"
+                  [searchable]="(valueOptions()?.length ?? 0) > 8"
+                  placeholder="Pick a value"
+                  ariaLabel="Case value"
+                  (valueChange)="setCaseValue(i, $event)"
+                />
+              } @else {
+                <input
+                  [type]="isNumber() ? 'number' : 'text'"
+                  [value]="item.label"
+                  (change)="setCaseValue(i, $any($event.target).value)"
+                  aria-label="Case value"
+                  class="w-full rounded border border-subtle px-2 py-1.5 text-xs focus:border-muted focus:outline-none"
+                />
+              }
+            </div>
+            <button
+              type="button"
+              (click)="removeCase(i)"
+              class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-faint hover:bg-surface hover:text-red-500"
+              aria-label="Remove case"
+            >
+              <lucide-icon name="x" class="h-3.5 w-3.5" />
+            </button>
+          </div>
+        }
+
+        @if (isEnum()) {
+          @if (valueOptions(); as pool) {
+            <crm-mobile-select
+              [options]="optionsFor('')"
+              [pickToAdd]="true"
+              [searchable]="pool.length > 8"
+              [placeholder]="pool.length === 0 ? 'No values set up yet' : 'Add a case…'"
+              ariaLabel="Add a case"
+              (valueChange)="addCase($event)"
+            />
+          } @else {
+            <p class="text-[11px] italic text-faint">Loading values…</p>
+          }
+        } @else {
+          <input
+            #newCase
+            [type]="isNumber() ? 'number' : 'text'"
+            (keydown.enter)="addCase(newCase.value); newCase.value = ''"
+            (change)="addCase(newCase.value); newCase.value = ''"
+            placeholder="Add a case — type a value"
+            aria-label="Add a case"
+            class="w-full rounded border border-dashed border-subtle px-2 py-1.5 text-xs focus:border-muted focus:outline-none"
+          />
+        }
+      </div>
+    </div>
+  }
+
+  @if (problem(); as message) {
+    <p class="text-[10px] text-red-500">{{ message }}</p>
+  }
 </div>

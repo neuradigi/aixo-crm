@@ -82,12 +82,20 @@ _BRANCH_TYPES = frozenset({"branch.if", "branch.switch"})
 _WAIT_BACK_EDGE_LABEL = "timeout"
 
 
+# Display keys written into ``config`` before builder step 3b (the name is
+# now ``GraphNode.label``; the editor flag is screen-only). Built-in graphs
+# and workflows saved earlier still carry them — they aren't settings, so
+# the config check skips them rather than refusing the step.
+_LEGACY_DISPLAY_KEYS = frozenset({"label", "__valid"})
+
+
 def _config_error(model: type[BaseModel], config: dict[str, Any], *, live: bool) -> str | None:
     """First problem with ``config`` against ``model``, or ``None``.
     The draft tier ignores missing values; unknown keys and wrong
     types fail in both tiers."""
+    settings = {k: v for k, v in config.items() if k not in _LEGACY_DISPLAY_KEYS}
     try:
-        model.model_validate(config)
+        model.model_validate(settings)
     except ValidationError as exc:
         for err in exc.errors():
             if not live and err["type"] == "missing":
@@ -243,6 +251,20 @@ def validate_graph(graph: WorkflowGraph, *, live: bool = False) -> None:
                     f"branch node '{n.id}' (type='{n.type}') must have "
                     f"an outbound edge labelled '{fallback}' as the "
                     "fallback when no branch matches"
+                )
+            # Every exit must belong to a branch / case (builder step 8):
+            # an edge no case can take is a path that never runs.
+            arms = (n.config or {}).get("branches")
+            exits = {fallback} | {
+                str(arm["label"]).strip()
+                for arm in (arms if isinstance(arms, list) else [])
+                if isinstance(arm, dict) and arm.get("label")
+            }
+            stray = sorted(outbound_labels - exits)
+            if stray:
+                raise InvalidGraph(
+                    f"branch node '{n.id}' has an exit '{stray[0]}' that none of its "
+                    "cases use — remove that connection or add the case"
                 )
 
     # --- 8. Wait timing (both spellings, both tiers) ------------------

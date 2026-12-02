@@ -32,7 +32,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from src.app.core.events.conditions import evaluate_safe
 from src.app.core.workflows.actions import ActionConfig, register_action
@@ -57,6 +57,29 @@ class BranchIfConfig(ActionConfig):
     matches the run takes the ``else`` edge."""
 
     branches: list[_BranchArm] = Field(min_length=1, max_length=20)
+
+
+class _SwitchCase(ActionConfig):
+    label: str = Field(min_length=1, max_length=64)
+    value: str | int | float | bool
+
+
+class BranchSwitchConfig(ActionConfig):
+    """``branch.switch`` (``tasks/workflow-builder-contract`` step 8): the
+    value at ``path`` picks the first case whose ``value`` equals it;
+    each case is an exit named by its ``label``; no match → ``default``."""
+
+    path: str = Field(min_length=1, max_length=200)
+    branches: list[_SwitchCase] = Field(min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def _distinct_exits(self) -> BranchSwitchConfig:
+        labels = [case.label for case in self.branches]
+        if _SWITCH_DEFAULT_LABEL in labels:
+            raise ValueError("a case can't be named 'default' — that's the no-match exit")
+        if len(set(labels)) != len(labels):
+            raise ValueError("two cases have the same exit name")
+        return self
 
 
 def _condition_root(context: dict[str, Any]) -> dict[str, Any]:
@@ -109,9 +132,10 @@ async def _switch_handler(
     node: dict[str, Any],
     context: dict[str, Any],
 ):
-    """Read one value off the context + match by equality against
-    every ``branches[].value``. Missing path / no match falls
-    through to ``"default"``."""
+    """Read one value — the same paths as If/else, against the run's
+    current lead / contact (:func:`_condition_root`) — and match it by
+    equality against every ``branches[].value``. Missing path / no
+    match falls through to ``"default"``."""
     from src.app.core.events.conditions import _MISSING, _resolve_path
     from src.app.core.workflows.engine import ActionResult
 
@@ -122,7 +146,7 @@ async def _switch_handler(
     if not isinstance(path, str) or not path:
         return ActionResult(next_edge_label=_SWITCH_DEFAULT_LABEL)
 
-    resolved = _resolve_path(context, path)
+    resolved = _resolve_path(_condition_root(context), path)
     if resolved is _MISSING:
         return ActionResult(next_edge_label=_SWITCH_DEFAULT_LABEL)
 
@@ -546,7 +570,7 @@ def register() -> None:
     the registry knows about them before any engine dispatch."""
     # Step 6 — branch + switch.
     register_action("branch.if", lambda: _branch_handler, config_model=BranchIfConfig)
-    register_action("branch.switch", lambda: _switch_handler)
+    register_action("branch.switch", lambda: _switch_handler, config_model=BranchSwitchConfig)
     # Step 11 — wait / a-b / goal / wait-for-event / webhook /
     # notify / internal-note.
     register_action("flow_control.wait", lambda: _wait_handler)
