@@ -109,6 +109,10 @@ export interface NodeTypeMeta {
   hidden?: boolean;
   /** Default config the palette drops onto the canvas. */
   defaultConfig: Record<string, unknown>;
+  /** Field keys of which at least one must be filled (Send Message:
+   *  text or a file). Drives the card's "Fix" badge alongside each
+   *  field's own `required`; the backend enforces it on Publish. */
+  requireOneOf?: readonly string[];
   /** Form fields rendered on the node card. When absent the node
    *  falls back to a raw-JSON textarea (transitional — every node
    *  gets a schema in the follow-up push). */
@@ -123,6 +127,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     category: 'message', paletteTab: 'messages', outputs: 'labeled',
     labels: ['session_expired'], defaultPortTitle: 'Next',
     hint: 'Send text, a file, or both — then move straight on.',
+    requireOneOf: ['body', 'media'],
     defaultConfig: { body: '', media: null },
     configSchema: [
       { key: 'body', label: 'Message', type: 'textarea', rows: 3, maxLength: 4096,

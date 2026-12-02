@@ -29,7 +29,13 @@ import { HasUnsavedChanges } from '../../shared/guards/unsaved-changes.guard';
 import { ChatbotsApiService, TriggerConfig } from '../chatbots-api.service';
 import { CanvasNode, CanvasStateService } from './canvas-state.service';
 import { NodeConfigFormComponent } from './node-config-form/node-config-form.component';
-import { NodeTypeMeta, getNodeType, humanizeKey, portTitle } from './node-type-registry';
+import {
+  FieldSchema,
+  NodeTypeMeta,
+  getNodeType,
+  humanizeKey,
+  portTitle,
+} from './node-type-registry';
 import { ChatbotHistoryModalComponent } from './history-modal/history-modal.component';
 import { ChatbotMinimapComponent } from './minimap/minimap.component';
 import { ChatbotStatsModalComponent } from './stats-modal/stats-modal.component';
@@ -525,38 +531,38 @@ export class ChatbotBuilderPageComponent implements HasUnsavedChanges {
     () => this.nodes().filter((n) => !this.reachableNodeIds().has(n.id)).length,
   );
 
-  /** True when the node's config is missing any field marked
-   *  ``required: true`` in its schema. Read as ``[has red badge in
-   *  header]`` — pure UI signal, backend still does the real
-   *  validation on Save so no drift risk. */
+  /** True when the node's config is missing a field marked
+   *  ``required: true``, or has none of its ``requireOneOf`` fields
+   *  filled. Read as ``[has red badge in header]`` — pure UI signal,
+   *  the backend still does the real validation on Publish so no
+   *  drift risk. */
   nodeHasError(node: CanvasNode): boolean {
     const meta = getNodeType(node.type);
     if (!meta?.configSchema) return false;
-    for (const field of meta.configSchema) {
-      if (!field.required) continue;
-      const parts = field.key.split('.');
-      let cur: unknown = node.config;
-      for (const p of parts) {
-        if (cur === null || cur === undefined || typeof cur !== 'object') {
-          cur = undefined;
-          break;
-        }
-        cur = (cur as Record<string, unknown>)[p];
-      }
-      if (
-        cur === null ||
-        cur === undefined ||
-        cur === '' ||
-        (Array.isArray(cur) && cur.length === 0)
-      ) {
-        return true;
-      }
-      if (field.type === 'media_upload') {
-        const media = cur as Record<string, unknown>;
-        if (!media['file_key'] && !media['media_id']) return true;
-      }
+    const filled = (field: FieldSchema): boolean => this.isFieldFilled(field, node.config);
+    if (meta.configSchema.some((field) => field.required && !filled(field))) return true;
+    const oneOf = meta.requireOneOf;
+    return (
+      !!oneOf && !meta.configSchema.some((field) => oneOf.includes(field.key) && filled(field))
+    );
+  }
+
+  /** Whether a field's value counts as filled in: non-blank text, a
+   *  non-empty list, an uploaded file. */
+  private isFieldFilled(field: FieldSchema, config: Record<string, unknown>): boolean {
+    let value: unknown = config;
+    for (const part of field.key.split('.')) {
+      if (value === null || value === undefined || typeof value !== 'object') return false;
+      value = (value as Record<string, unknown>)[part];
     }
-    return false;
+    if (value === null || value === undefined) return false;
+    if (typeof value === 'string') return value.trim() !== '';
+    if (Array.isArray(value)) return value.length > 0;
+    if (field.type === 'media_upload') {
+      const media = value as Record<string, unknown>;
+      return !!(media['file_key'] || media['media_id']);
+    }
+    return true;
   }
 
   /** Fit the whole graph inside the visible canvas viewport by
