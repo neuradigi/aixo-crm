@@ -8,8 +8,10 @@ ids come from the config models' annotations
 (:func:`actions.iter_org_refs`) and are read with one query per kind.
 A draft may still hold an id that's gone (a person who left, a deleted
 template); it can't go live until the step is fixed. The live tier also
-refuses "Enroll in workflow" links that would make active workflows
-enroll each other in a circle (D6).
+checks the settings keyed by name rather than id — an Update field
+step's custom field and value, a Move stage step's stage — and refuses
+"Enroll in workflow" links that would make active workflows enroll each
+other in a circle (D6).
 """
 
 from __future__ import annotations
@@ -22,10 +24,13 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.contacts.groups import data_access as groups_da
+from src.app.core.custom_fields import data_access as custom_fields_da
+from src.app.core.leads import service as leads_service
 from src.app.core.templates import data_access as templates_da
 from src.app.core.users import data_access as users_da
 from src.app.core.workflows import data_access as _da
 from src.app.core.workflows.actions import ConfigPath, IdKind, get_spec, iter_org_refs
+from src.app.core.workflows.actions.records import custom_field_key, custom_value_problem
 from src.app.core.workflows.exceptions import InvalidGraph
 from src.app.core.workflows.graph import validate_graph
 from src.app.core.workflows.schemas import ClearedSetting, GraphNode, WorkflowGraph
@@ -123,6 +128,66 @@ async def _foreign_refs(
     return foreign
 
 
+#: Update field steps -> the record whose field they set.
+_UPDATE_FIELD_ENTITY = {
+    "record.update_contact_field": "contact",
+    "record.update_lead_field": "lead",
+}
+_MOVE_STAGE_TYPE = "record.update_lead_stage"
+
+
+def _bad_setting(node: GraphNode, setting: str, problem: str) -> InvalidGraph:
+    return InvalidGraph(f"node '{node.id}' ('{node.type}') {setting}: {problem}")
+
+
+async def _check_custom_fields(
+    session: AsyncSession, *, org_id: uuid.UUID, graph: WorkflowGraph
+) -> None:
+    """An Update field step's custom field is one of the org's (shown on
+    its forms) and the value fits the field's type and choices."""
+    picks: list[tuple[GraphNode, str, str]] = []
+    for node in graph.nodes:
+        entity = _UPDATE_FIELD_ENTITY.get(node.type)
+        key = custom_field_key(str(node.config.get("field_path") or "")) if entity else None
+        if entity and key:
+            picks.append((node, entity, key))
+    if not picks:
+        return
+    definitions = await custom_fields_da.list_fields_by_entities(
+        session, entity_types=sorted({entity for _, entity, _ in picks}), org_id=org_id
+    )
+    by_key = {(d.entity_type, d.field_key): d for d in definitions}
+    for node, entity, key in picks:
+        definition = by_key.get((entity, key))
+        if definition is None:
+            raise _bad_setting(node, "field_path", "not found in this organization")
+        problem = custom_value_problem(
+            definition.field_type.value,
+            (definition.options or {}).get("choices"),
+            node.config.get("value"),
+        )
+        if problem:
+            raise _bad_setting(node, "value", problem)
+
+
+async def _check_lead_stages(
+    session: AsyncSession, *, org_id: uuid.UUID, graph: WorkflowGraph
+) -> None:
+    """A Move stage step's stage is in the org's leads pipeline; moving
+    to a Lost stage needs a lost reason (the pipeline refuses one
+    without)."""
+    moves = [node for node in graph.nodes if node.type == _MOVE_STAGE_TYPE]
+    if not moves:
+        return
+    stages = {s.key: s for s in await leads_service.list_lead_stages(session, org_id=org_id)}
+    for node in moves:
+        stage = stages.get(str(node.config.get("pipeline_stage") or ""))
+        if stage is None:
+            raise _bad_setting(node, "pipeline_stage", "not found in this organization")
+        if stage.is_lost and not node.config.get("lost_reason"):
+            raise _bad_setting(node, "lost_reason", f"moving to '{stage.name}' needs a reason")
+
+
 _ENROLL_TYPE = "lifecycle.enroll_in_workflow"
 
 
@@ -188,9 +253,9 @@ async def validate_graph_with_db(
     workflow_id: uuid.UUID | None = None,
 ) -> None:
     """Pure checks in both tiers; in the live tier also the org check
-    on every id the graph holds and, given the ``workflow_id`` being
-    saved, the enrolment-loop check. Raises :class:`InvalidGraph`
-    naming what's wrong."""
+    on every id the graph holds, on custom fields and lead stages and,
+    given the ``workflow_id`` being saved, the enrolment-loop check.
+    Raises :class:`InvalidGraph` naming what's wrong."""
     validate_graph(graph, live=live)
     if not live:
         return
@@ -203,6 +268,8 @@ async def validate_graph_with_db(
                 f"node '{first.node.id}' ('{first.node.type}') {first.field}: "
                 "not found in this organization"
             )
+    await _check_custom_fields(session, org_id=org_id, graph=graph)
+    await _check_lead_stages(session, org_id=org_id, graph=graph)
     if workflow_id is not None:
         await _ensure_no_enroll_loop(session, org_id=org_id, workflow_id=workflow_id, graph=graph)
 

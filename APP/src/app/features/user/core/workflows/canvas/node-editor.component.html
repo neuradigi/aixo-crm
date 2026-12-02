@@ -140,6 +140,13 @@
             (validityChange)="onValidityChange($event)"
           />
         }
+        @case ('move_stage') {
+          <app-move-stage-editor
+            [node]="node()"
+            (configChange)="onConfigChange($event)"
+            (validityChange)="onValidityChange($event)"
+          />
+        }
         @case ('create_task') {
           <app-create-task-editor
             [node]="node()"

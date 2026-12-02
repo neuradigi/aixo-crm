@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -68,7 +69,9 @@ from src.app.core.workflows.schemas import (
     AssigneesOut,
     ConditionFieldOptionOut,
     ConditionFieldOut,
+    LeadStageOut,
     PairABRequest,
+    RecordFieldOut,
     RollbackRequest,
     ScheduleCreate,
     SchedulePreviewRequest,
@@ -447,6 +450,29 @@ async def list_assignees_endpoint(
     """Roles and active members for the assignment pickers
     (``tasks/workflow-builder-contract`` step 9)."""
     return AssigneesOut(**await workflows_service.list_assignees(db, org_id=_require_org_id()))
+
+
+@router.get("/record-fields", response_model=list[RecordFieldOut])
+async def list_record_fields_endpoint(
+    entity: Literal["contact", "lead"] = Query(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permissions(PERM_READ)),
+) -> list[RecordFieldOut]:
+    """Fields an Update field step can set on ``entity``
+    (``tasks/workflow-builder-contract`` step 12)."""
+    rows = await workflows_service.list_record_fields(db, org_id=_require_org_id(), entity=entity)
+    return [RecordFieldOut(**row) for row in rows]
+
+
+@router.get("/lead-stages", response_model=list[LeadStageOut])
+async def list_lead_stages_endpoint(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permissions(PERM_READ)),
+) -> list[LeadStageOut]:
+    """The leads pipeline stages for the Move stage picker, under the
+    workflows permission so building a workflow doesn't need pipelines read."""
+    rows = await workflows_service.list_lead_stages(db, org_id=_require_org_id())
+    return [LeadStageOut(**row) for row in rows]
 
 
 @router.get("/condition-fields", response_model=list[ConditionFieldOut])

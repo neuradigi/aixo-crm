@@ -41,7 +41,7 @@ export class NotifyUserEditorComponent {
     this.configChange.emit({ recipient: ref });
   }
   onTitleChange(value: string): void {
-    this.configChange.emit({ title: value });
+    this.configChange.emit({ title: value || undefined });
   }
   onBodyChange(value: string): void {
     this.configChange.emit({ body: value || null });

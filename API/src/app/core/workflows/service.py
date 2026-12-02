@@ -365,6 +365,43 @@ async def list_assignees(session: AsyncSession, *, org_id: uuid.UUID) -> dict[st
     }
 
 
+async def list_record_fields(
+    session: AsyncSession, *, org_id: uuid.UUID, entity: str
+) -> list[dict[str, Any]]:
+    """Fields an Update field step on ``entity`` (contact / lead) can set
+    (``tasks/workflow-builder-contract`` step 12): the record's own
+    fields, then the org's custom fields shown on its forms."""
+    from src.app.core.custom_fields import data_access as custom_fields_da
+    from src.app.core.workflows.actions.records import RECORD_FIELDS
+
+    definitions = await custom_fields_da.list_fields_by_entities(
+        session, entity_types=[entity], org_id=org_id
+    )
+    return [
+        {"path": f.path, "label": f.label, "type": f.type, "custom": False}
+        for f in RECORD_FIELDS[entity]
+    ] + [
+        {
+            "path": f"custom_data.{d.field_key}",
+            "label": d.field_label,
+            "type": d.field_type.value,
+            "custom": True,
+            "choices": (d.options or {}).get("choices"),
+        }
+        for d in definitions
+    ]
+
+
+async def list_lead_stages(session: AsyncSession, *, org_id: uuid.UUID) -> list[dict[str, Any]]:
+    """The org's leads pipeline stages for the Move stage picker."""
+    from src.app.core.leads import service as leads_service
+
+    return [
+        {"key": s.key, "name": s.name, "is_won": s.is_won, "is_lost": s.is_lost}
+        for s in await leads_service.list_lead_stages(session, org_id=org_id)
+    ]
+
+
 def live_issue(workflow: Workflow) -> str | None:
     """First reason ``workflow``'s graph couldn't run live, or ``None``.
     In-memory (the live tier of :func:`validate_graph`, no DB reads), so

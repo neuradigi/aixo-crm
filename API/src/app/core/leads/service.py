@@ -67,6 +67,7 @@ from src.app.core.leads.schemas import (
 )
 from src.app.core.pipelines import data_access as _pipelines_da
 from src.app.core.pipelines import move_card
+from src.app.core.pipelines.models import PipelineStage
 from src.app.core.pipelines.service import get_pipeline_by_key
 from src.app.core.tasks import data_access as _tasks_da
 from src.app.core.tasks import service as _tasks_service
@@ -1029,6 +1030,13 @@ async def list_leads_where(
 
 
 # --- move-stage with status auto-sync ---
+
+
+async def list_lead_stages(session: AsyncSession, *, org_id: uuid.UUID) -> list[PipelineStage]:
+    """The org's leads pipeline stages in board order (``[]`` before the
+    pipeline is seeded)."""
+    pipeline = await get_pipeline_by_key(session, key=_LEADS_PIPELINE_KEY, org_id=org_id)
+    return list(pipeline.stages) if pipeline is not None else []
 
 
 async def move_stage_for_lead(

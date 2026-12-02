@@ -41,19 +41,17 @@ Error policy: origin-service exceptions are caught + mapped to
 
 from __future__ import annotations
 
-import logging
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from decimal import Decimal
+from typing import Annotated, Any, ClassVar, Literal
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from src.app.core.workflows.actions import ActionConfig, register_action
 from src.app.core.workflows.recipients import UserRef, resolve_user_ref
-
-logger = logging.getLogger(__name__)
-
 
 # --- Helpers -------------------------------------------------------------
 
@@ -142,6 +140,15 @@ def _resolve_target_lead_id(*, node: dict[str, Any], context: dict[str, Any]) ->
 _CUSTOM_DATA_PREFIX = "custom_data."
 
 
+def custom_field_key(path: str) -> str | None:
+    """The custom-field key ``path`` names (``custom_data.<key>``), or
+    ``None`` when it isn't a single custom field."""
+    if not path.startswith(_CUSTOM_DATA_PREFIX):
+        return None
+    key = path[len(_CUSTOM_DATA_PREFIX) :]
+    return key if key and "." not in key else None
+
+
 def _field_patch(path: str, value: Any, schema: type[BaseModel]) -> dict[str, Any] | None:
     """The update payload that sets ``path`` to ``value``, or ``None``
     when a workflow may not write that path.
@@ -151,13 +158,18 @@ def _field_patch(path: str, value: Any, schema: type[BaseModel]) -> dict[str, An
     field of the entity's update schema. References (``*_id`` — owner,
     contact) and the whole ``custom_data`` object are not writable
     here; an unknown path is refused rather than silently dropped.
+    Saving checks the narrower :data:`RECORD_FIELDS`; this run-time
+    rule stays as wide so steps saved before that keep running.
     """
-    if path.startswith(_CUSTOM_DATA_PREFIX):
-        key = path[len(_CUSTOM_DATA_PREFIX) :]
-        if not key or "." in key:
-            return None
+    key = custom_field_key(path)
+    if key is not None:
         return {"custom_data": {key: value}}
-    if path == "custom_data" or path.endswith("_id") or path not in schema.model_fields:
+    if (
+        path == "custom_data"
+        or path.startswith(_CUSTOM_DATA_PREFIX)
+        or path.endswith("_id")
+        or path not in schema.model_fields
+    ):
         return None
     return {path: value}
 
@@ -301,6 +313,7 @@ async def _update_lead_stage(session, *, run, step_run, node, context):
             to_stage=new_stage.strip(),
             user_id=getattr(run, "created_by_user_id", None),
             lost_reason=cfg.get("lost_reason"),
+            lost_reason_other=cfg.get("lost_reason_other"),
         )
     except Exception as exc:
         reason, msg = _classify_exception(exc)
@@ -314,7 +327,135 @@ async def _update_lead_stage(session, *, run, step_run, node, context):
     )
 
 
-# --- Step contracts (tasks/workflow-builder-contract step 11) -----------
+# --- Step contracts (tasks/workflow-builder-contract steps 11-12) --------
+
+
+@dataclass(frozen=True, slots=True)
+class RecordField:
+    """One of a record's own fields an Update field step may set.
+    ``type`` uses the custom-field type names, so the editor renders
+    both kinds of field alike."""
+
+    path: str
+    label: str
+    type: str
+
+
+#: What a rep edits on the record. References (owner, contact), tags
+#: (the tag steps), the lead's source (where it came from) and stage
+#: (Move stage) aren't set through Update field.
+RECORD_FIELDS: dict[str, tuple[RecordField, ...]] = {
+    "contact": (
+        RecordField("full_name", "Full name", "text"),
+        RecordField("email", "Email", "email"),
+        RecordField("phone", "Phone", "phone"),
+        RecordField("source", "Source", "text"),
+    ),
+    "lead": (
+        RecordField("budget", "Budget", "currency"),
+        RecordField("currency", "Currency code", "text"),
+        RecordField("expected_close_date", "Expected close date", "date"),
+    ),
+}
+
+#: Field types whose value is text, so it may hold ``{{variables}}``
+#: (filled in, then checked, when the step runs).
+TEXT_FIELD_TYPES = frozenset({"text", "email", "phone"})
+
+FieldValue = (
+    bool
+    | int
+    | float
+    | Annotated[str, Field(min_length=1, max_length=2000)]
+    | Annotated[list[str], Field(min_length=1, max_length=100)]
+)
+
+
+def _is_variable(field_type: str, value: Any) -> bool:
+    return field_type in TEXT_FIELD_TYPES and isinstance(value, str) and "{{" in value
+
+
+def _update_schema(entity: str) -> type[BaseModel]:
+    if entity == "lead":
+        from src.app.core.leads.schemas import LeadUpdate
+
+        return LeadUpdate
+    from src.app.core.contacts.schemas import ContactUpdate
+
+    return ContactUpdate
+
+
+def custom_value_problem(field_type: str, choices: list[str] | None, value: Any) -> str | None:
+    """Why ``value`` can't go into a custom field of ``field_type`` (a
+    list field also checks its ``choices``), or ``None``."""
+    from src.app.core.custom_fields.models import FieldType
+    from src.app.shared.custom_fields.coercion import coerce_value
+
+    if _is_variable(field_type, value):
+        return None
+    try:
+        coerce_value(FieldType(field_type), "value", value)
+    except HTTPException as exc:
+        return str(exc.detail).split(": ", 1)[-1]
+    if field_type in ("select", "multiselect") and choices is not None:
+        picked = value if isinstance(value, list) else [value]
+        unknown = [v for v in picked if v not in choices]
+        if unknown:
+            return f"not one of the field's choices: {', '.join(map(str, unknown))}"
+    return None
+
+
+class _UpdateFieldConfig(ActionConfig):
+    """Update field: ``field_path`` is one of :data:`RECORD_FIELDS` or
+    ``custom_data.<key>`` (the custom field and the value's type are
+    checked against the org at live save); ``value`` is what it's set to."""
+
+    entity: ClassVar[str]
+
+    field_path: str = Field(min_length=1, max_length=128)
+    value: FieldValue
+
+    @model_validator(mode="after")
+    def _a_field_the_step_may_set(self) -> _UpdateFieldConfig:
+        if custom_field_key(self.field_path) is not None:
+            return self
+        field = next((f for f in RECORD_FIELDS[self.entity] if f.path == self.field_path), None)
+        if field is None:
+            raise ValueError(f"a workflow can't set the {self.entity}'s '{self.field_path}'")
+        if not _is_variable(field.type, self.value):
+            try:
+                _update_schema(self.entity).model_validate({field.path: self.value})
+            except ValidationError as exc:
+                raise ValueError(f"{field.label}: {exc.errors()[0]['msg']}") from exc
+        return self
+
+
+class UpdateContactFieldConfig(_UpdateFieldConfig):
+    entity: ClassVar[str] = "contact"
+
+
+class UpdateLeadFieldConfig(_UpdateFieldConfig):
+    entity: ClassVar[str] = "lead"
+
+
+class MoveStageConfig(ActionConfig):
+    """``record.update_lead_stage``: the leads pipeline stage's ``key``
+    (checked against the org at live save, where a Lost stage also needs
+    ``lost_reason``)."""
+
+    pipeline_stage: str = Field(min_length=1, max_length=64)
+    lost_reason: str | None = Field(default=None, max_length=32)
+    lost_reason_other: str | None = Field(default=None, max_length=255)
+
+    @model_validator(mode="after")
+    def _a_known_reason(self) -> MoveStageConfig:
+        from src.app.core.leads.schemas import LOST_REASONS
+
+        if self.lost_reason is not None and self.lost_reason not in LOST_REASONS:
+            raise ValueError(f"lost_reason must be one of {', '.join(LOST_REASONS)}")
+        if self.lost_reason == "other" and not (self.lost_reason_other or "").strip():
+            raise ValueError("say why the lead was lost")
+        return self
 
 
 class CreateTaskConfig(ActionConfig):
@@ -338,6 +479,31 @@ class CreateAppointmentConfig(ActionConfig):
     start_in_hours: int = Field(default=24, ge=1, le=24 * 90)
     duration_min: int = Field(default=30, ge=5, le=24 * 60)
     assignee: UserRef
+
+
+#: Bounds that keep a whole invoice inside its 12-digit amount columns
+#: (20 lines of 1,000 x 10,000,000, plus tax up to 100 %).
+MAX_INVOICE_LINES = 20
+MAX_LINE_QTY = 1_000
+MAX_UNIT_PRICE = Decimal("10000000")
+
+
+class InvoiceLineConfig(ActionConfig):
+    """One invoice line. ``description`` may hold ``{{variables}}``;
+    ``tax_pct`` ``None`` = the company's tax rate."""
+
+    description: str = Field(min_length=1, max_length=255)
+    qty: int = Field(default=1, ge=1, le=MAX_LINE_QTY)
+    unit_price: Decimal = Field(ge=0, le=MAX_UNIT_PRICE, decimal_places=2)
+    tax_pct: Decimal | None = Field(default=None, ge=0, le=100, decimal_places=2)
+
+
+class CreateInvoiceConfig(ActionConfig):
+    """``record.create_invoice``: a draft for the run's contact, in the
+    company's currency, with its lines."""
+
+    notes: str | None = Field(default=None, max_length=2000)
+    lines: list[InvoiceLineConfig] = Field(min_length=1, max_length=MAX_INVOICE_LINES)
 
 
 async def _step_user(
@@ -528,24 +694,30 @@ async def _create_appointment(session, *, run, step_run, node, context):
 
 
 async def _create_invoice(session, *, run, step_run, node, context):
-    """Drafts a new invoice via ``billing.service.create_draft``.
-    The operator pre-configures line items in node config —
-    iterated + added via ``billing.service.add_line``."""
+    """Drafts an invoice for the run's contact with the step's lines in
+    one transaction (``billing.service.create_draft``): a line that
+    doesn't fit skips the step and nothing is saved."""
     from src.app.core.billing import service as billing_service
     from src.app.core.billing.schemas import InvoiceCreate, InvoiceLineCreate
 
     cfg = node.get("config") or {}
-    contact_id = _resolve_target_contact_id(run=run, node=node, context=context)
-
-    actor_user_id = getattr(run, "created_by_user_id", None) or uuid.uuid4()
-
+    rows = cfg.get("lines")
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        return _result_skipped("validation_failed", reason="no_lines")
+    notes = cfg.get("notes")
     try:
-        invoice_payload = InvoiceCreate(
-            contact_id=contact_id,
-            notes=(
-                _render(cfg.get("notes"), context) if isinstance(cfg.get("notes"), str) else None
-            ),
-            currency=cfg.get("currency", "INR"),
+        lines = [
+            InvoiceLineCreate(
+                description=_render(row.get("description"), context),
+                qty=row.get("qty", 1),
+                unit_price=row.get("unit_price"),
+                tax_pct=row.get("tax_pct"),
+            )
+            for row in rows
+        ]
+        payload = InvoiceCreate(
+            contact_id=_resolve_target_contact_id(run=run, node=node, context=context),
+            notes=_render(notes, context) if isinstance(notes, str) else None,
         )
     except ValidationError as exc:
         return _result_skipped("validation_failed", error=str(exc))
@@ -554,39 +726,20 @@ async def _create_invoice(session, *, run, step_run, node, context):
         invoice = await billing_service.create_draft(
             session,
             org_id=run.org_id,
-            user_id=actor_user_id,
-            payload=invoice_payload,
+            user_id=getattr(run, "created_by_user_id", None),
+            payload=payload,
+            lines=lines,
         )
     except Exception as exc:
         reason, msg = _classify_exception(exc)
         return _result_skipped(reason, error=msg)
 
-    items = cfg.get("items") or []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        try:
-            line_payload = InvoiceLineCreate(
-                description=_render(item.get("description", ""), context),
-                quantity=item.get("quantity", 1),
-                unit_price=item.get("unit_price", 0),
-                tax_rate=item.get("tax_rate", 0),
-            )
-            await billing_service.add_line(
-                session,
-                invoice_id=invoice.id,
-                user_id=actor_user_id,
-                payload=line_payload,
-            )
-        except Exception as exc:
-            logger.warning("workflows.records.create_invoice add_line failed: %s", exc)
-            # Continue with remaining items + the draft invoice;
-            # don't kill the whole step for one bad line.
-
     return _result_sent(
         {
             "invoice_id": str(invoice.id),
             "invoice_currency": invoice.currency,
+            "invoice_total": str(invoice.total),
+            "line_count": len(lines),
         }
     )
 
@@ -596,9 +749,24 @@ async def _create_invoice(session, *, run, step_run, node, context):
 
 def register() -> None:
     """Register the 7 record handlers. Idempotent."""
-    register_action("record.update_contact_field", lambda: _update_contact_field)
-    register_action("record.update_lead_field", lambda: _update_lead_field)
-    register_action("record.update_lead_stage", lambda: _update_lead_stage)
+    register_action(
+        "record.update_contact_field",
+        lambda: _update_contact_field,
+        config_model=UpdateContactFieldConfig,
+        required_permission="contacts.write",
+    )
+    register_action(
+        "record.update_lead_field",
+        lambda: _update_lead_field,
+        config_model=UpdateLeadFieldConfig,
+        required_permission="leads.write",
+    )
+    register_action(
+        "record.update_lead_stage",
+        lambda: _update_lead_stage,
+        config_model=MoveStageConfig,
+        required_permission="leads.write",
+    )
     register_action("record.create_task", lambda: _create_task, config_model=CreateTaskConfig)
     register_action("record.create_note", lambda: _create_note)
     register_action(
@@ -606,11 +774,22 @@ def register() -> None:
         lambda: _create_appointment,
         config_model=CreateAppointmentConfig,
     )
-    register_action("record.create_invoice", lambda: _create_invoice)
+    register_action(
+        "record.create_invoice",
+        lambda: _create_invoice,
+        config_model=CreateInvoiceConfig,
+        required_permission="billing.write",
+    )
 
 
 # Side-effect registration on import.
 register()
 
 
-__all__ = ["register"]
+__all__ = [
+    "RECORD_FIELDS",
+    "RecordField",
+    "custom_field_key",
+    "custom_value_problem",
+    "register",
+]

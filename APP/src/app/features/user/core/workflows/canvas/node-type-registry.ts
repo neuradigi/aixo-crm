@@ -171,14 +171,14 @@ const SEND_NODES: WorkflowNodeType[] = [
   },
 ];
 
-// --- Record actions (6) -------------------------------------------------
+// --- Record actions (7) -------------------------------------------------
 
 const RECORD_NODES: WorkflowNodeType[] = [
   {
     type: 'record.update_contact_field',
     category: 'record',
     label: 'Update contact field',
-    description: 'Set / clear a field on the contact (incl. custom_data).',
+    description: 'Set one of the contact’s fields, custom fields included.',
     icon: 'UserPen',
     colorClass: 'bg-surface-2 border-subtle',
     inputPorts: 1,
@@ -188,8 +188,18 @@ const RECORD_NODES: WorkflowNodeType[] = [
     type: 'record.update_lead_field',
     category: 'record',
     label: 'Update lead field',
-    description: 'Set / clear a field on the lead (incl. pipeline_stage).',
+    description: 'Set one of the lead’s fields, custom fields included.',
     icon: 'PenSquare',
+    colorClass: 'bg-surface-2 border-subtle',
+    inputPorts: 1,
+    outputs: [{ label: null, display: 'out' }],
+  },
+  {
+    type: 'record.update_lead_stage',
+    category: 'record',
+    label: 'Move lead stage',
+    description: 'Move the lead to a pipeline stage, like dragging its card.',
+    icon: 'Columns3',
     colorClass: 'bg-surface-2 border-subtle',
     inputPorts: 1,
     outputs: [{ label: null, display: 'out' }],
@@ -235,11 +245,12 @@ const RECORD_NODES: WorkflowNodeType[] = [
     type: 'record.create_invoice',
     category: 'record',
     label: 'Create invoice',
-    description: 'Issue an invoice tied to the contact / lead.',
+    description: 'Draft an invoice with its lines for the contact.',
     icon: 'FileText',
     colorClass: 'bg-amber-500/10 border-amber-500/30',
     inputPorts: 1,
     outputs: [{ label: null, display: 'out' }],
+    defaultConfig: { lines: [{ qty: 1 }] },
   },
 ];
 

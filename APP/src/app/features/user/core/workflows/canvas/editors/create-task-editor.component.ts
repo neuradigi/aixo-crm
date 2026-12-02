@@ -59,7 +59,7 @@ export class CreateTaskEditorComponent {
   }
 
   onTitleChange(value: string): void {
-    this.configChange.emit({ title: value });
+    this.configChange.emit({ title: value || undefined });
   }
   onDescriptionChange(value: string): void {
     this.configChange.emit({ description: value || null });

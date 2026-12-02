@@ -110,6 +110,28 @@ class AssigneesOut(BaseModel):
     users: list[AssigneeOption]
 
 
+class RecordFieldOut(BaseModel):
+    """A field an Update field step can set (``GET /workflows/record-fields``):
+    the record's own fields, then its custom fields. ``type`` uses the
+    custom-field type names; list fields carry their ``choices``."""
+
+    path: str
+    label: str
+    type: str
+    custom: bool
+    choices: list[str] | None = None
+
+
+class LeadStageOut(BaseModel):
+    """A leads pipeline stage a Move stage step can pick
+    (``GET /workflows/lead-stages``)."""
+
+    key: str
+    name: str
+    is_won: bool
+    is_lost: bool
+
+
 class ActionTypeOut(BaseModel):
     """One step type in ``GET /workflows/action-types`` — the engine's
     contract the canvas palette is driven by."""

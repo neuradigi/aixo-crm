@@ -67,9 +67,11 @@ async def list_fields_by_entities(
     *,
     entity_types: list[str],
     include_hidden: bool = False,
+    org_id: uuid.UUID | None = None,
 ) -> list[CustomFieldDefinition]:
     """Batch read — pull every non-hidden definition for a set of
-    entity types in a single SQL round-trip.
+    entity types in a single SQL round-trip (the active tenant's, or
+    ``org_id``'s when given).
 
     Backs the automation module's custom-field discovery
     (``tasks/automation-conditions/`` Step 6) — the ``/event-types``
@@ -88,6 +90,8 @@ async def list_fields_by_entities(
     )
     if not include_hidden:
         stmt = stmt.where(CustomFieldDefinition.is_hidden.is_(False))
+    if org_id is not None:
+        stmt = stmt.where(CustomFieldDefinition.org_id == org_id)
     stmt = stmt.order_by(
         CustomFieldDefinition.entity_type,
         CustomFieldDefinition.display_order,

@@ -309,6 +309,25 @@ export interface Assignees {
   users: AssigneeOption[];
 }
 
+/** A field an Update field step can set — the record's own fields, then
+ *  its custom fields. `type` uses the custom-field type names; list
+ *  fields carry their `choices`. */
+export interface RecordField {
+  path: string;
+  label: string;
+  type: string;
+  custom: boolean;
+  choices?: string[] | null;
+}
+
+/** A leads pipeline stage the Move stage step can pick. */
+export interface LeadStage {
+  key: string;
+  name: string;
+  is_won: boolean;
+  is_lost: boolean;
+}
+
 export interface WorkflowImportRequest {
   json: WorkflowExportBody;
   target_folder_id?: string | null;
@@ -634,6 +653,16 @@ export class WorkflowsApiService {
       .get<Assignees>(`${this.base}/assignees`)
       .pipe(shareReplay({ bufferSize: 1, refCount: false }));
     return this.assignees$;
+  }
+
+  /** Fields an Update field step can set on a contact / lead. */
+  listRecordFields(entity: 'contact' | 'lead'): Observable<RecordField[]> {
+    return this.http.get<RecordField[]>(`${this.base}/record-fields`, { params: { entity } });
+  }
+
+  /** The leads pipeline stages for the Move stage picker. */
+  listLeadStages(): Observable<LeadStage[]> {
+    return this.http.get<LeadStage[]>(`${this.base}/lead-stages`);
   }
 
   /** Fields a trigger / If-else condition can test for `eventType`. */

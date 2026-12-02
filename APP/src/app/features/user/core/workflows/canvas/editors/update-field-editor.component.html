@@ -1,53 +1,101 @@
 <div class="space-y-3">
   <div>
-    <label class="block text-[11px] font-medium text-muted mb-1">Entity</label>
-    <div class="text-xs px-2 py-1.5 rounded bg-surface-2 border border-subtle capitalize">
-      {{ entity() }}
-    </div>
-    <p class="text-[10px] text-muted mt-1">
-      Inferred from the node type — change by swapping the node.
-    </p>
-  </div>
-
-  <div>
-    <label class="block text-[11px] font-medium text-muted mb-1">Field key</label>
-    <input
-      type="text"
-      [ngModel]="fieldKey()"
-      (ngModelChange)="onFieldKeyChange($event)"
-      placeholder="e.g. lead_score or custom_data.priority"
-      class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted"
-    />
-    @if (!fieldKey().trim()) {
-      <p class="text-[10px] text-red-500 mt-1">Field key is required.</p>
+    <span class="mb-1 block text-[11px] font-medium text-muted">Field</span>
+    @if (fieldOptions(); as options) {
+      <crm-mobile-select
+        [options]="options"
+        [value]="fieldPath()"
+        [searchable]="options.length > 8"
+        [placeholder]="options.length === 0 ? 'No fields to set' : 'Pick a field'"
+        ariaLabel="Field"
+        (valueChange)="onFieldChange($event)"
+      />
     } @else {
-      <p class="text-[10px] text-muted mt-1">
-        System fields and `custom_data.&lt;key&gt;` paths both accepted.
-      </p>
+      <p class="text-[11px] italic text-faint">Loading fields…</p>
     }
   </div>
 
-  <div>
-    <label class="block text-[11px] font-medium text-muted mb-1">Value source</label>
-    <crm-mobile-select
-      [options]="valueSourceOptions()"
-      [value]="valueSource()"
-      (valueChange)="onValueSourceChange($event)"
-      placeholder="Select…"
-    />
-  </div>
+  @if (field(); as picked) {
+    <div>
+      <span class="mb-1 block text-[11px] font-medium text-muted">Set it to</span>
+      @switch (kind()) {
+        @case ('number') {
+          <input
+            type="number"
+            [ngModel]="numberValue()"
+            (ngModelChange)="onNumberChange($event)"
+            aria-label="Value"
+            class="w-full rounded border border-subtle px-2 py-1.5 text-xs focus:border-muted focus:outline-none"
+          />
+        }
+        @case ('date') {
+          <input
+            type="date"
+            [ngModel]="textValue()"
+            (ngModelChange)="onTextChange($event)"
+            aria-label="Value"
+            class="w-full rounded border border-subtle px-2 py-1.5 text-xs focus:border-muted focus:outline-none"
+          />
+        }
+        @case ('datetime') {
+          <input
+            type="datetime-local"
+            [ngModel]="textValue()"
+            (ngModelChange)="onTextChange($event)"
+            aria-label="Value"
+            class="w-full rounded border border-subtle px-2 py-1.5 text-xs focus:border-muted focus:outline-none"
+          />
+        }
+        @case ('boolean') {
+          <crm-mobile-select
+            [options]="booleanOptions"
+            [value]="booleanValue()"
+            placeholder="Yes or no"
+            ariaLabel="Value"
+            (valueChange)="onBooleanChange($event)"
+          />
+        }
+        @case ('select') {
+          <crm-mobile-select
+            [options]="choiceOptions()"
+            [value]="textValue()"
+            [searchable]="choiceOptions().length > 8"
+            placeholder="Pick a value"
+            ariaLabel="Value"
+            (valueChange)="onTextChange($event)"
+          />
+        }
+        @case ('multiselect') {
+          <div class="space-y-1">
+            @for (choice of picked.choices ?? []; track choice) {
+              <label class="flex items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  [checked]="multiValue().includes(choice)"
+                  (change)="onChoiceToggle(choice, $event)"
+                />
+                {{ choice }}
+              </label>
+            }
+          </div>
+        }
+        @default {
+          <input
+            type="text"
+            [ngModel]="textValue()"
+            (ngModelChange)="onTextChange($event)"
+            aria-label="Value"
+            class="w-full rounded border border-subtle px-2 py-1.5 text-xs focus:border-muted focus:outline-none"
+          />
+          <p class="mt-1 text-[10px] text-muted">
+            Variables work here, e.g. {{ '{{contact.full_name}}' }}.
+          </p>
+        }
+      }
+    </div>
+  }
 
-  <div>
-    <label class="block text-[11px] font-medium text-muted mb-1">Value</label>
-    <input
-      type="text"
-      [ngModel]="value()"
-      (ngModelChange)="onValueChange($event)"
-      placeholder="literal text, or dotted path if not literal"
-      class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted"
-    />
-    @if (!value()) {
-      <p class="text-[10px] text-red-500 mt-1">Value is required.</p>
-    }
-  </div>
+  @if (problem(); as message) {
+    <p class="text-[10px] text-red-500">{{ message }}</p>
+  }
 </div>

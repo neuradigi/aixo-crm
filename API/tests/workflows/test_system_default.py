@@ -46,7 +46,7 @@ pytestmark = pytest.mark.asyncio
 
 
 def test_lead_auto_triage_graph_has_expected_structure():
-    """Pin the 10-node intake graph so a refactor of
+    """Pin the 9-node intake graph so a refactor of
     `_lead_auto_triage_graph` can't silently drop required steps."""
     entry = next(e for e in wf_gallery.CATALOG if e.id == "lead.auto_triage")
     graph = entry.graph_preview
@@ -60,9 +60,10 @@ def test_lead_auto_triage_graph_has_expected_structure():
     assert nodes_by_type.get("branch.switch") == 2
     # Routing assignment.
     assert nodes_by_type.get("routing.round_robin") == 1
-    # Stamp lead + sync contact.
-    assert nodes_by_type.get("record.update_lead_field") == 1
-    assert nodes_by_type.get("record.update_contact_field") == 1
+    # No stamp steps: they wrote fields a workflow can't set
+    # (workflow-builder-contract step 12); routing assigns the lead.
+    assert "record.update_lead_field" not in nodes_by_type
+    assert "record.update_contact_field" not in nodes_by_type
     # Tag, notify, task.
     assert nodes_by_type.get("tagging.add_tag") == 1
     assert nodes_by_type.get("flow_control.notify_user") == 1

@@ -65,9 +65,15 @@ async def list_pipelines_with_stages(
     return list(result.scalars().all())
 
 
-async def get_pipeline_by_key_with_stages(session: AsyncSession, key: str) -> Pipeline | None:
-    """Single pipeline by ``key`` with stages eager-loaded."""
-    result = await session.execute(_pipeline_select_with_stages().where(Pipeline.key == key))
+async def get_pipeline_by_key_with_stages(
+    session: AsyncSession, key: str, *, org_id: uuid.UUID | None = None
+) -> Pipeline | None:
+    """Single pipeline by ``key`` with stages eager-loaded — the active
+    tenant's, or ``org_id``'s when given."""
+    stmt = _pipeline_select_with_stages().where(Pipeline.key == key)
+    if org_id is not None:
+        stmt = stmt.where(Pipeline.org_id == org_id)
+    result = await session.execute(stmt)
     return result.scalar_one_or_none()
 
 

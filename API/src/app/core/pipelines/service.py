@@ -86,8 +86,10 @@ async def list_pipelines(session: AsyncSession) -> list[Pipeline]:
     return await _da.list_pipelines_with_stages(session)
 
 
-async def get_pipeline_by_key(session: AsyncSession, *, key: str) -> Pipeline | None:
-    return await _da.get_pipeline_by_key_with_stages(session, key)
+async def get_pipeline_by_key(
+    session: AsyncSession, *, key: str, org_id: uuid.UUID | None = None
+) -> Pipeline | None:
+    return await _da.get_pipeline_by_key_with_stages(session, key, org_id=org_id)
 
 
 async def get_pipeline_by_id(session: AsyncSession, *, pipeline_id: uuid.UUID) -> Pipeline | None:

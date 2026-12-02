@@ -142,8 +142,9 @@ const REMARKS_MAX = 2000;
 const FOLLOWUP_LOOKAHEAD_DAYS = 5 * 365;
 
 /** Lost-reason picklist mirrors ``LOST_REASONS`` in
- *  ``API/src/app/core/leads/schemas.py``. */
-const LOST_REASON_OPTIONS: ReadonlyArray<MobileSelectOption> = [
+ *  ``API/src/app/core/leads/schemas.py``. Also the workflows Move stage
+ *  step's reasons. */
+export const LOST_REASON_OPTIONS: ReadonlyArray<MobileSelectOption> = [
   { value: '', label: '— Choose a reason —' },
   { value: 'price', label: 'Price' },
   { value: 'timing', label: 'Timing' },

@@ -53,7 +53,7 @@ export class CreateAppointmentEditorComponent {
   }
 
   onTitleChange(value: string): void {
-    this.configChange.emit({ title: value });
+    this.configChange.emit({ title: value || undefined });
   }
   onAssigneeChange(ref: UserRef | null): void {
     this.configChange.emit({ assignee: ref });

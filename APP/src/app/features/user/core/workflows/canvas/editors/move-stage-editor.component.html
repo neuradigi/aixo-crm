@@ -1,0 +1,49 @@
+<div class="space-y-3">
+  <div>
+    <span class="mb-1 block text-[11px] font-medium text-muted">Move the lead to</span>
+    @if (stageOptions(); as options) {
+      <crm-mobile-select
+        [options]="options"
+        [value]="stageKey()"
+        [placeholder]="options.length === 0 ? 'No pipeline stages yet' : 'Pick a stage'"
+        ariaLabel="Stage"
+        (valueChange)="onStageChange($event)"
+      />
+    } @else {
+      <p class="text-[11px] italic text-faint">Loading stages…</p>
+    }
+    <p class="mt-1 text-[10px] text-muted">
+      Works like dragging the card on the board: the status follows the stage.
+    </p>
+  </div>
+
+  @if (stage()?.is_lost) {
+    <div>
+      <span class="mb-1 block text-[11px] font-medium text-muted">Lost reason</span>
+      <crm-mobile-select
+        [options]="reasonOptions"
+        [value]="lostReason()"
+        placeholder="Pick a reason"
+        ariaLabel="Lost reason"
+        (valueChange)="onReasonChange($event)"
+      />
+    </div>
+    @if (lostReason() === 'other') {
+      <div>
+        <span class="mb-1 block text-[11px] font-medium text-muted">Reason</span>
+        <input
+          type="text"
+          maxlength="255"
+          [ngModel]="lostReasonOther()"
+          (ngModelChange)="onReasonOtherChange($event)"
+          aria-label="Other lost reason"
+          class="w-full rounded border border-subtle px-2 py-1.5 text-xs focus:border-muted focus:outline-none"
+        />
+      </div>
+    }
+  }
+
+  @if (problem(); as message) {
+    <p class="text-[10px] text-red-500">{{ message }}</p>
+  }
+</div>

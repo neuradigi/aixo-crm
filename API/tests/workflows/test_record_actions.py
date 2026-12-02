@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy import text as sql_text
 
+from src.app.core.billing.models import Invoice, InvoiceLine
 from src.app.core.contacts.models import Contact
 from src.app.core.custom_fields.models import CustomFieldDefinition, FieldSource, FieldType
 from src.app.core.leads.models import Lead, LeadStatus
@@ -528,13 +530,13 @@ async def test_create_invoice_happy(test_db, org_id):
         "type": "record.create_invoice",
         "config": {
             "notes": "Workflow-generated invoice for {{ contact.full_name }}",
-            "items": [
+            "lines": [
+                {"description": "Consultation fee", "qty": 2, "unit_price": 5000, "tax_pct": 18},
                 {
-                    "description": "Consultation fee",
-                    "quantity": 1,
-                    "unit_price": 5000,
-                    "tax_rate": 18,
-                }
+                    "description": "Visit for {{ contact.full_name }}",
+                    "unit_price": 1500.5,
+                    "tax_pct": 0,
+                },
             ],
         },
     }
@@ -555,4 +557,34 @@ async def test_create_invoice_happy(test_db, org_id):
         reset_context(token)
 
     assert result.skip_reason is None
-    assert result.output["invoice_id"]
+    invoice_id = uuid.UUID(result.output["invoice_id"])
+    lines = (
+        (await test_db.execute(select(InvoiceLine).where(InvoiceLine.invoice_id == invoice_id)))
+        .scalars()
+        .all()
+    )
+    assert sorted((ln.description, ln.qty, ln.line_total) for ln in lines) == [
+        ("Consultation fee", 2, Decimal("11800.00")),
+        ("Visit for Asha Mehta", 1, Decimal("1500.50")),
+    ]
+    assert result.output["invoice_total"] == "13300.50"
+
+
+async def test_create_invoice_with_a_bad_line_saves_nothing(test_db, org_id):
+    contact_id = await _make_contact(test_db, org_id=org_id)
+    node = {
+        "id": "inv",
+        "type": "record.create_invoice",
+        "config": {
+            "lines": [
+                {"description": "Fee", "unit_price": 100},
+                {"description": "Refund", "unit_price": -100},
+            ]
+        },
+    }
+
+    result = await _run_step(test_db, org_id, node, _run_for(org_id, contact_id=contact_id))
+
+    assert result.skip_reason == "validation_failed"
+    invoices = (await test_db.execute(select(Invoice).where(Invoice.org_id == org_id))).all()
+    assert invoices == []

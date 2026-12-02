@@ -23,6 +23,7 @@ settings.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -89,9 +90,14 @@ async def create_draft(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
-    user_id: uuid.UUID,
+    user_id: uuid.UUID | None,
     payload: InvoiceCreate,
+    lines: Sequence[InvoiceLineCreate] = (),
 ) -> Invoice:
+    """A draft invoice, with ``lines`` when given — all saved in one
+    transaction, so a failure leaves no half-built invoice behind
+    (the workflows Create invoice step). ``user_id`` is ``None`` when no
+    person is behind it."""
     settings = await get_org_settings(session, org_id=org_id)
     inv = Invoice(
         org_id=org_id,
@@ -101,15 +107,25 @@ async def create_draft(
         notes=payload.notes,
         custom_data=payload.custom_data,
     )
-    _da.insert_invoice(session, inv)
-    await session.commit()
+    try:
+        _da.insert_invoice(session, inv)
+        if lines:
+            await session.flush()
+            rows = [_new_line(inv, line, settings.tax_rate) for line in lines]
+            for row in rows:
+                _da.insert_invoice_line(session, row)
+            _recompute_totals(inv, rows)
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
     await session.refresh(inv)
 
     await audit.log(
         "billing.invoice_created",
         entity_type="invoice",
         entity_id=inv.id,
-        after={"status": inv.status.value},
+        after={"status": inv.status.value, "lines": len(lines)},
         user_id=user_id,
     )
     return inv
@@ -164,23 +180,7 @@ async def add_line(
             detail="cannot add lines to a non-draft invoice",
         )
     settings = await get_org_settings(session, org_id=inv.org_id)
-    tax_pct = payload.tax_pct if payload.tax_pct is not None else settings.tax_rate
-
-    line_subtotal = (payload.unit_price * payload.qty).quantize(Decimal("0.01"))
-    line_tax = (line_subtotal * tax_pct / Decimal("100")).quantize(Decimal("0.01"))
-    line_total = (line_subtotal + line_tax).quantize(Decimal("0.01"))
-
-    line = InvoiceLine(
-        org_id=inv.org_id,
-        invoice_id=inv.id,
-        catalog_item_id=payload.catalog_item_id,
-        description=payload.description,
-        qty=payload.qty,
-        unit_price=payload.unit_price,
-        line_subtotal=line_subtotal,
-        tax_pct=tax_pct,
-        line_total=line_total,
-    )
+    line = _new_line(inv, payload, settings.tax_rate)
     _da.insert_invoice_line(session, line)
     await session.flush()
 
@@ -380,6 +380,25 @@ async def void(
 
 
 # --- helpers --------------------------------------------------------------
+
+
+def _new_line(inv: Invoice, payload: InvoiceLineCreate, default_tax_pct: Decimal) -> InvoiceLine:
+    """The line ``payload`` describes on ``inv``, amounts worked out; a
+    line without its own tax % takes the company's."""
+    tax_pct = payload.tax_pct if payload.tax_pct is not None else default_tax_pct
+    line_subtotal = (payload.unit_price * payload.qty).quantize(Decimal("0.01"))
+    line_tax = (line_subtotal * tax_pct / Decimal("100")).quantize(Decimal("0.01"))
+    return InvoiceLine(
+        org_id=inv.org_id,
+        invoice_id=inv.id,
+        catalog_item_id=payload.catalog_item_id,
+        description=payload.description,
+        qty=payload.qty,
+        unit_price=payload.unit_price,
+        line_subtotal=line_subtotal,
+        tax_pct=tax_pct,
+        line_total=(line_subtotal + line_tax).quantize(Decimal("0.01")),
+    )
 
 
 def _recompute_totals(inv: Invoice, lines: list[InvoiceLine]) -> None:

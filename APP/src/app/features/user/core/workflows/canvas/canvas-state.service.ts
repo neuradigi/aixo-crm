@@ -77,6 +77,16 @@ function fromSaved(graph: WorkflowGraph): WorkflowGraph {
         delete config['list_id'];
       }
       if (USER_STEP_KEYS[n.type]) liftLegacyUserKeys(n.type, config);
+      // The first Update field editor saved `field_key`, and a
+      // `value_source` the engine never read (builder step 12).
+      if (UPDATE_FIELD_TYPES.has(n.type)) {
+        if ('field_key' in config && !('field_path' in config)) {
+          config['field_path'] = config['field_key'];
+        }
+        delete config['field_key'];
+        delete config['value_source'];
+      }
+      if (n.type === 'record.create_invoice') liftLegacyInvoiceKeys(config);
       return {
         ...n,
         label: n.label ?? (typeof legacyLabel === 'string' ? legacyLabel : undefined),
@@ -86,6 +96,45 @@ function fromSaved(graph: WorkflowGraph): WorkflowGraph {
     edges: cloned.edges,
   };
 }
+
+/** Before builder step 13 the invoice editor saved `template_id` /
+ *  `amount` / `due_in_days` and the engine read `items` rows with
+ *  `quantity` / `tax_rate` — none of it made a line. Move what can be
+ *  kept onto `lines`; the rest has no place on an invoice. */
+function liftLegacyInvoiceKeys(config: Record<string, unknown>): void {
+  const items = config['items'];
+  if (Array.isArray(items) && !('lines' in config)) {
+    config['lines'] = items
+      .filter((item): item is Record<string, unknown> => typeof item === 'object' && !!item)
+      .map((item) => {
+        const line: Record<string, unknown> = { qty: item['quantity'] ?? item['qty'] ?? 1 };
+        for (const [from, to] of [
+          ['description', 'description'],
+          ['unit_price', 'unit_price'],
+          ['tax_rate', 'tax_pct'],
+          ['tax_pct', 'tax_pct'],
+        ]) {
+          if (typeof item[from] === 'number' || typeof item[from] === 'string') {
+            line[to] = item[from];
+          }
+        }
+        return line;
+      });
+  }
+  const amount = config['amount'];
+  const price = typeof amount === 'string' && amount.trim() ? Number(amount) : amount;
+  if (!('lines' in config) && typeof price === 'number' && Number.isFinite(price)) {
+    config['lines'] = [{ qty: 1, unit_price: price }];
+  }
+  for (const old of ['items', 'template_id', 'amount', 'due_in_days', 'currency']) {
+    delete config[old];
+  }
+}
+
+const UPDATE_FIELD_TYPES: ReadonlySet<string> = new Set([
+  'record.update_contact_field',
+  'record.update_lead_field',
+]);
 
 const GROUP_TYPES: ReadonlySet<string> = new Set([
   'tagging.add_to_list',

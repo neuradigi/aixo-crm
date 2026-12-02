@@ -152,7 +152,7 @@ def _placeholder_graph(
 
 
 def _lead_auto_triage_graph() -> dict[str, Any]:
-    """Build the 10-node Lead Auto-Triage graph.
+    """Build the 9-node Lead Auto-Triage graph.
 
     Layout (top-to-bottom, two branch.switch nodes drive the source +
     score paths, all paths converge on the routing node):
@@ -163,8 +163,6 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
           → branch.switch by score band      # senior pool vs sales pool
               ↓ (chosen arm sets pool var, default = "sales")
           → routing.round_robin
-          → record.update_lead_field
-          → record.update_contact_field
           → tagging.add_tag
           → flow_control.notify_user
           → record.create_task
@@ -177,8 +175,6 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
     source_branch_id = "lead-triage-source-branch"
     score_branch_id = "lead-triage-score-branch"
     route_id = "lead-triage-route"
-    stamp_lead_id = "lead-triage-stamp-lead"
-    stamp_contact_id = "lead-triage-stamp-contact"
     tag_id = "lead-triage-tag"
     notify_id = "lead-triage-notify"
     task_id = "lead-triage-task"
@@ -233,40 +229,16 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
             "config": {"label": "Round-robin assign"},
         },
         {
-            "id": stamp_lead_id,
-            "type": "record.update_lead_field",
-            "position": {"x": 360, "y": 640},
-            "config": {
-                "label": "Stamp lead",
-                "fields": {
-                    "status": "new",
-                    "assigned_to_id": "{{routing.assignee_id}}",
-                    "first_touch_at": "{{now}}",
-                },
-            },
-        },
-        {
-            "id": stamp_contact_id,
-            "type": "record.update_contact_field",
-            "position": {"x": 360, "y": 780},
-            "config": {
-                "label": "Sync contact owner",
-                "fields": {
-                    "assigned_to_id": "{{routing.assignee_id}}",
-                },
-            },
-        },
-        {
             "id": tag_id,
             "type": "tagging.add_tag",
-            "position": {"x": 360, "y": 920},
+            "position": {"x": 360, "y": 640},
             # One tag per step — the engine never read a `tags` list.
             "config": {"label": "Tag auto-triaged", "tag": "auto-triaged"},
         },
         {
             "id": notify_id,
             "type": "flow_control.notify_user",
-            "position": {"x": 360, "y": 1060},
+            "position": {"x": 360, "y": 780},
             # The lead owner is read live, so it's whoever the round robin
             # just assigned.
             "config": {
@@ -279,7 +251,7 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
         {
             "id": task_id,
             "type": "record.create_task",
-            "position": {"x": 360, "y": 1200},
+            "position": {"x": 360, "y": 920},
             "config": {
                 "label": "Follow-up task",
                 "title": "Follow up with {{lead.full_name}}",
@@ -296,7 +268,7 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
         {
             "id": goal_id,
             "type": "flow_control.goal",
-            "position": {"x": 360, "y": 1340},
+            "position": {"x": 360, "y": 1060},
             "config": {
                 "label": "Lead triaged",
                 "name": "Lead triaged + assigned",
@@ -334,12 +306,10 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
         # Slack → main path, so a hot lead also gets the standard assign
         {"id": "e-4", "source": slack_id, "target": route_id, "label": None},
         # Main flow
-        {"id": "e-5", "source": route_id, "target": stamp_lead_id, "label": None},
-        {"id": "e-6", "source": stamp_lead_id, "target": stamp_contact_id, "label": None},
-        {"id": "e-7", "source": stamp_contact_id, "target": tag_id, "label": None},
-        {"id": "e-8", "source": tag_id, "target": notify_id, "label": None},
-        {"id": "e-9", "source": notify_id, "target": task_id, "label": None},
-        {"id": "e-10", "source": task_id, "target": goal_id, "label": None},
+        {"id": "e-5", "source": route_id, "target": tag_id, "label": None},
+        {"id": "e-6", "source": tag_id, "target": notify_id, "label": None},
+        {"id": "e-7", "source": notify_id, "target": task_id, "label": None},
+        {"id": "e-8", "source": task_id, "target": goal_id, "label": None},
     ]
 
     return {"nodes": nodes, "edges": edges, "goal_node_id": goal_id}
@@ -378,14 +348,14 @@ def _sequence_entry(seq: _sequences.SequenceSeed) -> GalleryTemplate:
 CATALOG: tuple[GalleryTemplate, ...] = (
     GalleryTemplate(
         # Step 21 — renamed from "New Lead Welcome + Auto-Assign" +
-        # rebuilt as the full 10-node intake graph. Internal-only
-        # (round-robin assign + stamp + notify + follow-up task +
-        # Slack on hot path) — no contact-facing email send.
+        # rebuilt as the intake graph. Internal-only (round-robin
+        # assign + tag + notify + follow-up task + Slack on hot path)
+        # — no contact-facing email send.
         id="lead.auto_triage",
         name="New Lead Auto-Triage",
         description=(
-            "Round-robin assign every new lead to a sales rep, stamp "
-            "the status, notify the assignee, create a follow-up task, "
+            "Round-robin assign every new lead to a sales rep, tag it, "
+            "notify the assignee, create a follow-up task, "
             "and ping #sales-hot-leads on high-score arrivals."
         ),
         category=CATEGORY_SALES,

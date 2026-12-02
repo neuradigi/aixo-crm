@@ -17,6 +17,7 @@ import { CreateTaskEditorComponent } from './editors/create-task-editor.componen
 import { EnrollEditorComponent } from './editors/enroll-editor.component';
 import { GoalEditorComponent } from './editors/goal-editor.component';
 import { LifecycleEditorComponent } from './editors/lifecycle-editor.component';
+import { MoveStageEditorComponent } from './editors/move-stage-editor.component';
 import { NotifyUserEditorComponent } from './editors/notify-user-editor.component';
 import { RoutingEditorComponent } from './editors/routing-editor.component';
 import { SendEmailEditorComponent } from './editors/send-email-editor.component';
@@ -63,6 +64,7 @@ import { WebhookEditorComponent } from './editors/webhook-editor.component';
     EnrollEditorComponent,
     GoalEditorComponent,
     LifecycleEditorComponent,
+    MoveStageEditorComponent,
     NotifyUserEditorComponent,
     RoutingEditorComponent,
     SendEmailEditorComponent,
@@ -126,6 +128,7 @@ export class NodeEditorComponent {
     if (t === 'record.update_contact_field' || t === 'record.update_lead_field') {
       return 'update_field';
     }
+    if (t === 'record.update_lead_stage') return 'move_stage';
     if (t === 'record.create_task') return 'create_task';
     if (t === 'record.create_note' || t === 'flow_control.log_internal_note') {
       return 'create_note';
