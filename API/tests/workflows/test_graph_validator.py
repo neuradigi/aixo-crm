@@ -284,11 +284,14 @@ def test_wait_modes_are_checked_with_the_tiers():
             validate_graph(_wait_graph("flow_control.wait", bad), live=False)
 
 
-def test_goal_node_missing_rejected():
+def test_two_goal_steps_rejected():
     graph = _valid_trigger_send_graph()
+    for goal_id in ("g1", "g2"):
+        graph.nodes.append(GraphNode(id=goal_id, type="flow_control.goal", config={}))
+        graph.edges.append(GraphEdge(id=f"e-{goal_id}", source="t1", target=goal_id))
     with pytest.raises(InvalidGraph) as exc:
-        validate_graph(graph, goal_node_id="not_in_graph")
-    assert "goal_node_id" in exc.value.reason
+        validate_graph(graph)
+    assert exc.value.reason == "A workflow can have only one Goal step."
 
 
 def test_unknown_action_type_rejected_when_live():

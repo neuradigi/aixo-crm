@@ -94,7 +94,6 @@ def _placeholder_graph(
             "config": {
                 "label": "Trigger",
                 "event_type": trigger_event_type,
-                "re_enrollment_rule": "once",
                 "conditions": None,
             },
         }
@@ -172,7 +171,7 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
           → flow_control.goal "Lead triaged"
 
     Slack alert for hot leads is wired off the score-branch's "hot"
-    arm with its own goal.
+    arm, then joins the main path — one Goal step per workflow.
     """
     trigger_id = "lead-triage-trigger"
     source_branch_id = "lead-triage-source-branch"
@@ -185,7 +184,6 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
     task_id = "lead-triage-task"
     goal_id = "lead-triage-goal"
     slack_id = "lead-triage-slack-hot"
-    slack_goal_id = "lead-triage-slack-goal"
 
     nodes: list[dict[str, Any]] = [
         {
@@ -195,7 +193,6 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
             "config": {
                 "label": "New lead created",
                 "event_type": "lead.created",
-                "re_enrollment_rule": "once",
                 "conditions": None,
             },
         },
@@ -321,15 +318,6 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
                 ),
             },
         },
-        {
-            "id": slack_goal_id,
-            "type": "flow_control.goal",
-            "position": {"x": 640, "y": 640},
-            "config": {
-                "label": "Hot lead alert sent",
-                "name": "Hot lead Slack alert",
-            },
-        },
     ]
 
     edges: list[dict[str, Any]] = [
@@ -345,10 +333,8 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
         {"id": "e-3a", "source": score_branch_id, "target": route_id, "label": "warm"},
         {"id": "e-3b", "source": score_branch_id, "target": route_id, "label": "default"},
         {"id": "e-3c", "source": score_branch_id, "target": slack_id, "label": "hot"},
-        # Slack → its own goal (hot path still falls through to main
-        # via a second edge so the lead also gets the standard assign)
+        # Slack → main path, so a hot lead also gets the standard assign
         {"id": "e-4", "source": slack_id, "target": route_id, "label": None},
-        {"id": "e-4b", "source": slack_id, "target": slack_goal_id, "label": None},
         # Main flow
         {"id": "e-5", "source": route_id, "target": stamp_lead_id, "label": None},
         {"id": "e-6", "source": stamp_lead_id, "target": stamp_contact_id, "label": None},
@@ -457,10 +443,8 @@ def get_template(template_id: str) -> GalleryTemplate | None:
 
 def _strip_send_template_ids(graph: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of ``graph`` with every send-action node's
-    ``template_id`` removed (so the cloned workflow lands invalid
-    until the operator picks a real template per the Step-15 editor's
-    validation markers).
-    """
+    ``template_id`` removed — the clone can't go live until the
+    operator picks a real template per step."""
     nodes = list(graph.get("nodes") or [])
     new_nodes: list[dict[str, Any]] = []
     for node in nodes:
@@ -468,7 +452,6 @@ def _strip_send_template_ids(graph: dict[str, Any]) -> dict[str, Any]:
         if node_type.startswith("send.") or node_type.startswith("record.create_"):
             new_config = dict(node.get("config") or {})
             new_config.pop("template_id", None)
-            new_config["__valid"] = False
             new_nodes.append({**node, "config": new_config})
         else:
             new_nodes.append(node)
@@ -532,13 +515,11 @@ async def clone_from_gallery(
         from src.app.core.workflows.seeds import seed_sequence_templates
 
         template_ids = await seed_sequence_templates(session, org_id=org_id, user_id=user_id)
-        graph_dict, goal_node_id = _sequences.build_graph(seq, template_ids)
+        graph_dict, _ = _sequences.build_graph(seq, template_ids)
     else:
         graph_dict = _strip_send_template_ids(entry.graph_preview)
-        # Drop goal_node_id from graph_dict before re-validation — the
-        # workflow service's WorkflowCreate carries it separately.
-        goal_node_id = entry.graph_preview.get("goal_node_id")
 
+    # The server derives the goal from the graph (``graph.goal_node_id``).
     payload = WorkflowCreate(
         name=base_name,
         description=entry.description,
@@ -547,7 +528,6 @@ async def clone_from_gallery(
         is_marketing=entry.is_marketing,
         re_enrollment_rule=entry.re_enrollment_rule,
         graph=WorkflowGraph.model_validate(graph_dict),
-        goal_node_id=goal_node_id,
         stop_rules=list(entry.stop_rules),
     )
 
@@ -562,18 +542,11 @@ async def clone_from_gallery(
         # `(2)` suffix" requirement).
         existing = await _existing_names_in_org(session, org_id=org_id)
         bumped = _next_unique_name(base_name, existing)
-        payload = WorkflowCreate(
-            name=bumped,
-            description=entry.description,
-            category=entry.category,
-            folder_id=folder_id,
-            is_marketing=entry.is_marketing,
-            re_enrollment_rule=entry.re_enrollment_rule,
-            graph=WorkflowGraph.model_validate(graph_dict),
-            goal_node_id=goal_node_id,
-        )
         return await workflows_service.create_workflow(
-            session, org_id=org_id, user_id=user_id, payload=payload
+            session,
+            org_id=org_id,
+            user_id=user_id,
+            payload=payload.model_copy(update={"name": bumped}),
         )
 
 

@@ -17,19 +17,21 @@ import {
   MobileSelectComponent,
   MobileSelectOption,
 } from '../../../shared/forms/mobile-select.component';
-import { CustomEventTypeOption, WorkflowsApiService } from '../../workflows-api.service';
+import {
+  CustomEventTypeOption,
+  WorkflowReEnrollment,
+  WorkflowsApiService,
+} from '../../workflows-api.service';
 import { StopRuleOption, stopRulesFor } from '../../stop-rules';
 import { CanvasNode, CanvasStateService } from '../canvas-state.service';
 import { ConditionsBuilderComponent } from '../conditions-builder.component';
 import { ConditionNode, EVENT_TYPES, variableGroupsForEvent } from './editor-contract';
 
-type ReEnrollmentRule = 'once' | 'daily' | 'never';
-
 /** Custom events publish on the bus as `custom.<event_key>`. */
 const CUSTOM_EVENT_PREFIX = 'custom.';
 
 const RE_ENROLLMENT_OPTIONS: Array<{
-  value: ReEnrollmentRule;
+  value: WorkflowReEnrollment;
   label: string;
   description: string;
 }> = [
@@ -53,9 +55,9 @@ const RE_ENROLLMENT_OPTIONS: Array<{
 /**
  * Trigger node editor. Operator picks:
  *   - `event_type` from the catalogue (Step-5 backend's `EVENT_DESCRIPTIONS`).
- *   - `re_enrollment_rule` (mirrors the workflow-level rule for this
- *     specific trigger — workflows-spec Step 1 left room for per-
- *     trigger override; Step 15 surfaces it).
+ *   - the workflow's re-enrolment rule (edited through canvas state and
+ *     saved on the workflow — the engine reads it there, not from the
+ *     trigger step).
  *   - `conditions` AST (via the shared builder; required to keep the
  *     trigger from firing on every event of that type).
  *
@@ -174,9 +176,7 @@ export class TriggerEditorComponent {
 
   readonly eventType = computed<string>(() => (this.node().config?.['event_type'] as string) ?? '');
 
-  readonly reEnrollmentRule = computed<ReEnrollmentRule>(
-    () => (this.node().config?.['re_enrollment_rule'] as ReEnrollmentRule) ?? 'once',
-  );
+  readonly reEnrollmentRule = this.state.reEnrollmentRule;
 
   readonly conditions = computed<ConditionNode | null>(
     () => (this.node().config?.['conditions'] as ConditionNode | null) ?? null,
@@ -205,8 +205,8 @@ export class TriggerEditorComponent {
     this.configChange.emit({ event_type: value });
   }
 
-  onReEnrollmentChange(value: ReEnrollmentRule): void {
-    this.configChange.emit({ re_enrollment_rule: value });
+  onReEnrollmentChange(value: WorkflowReEnrollment): void {
+    this.state.setReEnrollmentRule(value);
   }
 
   onConditionsChange(tree: ConditionNode | null): void {

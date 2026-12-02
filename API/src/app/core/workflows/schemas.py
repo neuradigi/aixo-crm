@@ -170,7 +170,6 @@ class WorkflowCreate(BaseModel):
     is_marketing: bool = True
     re_enrollment_rule: _ReEnrollmentLiteral = "once"
     graph: WorkflowGraph = Field(default_factory=WorkflowGraph)
-    goal_node_id: str | None = Field(default=None, max_length=64)
     cost_per_run_cents: int = Field(default=0, ge=0)
     # workflow-sequences — "stop this sequence when…" rule keys; checked
     # against the trigger by the service (``stop_rules.validate``).
@@ -188,11 +187,9 @@ class WorkflowUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     category: str | None = Field(default=None, max_length=64)
     folder_id: uuid.UUID | None = None
-    status: _WorkflowStatusLiteral | None = None
     is_marketing: bool | None = None
     re_enrollment_rule: _ReEnrollmentLiteral | None = None
     graph: WorkflowGraph | None = None
-    goal_node_id: str | None = Field(default=None, max_length=64)
     cost_per_run_cents: int | None = Field(default=None, ge=0)
     stop_rules: list[_StopRuleKey] | None = Field(default=None, max_length=8)
     # Step 17 — operator-supplied description of the change, lands on
@@ -426,6 +423,8 @@ class WorkflowExport(BaseModel):
     graph: WorkflowGraph
     re_enrollment_rule: str = "once"
     is_marketing: bool = True
+    # Older exports carry it; ignored — the server derives the goal from
+    # the graph (``graph.goal_node_id``).
     goal_node_id: str | None = None
     cost_per_run_cents: int = 0
     stop_rules: list[_StopRuleKey] = Field(default_factory=list, max_length=8)

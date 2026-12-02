@@ -121,21 +121,20 @@ export interface WorkflowCreatePayload {
   is_marketing?: boolean;
   re_enrollment_rule?: WorkflowReEnrollment;
   graph?: WorkflowGraph;
-  goal_node_id?: string | null;
   cost_per_run_cents?: number;
   stop_rules?: string[];
 }
 
+/** The server derives the goal from the graph's Goal step; status only
+ *  changes through activate / pause / archive. */
 export interface WorkflowUpdatePayload {
   name?: string;
   description?: string | null;
   category?: string;
   folder_id?: string | null;
-  status?: WorkflowStatus;
   is_marketing?: boolean;
   re_enrollment_rule?: WorkflowReEnrollment;
   graph?: WorkflowGraph;
-  goal_node_id?: string | null;
   cost_per_run_cents?: number;
   stop_rules?: string[];
   /** Step 17 — describes the change saved with this PATCH. Lands on
@@ -291,7 +290,8 @@ export interface WorkflowExportBody {
   graph: WorkflowGraph;
   re_enrollment_rule: WorkflowReEnrollment;
   is_marketing: boolean;
-  goal_node_id: string | null;
+  /** Only in older export files — ignored on import. */
+  goal_node_id?: string | null;
   cost_per_run_cents: number;
   schema_version: number;
 }

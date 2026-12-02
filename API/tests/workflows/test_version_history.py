@@ -108,7 +108,6 @@ async def _make_workflow(test_db, *, org_id, name: str | None = None) -> Workflo
         is_marketing=True,
         re_enrollment_rule="once",
         graph=WorkflowGraph.model_validate(_trigger_send_goal_graph()),
-        goal_node_id="g1",
         cost_per_run_cents=0,
     )
     return await workflows_service.create_workflow(
@@ -286,8 +285,8 @@ async def test_export_workflow_returns_documented_schema(test_db, org_id):
         "graph",
         "re_enrollment_rule",
         "is_marketing",
-        "goal_node_id",
         "cost_per_run_cents",
+        "stop_rules",
         "schema_version",
     }
     assert set(body.keys()) == expected_keys
@@ -313,7 +312,6 @@ async def test_export_then_import_round_trips_graph(test_db, org_id):
             is_marketing=body["is_marketing"],
             re_enrollment_rule=body["re_enrollment_rule"],
             graph=WorkflowGraph.model_validate(body["graph"]),
-            goal_node_id=body["goal_node_id"],
             cost_per_run_cents=body["cost_per_run_cents"],
         )
         imported, _ = await workflows_service.import_workflow(
@@ -362,7 +360,6 @@ async def test_import_clears_unknown_template_id_and_lists_it(test_db, org_id):
         is_marketing=True,
         re_enrollment_rule="once",
         graph=WorkflowGraph.model_validate(graph_with_template),
-        goal_node_id="g1",
         cost_per_run_cents=0,
     )
     token = set_context(RequestContext(org_id=org_id))
@@ -399,7 +396,6 @@ async def test_import_auto_suffixes_duplicate_name(test_db, org_id):
             is_marketing=True,
             re_enrollment_rule="once",
             graph=WorkflowGraph.model_validate(_trigger_send_goal_graph()),
-            goal_node_id="g1",
             cost_per_run_cents=0,
         )
         second, _ = await workflows_service.import_workflow(

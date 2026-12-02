@@ -1,7 +1,7 @@
 # Workflow builder ↔ engine contract (v3)
 
-> **Paused after step 6a (owner, 2026-12-01)** to run `tasks/workflow-sequences` first. Steps 6b-16
-> are parked as planned below; 6a is built (left uncommitted at the owner's request).
+> Paused after step 6a (2026-12-01) to run `tasks/workflow-sequences`; **resumed 2026-12-02 at 6b**.
+> Sequences delivered the Wait half of 6c and most of 16's gallery rewrite.
 
 **Goal:** every step a user can add on the workflow canvas saves in exactly the shape the
 engine runs, is checked when the workflow is saved (whatever the entry point), asks for people /
@@ -239,8 +239,8 @@ migrated; goal as an end-of-path marker.
 | 4b | Import clears ids not found in the org (one query per kind) and lists what it cleared; `iter_org_refs` reads saved (raw) config | `actions/__init__.py`, `graph_service.py`, `service.py`, `router.py`, `schemas.py`, canvas page + API type, tests |
 | 5 | Loop guard (`chain_depth` + migration) + enroll cycle check under org lock; A/B pairing goes through the go-live checks | `engine.py`, `models.py` + migration, `graph_service.py`, `data_access.py`, `service.py`, `router.py`, `lifecycle.py`, tests |
 | 6a | Version token on update / activate / rollback (row lock, 409 `version_conflict`); canvas + list send it, keep edits on conflict; "Save & activate" activates the saved version | `schemas.py`, `service.py`, `data_access.py`, `exceptions.py`, `router.py`, canvas page, list page, API service, tests |
-| 6b | Write schemas stop taking `status` / `goal_node_id`; server-derived `goal_node_id` (at most one goal) on every entry point + backfill | `schemas.py`, `service.py`, `graph.py`, migration, canvas page, tests |
-| 6c | `re_enrollment_rule` home (row only; trigger editor via canvas state); Wait always writes `delay_seconds` (1 min - 30 days), old Waits shown as 1 minute | canvas state / page, `trigger-editor`, `wait-editor`, `graph.py`, tests |
+| 6b | Write schemas stop taking `status` / `goal_node_id`; server-derived `goal_node_id` (at most one goal) on every entry point + backfill; Auto-Triage down to one Goal step | `graph.py`, `graph_service.py`, `schemas.py`, `service.py`, `router.py`, `templates_gallery.py`, migration `0258`, API types, tests |
+| 6c | `re_enrollment_rule` home (row only; trigger editor via canvas state; built-in triggers stop writing it). Wait half delivered by workflow-sequences step 4 | canvas state / page, `trigger-editor`, `seeds.py`, `templates_gallery.py`, `sequence_seeds.py`, tests |
 | 7 | Shared condition builder (engine AST) + field specs in `core/events`; trigger + If/else; current-record evaluation | shared builder, `core/events/*`, `branch-editor`, `trigger-editor`, `engine.py`, tests |
 | 8 | Switch with per-case exits | `switch-editor`, `node.component`, `flow_control.py` model, tests |
 | 9 | Assignment pickers + `role_id:` pools + crash fix | `routing-editor`, `routing.py`, tests |

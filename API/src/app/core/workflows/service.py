@@ -54,7 +54,7 @@ from src.app.core.workflows.exceptions import (
     WorkflowNotFound,
     WorkflowVersionConflict,
 )
-from src.app.core.workflows.graph import validate_graph
+from src.app.core.workflows.graph import goal_node_id, validate_graph
 from src.app.core.workflows.graph_service import clear_foreign_ids, validate_graph_with_db
 from src.app.core.workflows.models import (
     ConcurrencyPolicy,
@@ -143,12 +143,7 @@ async def create_workflow(
 
     # DB-bound validation: template-id references resolve, action
     # types resolve, no cycles, single trigger, etc.
-    await validate_graph_with_db(
-        session,
-        org_id=org_id,
-        graph=payload.graph,
-        goal_node_id=payload.goal_node_id,
-    )
+    await validate_graph_with_db(session, org_id=org_id, graph=payload.graph)
 
     workflow = Workflow(
         org_id=org_id,
@@ -161,7 +156,7 @@ async def create_workflow(
         re_enrollment_rule=WorkflowReEnrollmentRule(payload.re_enrollment_rule),
         is_marketing=payload.is_marketing,
         graph=payload.graph.model_dump(),
-        goal_node_id=payload.goal_node_id,
+        goal_node_id=goal_node_id(payload.graph),
         cost_per_run_cents=payload.cost_per_run_cents,
         enabled_event_types=_extract_event_types(payload.graph),
         stop_rules=_checked_stop_rules(list(payload.stop_rules), payload.graph),
@@ -281,11 +276,7 @@ def live_issue(workflow: Workflow) -> str | None:
     In-memory (the live tier of :func:`validate_graph`, no DB reads), so
     the list page can show "Needs attention" for every row it renders."""
     try:
-        validate_graph(
-            WorkflowGraph.model_validate(workflow.graph),
-            goal_node_id=workflow.goal_node_id,
-            live=True,
-        )
+        validate_graph(WorkflowGraph.model_validate(workflow.graph), live=True)
     except InvalidGraph as exc:
         return exc.reason
     except ValueError:
@@ -422,13 +413,11 @@ async def update_workflow(
             new_graph_obj = payload.graph
         else:
             new_graph_obj = WorkflowGraph.model_validate(changes["graph"])
-        goal = changes.get("goal_node_id", workflow.goal_node_id)
         live = workflow.status == WorkflowStatus.active
         await validate_graph_with_db(
             session,
             org_id=org_id,
             graph=new_graph_obj,
-            goal_node_id=goal,
             live=live,
             workflow_id=workflow.id,
         )
@@ -449,10 +438,10 @@ async def update_workflow(
     #
     # Fields where an explicit ``null`` payload MUST be honoured (the
     # user is clearing a nullable column — e.g. moving a workflow out
-    # of every folder into "No folder", or removing a goal node).
+    # of every folder into "No folder").
     # Distinguished from the plain list below where NULL either isn't
     # allowed by the DB or wouldn't make sense semantically.
-    for key in ("folder_id", "goal_node_id", "description"):
+    for key in ("folder_id", "description"):
         if key in changes:
             setattr(workflow, key, changes[key])
     # Remaining scalar fields keep the legacy "ignore null" guard —
@@ -466,21 +455,9 @@ async def update_workflow(
     if "re_enrollment_rule" in changes and changes["re_enrollment_rule"] is not None:
         workflow.re_enrollment_rule = WorkflowReEnrollmentRule(changes["re_enrollment_rule"])
 
-    # Status changes go through ``change_status`` so the state
-    # machine is enforced consistently.
-    if "status" in changes and changes["status"] is not None:
-        new_status = WorkflowStatus(changes["status"])
-        if new_status != workflow.status:
-            await _transition_status_in_session(
-                session,
-                workflow=workflow,
-                org_id=org_id,
-                new_status=new_status,
-                caller_role_id=caller_role_id,
-            )
-
     if new_graph_obj is not None:
         workflow.graph = new_graph_obj.model_dump()
+        workflow.goal_node_id = goal_node_id(new_graph_obj)
         workflow.enabled_event_types = _extract_event_types(new_graph_obj)
         workflow.current_version = workflow.current_version + 1
         version = WorkflowVersion(
@@ -579,12 +556,7 @@ async def _transition_status_in_session(
         # sneak past the structural checks.
         graph = WorkflowGraph.model_validate(workflow.graph)
         await validate_graph_with_db(
-            session,
-            org_id=org_id,
-            graph=graph,
-            goal_node_id=workflow.goal_node_id,
-            live=True,
-            workflow_id=workflow.id,
+            session, org_id=org_id, graph=graph, live=True, workflow_id=workflow.id
         )
         await _ensure_step_permissions(session, graph=graph, caller_role_id=caller_role_id)
 
@@ -843,17 +815,13 @@ async def rollback_workflow(
     graph_obj = WorkflowGraph.model_validate(graph_dict)
     live = workflow.status == WorkflowStatus.active
     await validate_graph_with_db(
-        session,
-        org_id=org_id,
-        graph=graph_obj,
-        goal_node_id=workflow.goal_node_id,
-        live=live,
-        workflow_id=workflow.id,
+        session, org_id=org_id, graph=graph_obj, live=live, workflow_id=workflow.id
     )
     if live:
         await _ensure_step_permissions(session, graph=graph_obj, caller_role_id=caller_role_id)
 
     workflow.graph = graph_obj.model_dump()
+    workflow.goal_node_id = goal_node_id(graph_obj)
     workflow.enabled_event_types = _extract_event_types(graph_obj)
     workflow.current_version = workflow.current_version + 1
     workflow.updated_by_user_id = user_id
@@ -896,7 +864,6 @@ async def export_workflow(
             else str(workflow.re_enrollment_rule)
         ),
         "is_marketing": bool(workflow.is_marketing),
-        "goal_node_id": workflow.goal_node_id,
         "cost_per_run_cents": int(workflow.cost_per_run_cents or 0),
         "stop_rules": list(workflow.stop_rules or []),
         "schema_version": 1,

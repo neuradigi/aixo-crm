@@ -756,7 +756,6 @@ async def clone_workflow_endpoint(
                 else str(source.re_enrollment_rule)
             ),
             graph=WorkflowGraph.model_validate(source.graph),
-            goal_node_id=source.goal_node_id,
             cost_per_run_cents=source.cost_per_run_cents,
             stop_rules=list(source.stop_rules or []),
         )
@@ -1082,7 +1081,6 @@ async def import_workflow_endpoint(
         is_marketing=body.is_marketing,
         re_enrollment_rule=body.re_enrollment_rule,
         graph=body.graph,
-        goal_node_id=body.goal_node_id,
         cost_per_run_cents=body.cost_per_run_cents,
         stop_rules=body.stop_rules,
     )

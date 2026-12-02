@@ -110,9 +110,9 @@ async def test_clone_from_gallery_creates_draft_and_carries_graph(test_db, org_i
 
 async def test_clone_strips_template_id_from_send_actions(test_db, org_id):
     """Send-action + record.create_* nodes ship with `template_id`
-    removed + `__valid=false` stamped so the Step-15 editor lights
-    the red validation dot until the operator picks a real
-    template per node."""
+    removed, so the clone can't go live until a real template is
+    picked per step. Nothing else lands in their config (the editor's
+    validity flag is screen-only)."""
     token = set_context(RequestContext(org_id=org_id))
     try:
         clone = await templates_gallery.clone_from_gallery(
@@ -133,9 +133,7 @@ async def test_clone_strips_template_id_from_send_actions(test_db, org_id):
         assert "template_id" not in cfg, (
             f"send node {node['id']} still carries template_id after clone"
         )
-        assert cfg.get("__valid") is False, (
-            "stripped send nodes must stamp __valid=false for the editor"
-        )
+        assert "__valid" not in cfg
 
 
 # ---------------------------------------------------------------------------

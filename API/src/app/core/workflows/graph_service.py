@@ -177,7 +177,6 @@ async def validate_graph_with_db(
     *,
     org_id: uuid.UUID,
     graph: WorkflowGraph,
-    goal_node_id: str | None = None,
     live: bool = False,
     workflow_id: uuid.UUID | None = None,
 ) -> None:
@@ -185,7 +184,7 @@ async def validate_graph_with_db(
     on every id the graph holds and, given the ``workflow_id`` being
     saved, the enrolment-loop check. Raises :class:`InvalidGraph`
     naming what's wrong."""
-    validate_graph(graph, goal_node_id=goal_node_id, live=live)
+    validate_graph(graph, live=live)
     if not live:
         return
     refs = _org_refs(graph, live=True)

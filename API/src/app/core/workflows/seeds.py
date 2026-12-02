@@ -479,7 +479,6 @@ def _build_preset_graph(spec: _PresetSpec, *, template_id: str) -> dict[str, Any
             "config": {
                 "label": "Trigger",
                 "event_type": spec.event_type,
-                "re_enrollment_rule": "once",
                 "conditions": spec.conditions or None,
             },
         },

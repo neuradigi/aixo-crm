@@ -31,8 +31,8 @@ normative: the `tbl_` naming map, now at [`API/docs/TABLE_NAMING_MAP.md`](../API
 
 | Track | Steps | Last touched | What it is |
 |---|---|---|---|
-| [workflow-builder-contract](workflow-builder-contract/README.md) | 16 | 2026-12-01 | Paused after step 6a (6b-16 parked). Canvas and engine share one contract: typed step settings checked on save (draft vs live), org-checked picks, per-step permissions, loop guard, pickers everywhere |
-| [workflow-sequences](workflow-sequences/README.md) | 10 | 2026-12-01 | Active — plan in review: multi-day sequences that send, stop per lead, send at a time of day |
+| [workflow-builder-contract](workflow-builder-contract/README.md) | 16 | 2026-12-01 | Resumed 2026-12-02 at step 6b. Canvas and engine share one contract: typed step settings checked on save (draft vs live), org-checked picks, per-step permissions, loop guard, pickers everywhere |
+| [workflow-sequences](workflow-sequences/README.md) | 12 | 2026-12-01 | Done: multi-day sequences that send, stop per lead, send at a time of day |
 | [workflow-safety](workflow-safety/README.md) | 3 | 2026-12-01 | Live workflow safety fixes: SSRF-safe webhooks/Slack, Update-field no longer wipes custom fields, built-in workflows not auto-active |
 | [whatsapp-assignment-scope](whatsapp-assignment-scope/README.md) | 2 | 2026-12-01 | Security: conversations are only ever assigned to active staff of their own org (rules, keywords, bot hand-off, manual transfer, email default) |
 | [auto-keys](auto-keys/README.md) | 5 | 2026-12-01 | Custom fields + custom events: users type only a name; the server derives the key (never reused after delete); keys hidden from every screen |

@@ -584,21 +584,26 @@ export class WorkflowCanvasPageComponent {
     // Only the stop rules that fit the current trigger (the server
     // refuses the rest).
     const stop_rules = allowedStopRules(this.state.stopRules(), this.state.triggerEventType());
+    const re_enrollment_rule = this.state.reEnrollmentRule();
     const patchBody: {
       name: string;
       graph: typeof graph;
       stop_rules: string[];
+      re_enrollment_rule: typeof re_enrollment_rule;
       change_note?: string;
       expected_version?: number;
     } = {
       name,
       graph,
       stop_rules,
+      re_enrollment_rule,
       expected_version: this.loadedWorkflow()?.current_version,
     };
     if (opts.changeNote) patchBody.change_note = opts.changeNote;
 
-    const obs = id ? this.api.patch(id, patchBody) : this.api.create({ name, graph, stop_rules });
+    const obs = id
+      ? this.api.patch(id, patchBody)
+      : this.api.create({ name, graph, stop_rules, re_enrollment_rule });
 
     obs.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (workflow) => {

@@ -28,7 +28,8 @@ Checks (per the Step-2 spec):
      single back-edge (timeout → previous node) is allowed.
   5. No orphan nodes — every non-trigger node is reachable from
      the trigger by directed traversal.
-  6. ``goal_node_id`` (when set) references a node in the graph.
+  6. At most one Goal step — the server derives the workflow's
+     ``goal_node_id`` from it (:func:`goal_node_id`).
   7. Branch / switch nodes have at least one outbound edge with a
      non-null label.
   8. Wait steps (both spellings) carry their timing —
@@ -111,9 +112,21 @@ def _check_wait_timing(node_id: str, config: dict[str, Any], key: str, *, live: 
         raise InvalidGraph(f"wait node '{node_id}' must wait between 1 minute and 30 days")
 
 
-def validate_graph(
-    graph: WorkflowGraph, *, goal_node_id: str | None = None, live: bool = False
-) -> None:
+_GOAL_TYPE = "flow_control.goal"
+
+
+def goal_node_id(graph: WorkflowGraph) -> str | None:
+    """The id of the graph's Goal step, or ``None`` without one
+    (``tasks/workflow-builder-contract`` D10: the server derives the
+    workflow's goal on every save; clients never send it). More than
+    one Goal step raises :class:`InvalidGraph`."""
+    goals = [n.id for n in graph.nodes if n.type == _GOAL_TYPE]
+    if len(goals) > 1:
+        raise InvalidGraph("A workflow can have only one Goal step.")
+    return goals[0] if goals else None
+
+
+def validate_graph(graph: WorkflowGraph, *, live: bool = False) -> None:
     """Pure-Python graph validation. Raises
     :class:`InvalidGraph` on the FIRST failed check.
 
@@ -201,9 +214,8 @@ def validate_graph(
         sample = sorted(unreachable)[:3]
         raise InvalidGraph("workflow.graph has unreachable nodes: " + ", ".join(sample))
 
-    # --- 6. goal_node_id (when set) exists ---------------------------
-    if goal_node_id is not None and goal_node_id not in node_ids:
-        raise InvalidGraph(f"goal_node_id '{goal_node_id}' not present in graph")
+    # --- 6. At most one Goal step ------------------------------------
+    goal_node_id(graph)
 
     # --- 7. Branch / switch nodes have labelled outbound edges -------
     outbound_by_source: dict[str, list[Any]] = defaultdict(list)
@@ -307,4 +319,4 @@ def validate_graph(
                     ) from exc
 
 
-__all__ = ["validate_graph"]
+__all__ = ["goal_node_id", "validate_graph"]

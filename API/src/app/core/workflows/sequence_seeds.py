@@ -300,7 +300,6 @@ def build_graph(seq: SequenceSeed, template_ids: dict[str, str]) -> tuple[dict[s
             "config": {
                 "label": "Trigger",
                 "event_type": seq.trigger_event_type,
-                "re_enrollment_rule": seq.re_enrollment_rule,
                 "conditions": seq.trigger_conditions,
             },
         }

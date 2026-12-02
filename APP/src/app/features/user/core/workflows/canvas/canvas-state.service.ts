@@ -1,6 +1,6 @@
 import { Injectable, computed, signal } from '@angular/core';
 
-import { WorkflowGraph, WorkflowRead } from '../workflows-api.service';
+import { WorkflowGraph, WorkflowRead, WorkflowReEnrollment } from '../workflows-api.service';
 import { getNodeType } from './node-type-registry';
 
 /**
@@ -46,8 +46,10 @@ function cloneGraph(graph: WorkflowGraph): WorkflowGraph {
 
 /** Graphs saved before `tasks/workflow-builder-contract` step 3b keep
  *  the display name in `config.label` and an editor flag in
- *  `config.__valid`. Move the name onto the node and drop the flag so
- *  `config` only holds the step's settings. */
+ *  `config.__valid`; before step 6c the trigger editor also wrote
+ *  `config.re_enrollment_rule`, which the engine never read (the rule
+ *  lives on the workflow). Move the name onto the node and drop the
+ *  rest so `config` only holds the step's settings. */
 function fromSaved(graph: WorkflowGraph): WorkflowGraph {
   const cloned = cloneGraph(graph);
   return {
@@ -57,6 +59,7 @@ function fromSaved(graph: WorkflowGraph): WorkflowGraph {
       const legacyLabel = config['label'];
       delete config['label'];
       delete config['__valid'];
+      delete config['re_enrollment_rule'];
       return {
         ...n,
         label: n.label ?? (typeof legacyLabel === 'string' ? legacyLabel : undefined),
@@ -93,6 +96,7 @@ export class CanvasStateService {
   private readonly dirtySig = signal<boolean>(false);
   private readonly nameSig = signal<string>('');
   private readonly stopRulesSig = signal<readonly string[]>([]);
+  private readonly reEnrollmentRuleSig = signal<WorkflowReEnrollment>('once');
   private readonly statusSig = signal<WorkflowRead['status']>('draft');
   private readonly workflowIdSig = signal<string | null>(null);
   private readonly invalidNodeIdsSig = signal<ReadonlySet<string>>(new Set());
@@ -116,6 +120,9 @@ export class CanvasStateService {
   /** Workflow-level "Stop this sequence when…" rule keys (saved on the
    *  workflow, not the graph; not part of undo). */
   readonly stopRules = this.stopRulesSig.asReadonly();
+  /** Workflow-level re-enrolment rule — what the engine applies (saved
+   *  on the workflow, not the graph; not part of undo). */
+  readonly reEnrollmentRule = this.reEnrollmentRuleSig.asReadonly();
   readonly status = this.statusSig.asReadonly();
   readonly workflowId = this.workflowIdSig.asReadonly();
   /** Steps whose editor reports missing settings. Screen-only — never
@@ -135,6 +142,7 @@ export class CanvasStateService {
     this.workflowIdSig.set(workflow.id);
     this.nameSig.set(workflow.name);
     this.stopRulesSig.set(workflow.stop_rules ?? []);
+    this.reEnrollmentRuleSig.set(workflow.re_enrollment_rule);
     this.statusSig.set(workflow.status);
     this.nodesSig.set(graph.nodes);
     this.edgesSig.set(graph.edges);
@@ -153,6 +161,7 @@ export class CanvasStateService {
     this.workflowIdSig.set(null);
     this.nameSig.set(name);
     this.stopRulesSig.set([]);
+    this.reEnrollmentRuleSig.set('once');
     this.statusSig.set('draft');
     this.nodesSig.set([]);
     this.edgesSig.set([]);
@@ -199,6 +208,12 @@ export class CanvasStateService {
 
   setStopRules(keys: readonly string[]): void {
     this.stopRulesSig.set([...keys]);
+    this.dirtySig.set(true);
+  }
+
+  setReEnrollmentRule(value: WorkflowReEnrollment): void {
+    if (value === this.reEnrollmentRuleSig()) return;
+    this.reEnrollmentRuleSig.set(value);
     this.dirtySig.set(true);
   }
 
