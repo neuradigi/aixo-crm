@@ -210,6 +210,19 @@ def errored_result(reason: str) -> NodeResult:
 # that matches none of its options.
 NO_MATCH_LABEL = "no_match"
 
+# File kinds a bot message can carry (Media Button header, Send Message).
+_STORED_MEDIA_TYPES = frozenset({"image", "video", "document"})
+
+
+def stored_media_error(media: Any) -> str | None:
+    """Why an uploaded-file descriptor (``{type, file_key | media_id,
+    filename, mime_type}``) can't be sent, or ``None`` when it can."""
+    if not isinstance(media, dict) or not (media.get("file_key") or media.get("media_id")):
+        return "needs an uploaded image, video or document"
+    if media.get("type") not in _STORED_MEDIA_TYPES:
+        return f"file type must be one of {sorted(_STORED_MEDIA_TYPES)}"
+    return None
+
 
 def reply_text_for_matching(ctx: NodeExecutionContext) -> str:
     """The customer's reply as the button / list matchers should read
@@ -241,5 +254,6 @@ __all__ = [
     "load_lead_data",
     "match_button_reply",
     "reply_text_for_matching",
+    "stored_media_error",
     "wa_window_open_or_take_session_expired",
 ]

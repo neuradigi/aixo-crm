@@ -54,7 +54,8 @@ from src.app.core.chatbots.schemas import ChatbotGraph
 # ``NodeNotAvailable`` (Step 7).
 NODE_TYPES: frozenset[str] = frozenset(
     {
-        # Messages tab (7)
+        # Messages tab (8)
+        "send_message",
         "text_button",
         "media_button",
         "list",
@@ -143,10 +144,12 @@ _UNAVAILABLE_TYPES: dict[str, str] = {
     "single_product": "Single Product",
     "multi_product": "Multi Product",
 }
-_HEADER_MEDIA_TYPES = frozenset({"image", "video", "document"})
+_MEDIA_TYPES = frozenset({"image", "video", "document"})
 
 # WhatsApp Cloud API interactive-message limits.
 _BODY_MAX = 1024
+_TEXT_MAX = 4096
+_CAPTION_MAX = 1024
 _BUTTON_TITLE_MAX = 20
 _LIST_BUTTON_MAX = 20
 _LIST_TITLE_MAX = 24
@@ -167,7 +170,9 @@ def validate_for_publish(graph: ChatbotGraph) -> None:
                 f"{_UNAVAILABLE_TYPES[n.type]} steps aren't available yet — "
                 "remove the step to go live"
             )
-        if n.type == "text_button":
+        if n.type == "send_message":
+            _check_send_message(cfg)
+        elif n.type == "text_button":
             _check_body("Text Button", cfg)
             _check_buttons("Text Button", cfg)
         elif n.type == "media_button":
@@ -187,6 +192,21 @@ def _check_body(step: str, cfg: dict) -> None:
         raise InvalidGraph(f"{step} step: the message is empty")
     if len(body) > _BODY_MAX:
         raise InvalidGraph(f"{step} step: the message is longer than {_BODY_MAX} characters")
+
+
+def _check_send_message(cfg: dict) -> None:
+    body = str(cfg.get("body") or "").strip()
+    media = cfg.get("media")
+    if media is not None and _media_missing(media):
+        raise InvalidGraph("Send Message step: the attached file is incomplete — upload it again")
+    if not body and media is None:
+        raise InvalidGraph("Send Message step: add a message, a file, or both")
+    limit = _CAPTION_MAX if media is not None else _TEXT_MAX
+    if len(body) > limit:
+        detail = " when a file is attached" if media is not None else ""
+        raise InvalidGraph(
+            f"Send Message step: the message is longer than {limit} characters{detail}"
+        )
 
 
 def _check_unique_titles(step: str, what: str, titles: list[str]) -> None:
@@ -218,13 +238,16 @@ def _check_buttons(step: str, cfg: dict) -> None:
     _check_unique_titles(step, "button", titles)
 
 
-def _check_header_media(cfg: dict) -> None:
-    media = cfg.get("header_media")
-    if (
+def _media_missing(media: object) -> bool:
+    return (
         not isinstance(media, dict)
-        or media.get("type") not in _HEADER_MEDIA_TYPES
+        or media.get("type") not in _MEDIA_TYPES
         or not (media.get("file_key") or media.get("media_id"))
-    ):
+    )
+
+
+def _check_header_media(cfg: dict) -> None:
+    if _media_missing(cfg.get("header_media")):
         raise InvalidGraph("Media Button step: upload an image, video or document")
 
 

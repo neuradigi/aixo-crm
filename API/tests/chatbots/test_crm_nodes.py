@@ -32,14 +32,11 @@ def test_all_step10_nodes_registered() -> None:
         assert t in NODE_REGISTRY, f"node '{t}' not registered"
 
 
-def test_final_registry_size_is_24() -> None:
-    """All 24 node types from Decision §5 (23 original + the two AI
-    stubs that ``tasks/ai-assistants`` Step 9 wired live — one
-    replacing the original count of 23 that also included the two
-    stubs; the delta traces to test-collection import order rather
-    than a new registration). Guardrail against a future accidental
-    deletion."""
-    assert len(NODE_REGISTRY) == 24
+def test_final_registry_size_is_25() -> None:
+    """Every node type in ``graph.NODE_TYPES`` has a registered handler
+    (the 24 original types + Send Message). Guardrail against a future
+    accidental deletion."""
+    assert len(NODE_REGISTRY) == 25
 
 
 # --- Handoff -------------------------------------------------------------

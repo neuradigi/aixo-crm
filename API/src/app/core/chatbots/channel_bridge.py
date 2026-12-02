@@ -218,7 +218,7 @@ async def send_bot_text(
         msg_id = await send_bot_email(session, conversation=conversation, body=text, run_id=run_id)
         return {"send_kind": "text", "text": text, "message_id": str(msg_id)}
 
-    ref = await _dispatch_channel_send(
+    ref, _ = await _dispatch_channel_send(
         session,
         conversation=conversation,
         text=text,
@@ -301,7 +301,7 @@ async def send_bot_interactive_buttons(
             run_id=run_id,
         )
     else:
-        ref = await _dispatch_channel_send(
+        ref, _ = await _dispatch_channel_send(
             session,
             conversation=conversation,
             text=body_text,
@@ -385,7 +385,7 @@ async def send_bot_interactive_list(
             session, conversation=conversation, body=body_text, choices=choices, run_id=run_id
         )
     else:
-        ref = await _dispatch_channel_send(
+        ref, _ = await _dispatch_channel_send(
             session,
             conversation=conversation,
             text=body_text,
@@ -406,6 +406,57 @@ async def send_bot_interactive_list(
         "sections": sections,
         "message_id": str(msg_id),
     }
+
+
+async def send_bot_message(
+    session: AsyncSession,
+    *,
+    conversation: Conversation,
+    run_id: uuid.UUID,
+    text: str,
+    media: dict[str, Any] | None = None,
+    is_test: bool = False,
+) -> dict[str, Any]:
+    """A plain bot message (Send Message step): text, an uploaded file
+    (``{type, file_key | media_id, filename, mime_type}``) captioned
+    with the text, or both. No reply is awaited. On email the file is
+    attached."""
+    transcript: dict[str, Any] = {"send_kind": "message", "text": text}
+    if media:
+        transcript["media"] = media
+    if is_test:
+        return {**transcript, "test_mode": True}
+
+    if conversation.channel == ConversationChannel.email:
+        msg_id = await send_bot_email(
+            session,
+            conversation=conversation,
+            body=text,
+            attachments=await _email_attachments(conversation.org_id, media),
+            run_id=run_id,
+        )
+        return {**transcript, "message_id": str(msg_id)}
+
+    attachments = [{**media, "caption": text or None}] if media else []
+    ref, sent_attachments = await _dispatch_channel_send(
+        session,
+        conversation=conversation,
+        text=text,
+        interactive=None,
+        attachments=attachments,
+    )
+    # The inbox row needs text; a file-only message reads "[image]".
+    row_text = text if text or not media else f"[{media['type']}]"
+    msg_id = await _persist_bot_outbound(
+        session,
+        conversation=conversation,
+        run_id=run_id,
+        text=row_text,
+        interactive_payload=None,
+        channel_message_id=ref.channel_message_id,
+        attachments=sent_attachments,
+    )
+    return {**transcript, "message_id": str(msg_id)}
 
 
 async def send_bot_email(
@@ -506,50 +557,60 @@ async def _dispatch_channel_send(
     text: str,
     interactive: dict[str, Any] | None,
     attachments: list[dict[str, Any]],
-):
+) -> tuple[Any, list[dict[str, Any]]]:
     """Resolve the right adapter for the conversation's channel and
     dispatch the send. Bot-outbound path — bypasses the block-list
     pre-flight in ``send_outbound`` because bot flows on blocked
     numbers can't happen (contact opt-out is checked upstream in
-    the trigger matcher)."""
+    the trigger matcher). Returns the adapter's send ref and the
+    attachments as sent (stored files swapped for Meta media ids) for
+    the outbound Message row."""
     from src.app.core.conversations.adapters.whatsapp import (
         WhatsAppSendError,
         resolve_whatsapp_adapter,
     )
     from src.app.core.conversations.registry import resolve
 
-    def _kwargs(send_interactive: dict[str, Any] | None) -> dict[str, Any]:
+    def _kwargs(
+        send_interactive: dict[str, Any] | None, send_attachments: list[dict[str, Any]]
+    ) -> dict[str, Any]:
         send_kwargs: dict[str, Any] = {
             "org_id": conversation.org_id,
             "external_id": conversation.external_id,
             "text": text,
-            "attachments": attachments,
+            "attachments": send_attachments,
         }
         if send_interactive is not None:
             send_kwargs["interactive"] = send_interactive
         return send_kwargs
 
     if conversation.channel != ConversationChannel.whatsapp:
-        return await resolve(conversation.channel).send(**_kwargs(interactive))
+        ref = await resolve(conversation.channel).send(**_kwargs(interactive, attachments))
+        return ref, attachments
 
     adapter = await resolve_whatsapp_adapter(
         session,
         phone_id=getattr(conversation, "received_via_phone_id", None),
     )
-    send_interactive, cached = await _with_meta_header_media(
-        adapter, org_id=conversation.org_id, interactive=interactive
+    send_interactive, send_attachments, cached = await _with_meta_media(
+        adapter, org_id=conversation.org_id, interactive=interactive, attachments=attachments
     )
     try:
-        return await adapter.send(**_kwargs(send_interactive))
+        ref = await adapter.send(**_kwargs(send_interactive, send_attachments))
     except WhatsAppSendError:
         if not cached:
             raise
-        # Meta no longer accepts the cached media id (deleted / number
+        # Meta no longer accepts a cached media id (deleted / number
         # re-registered) — upload the file afresh and send once more.
-        send_interactive, _ = await _with_meta_header_media(
-            adapter, org_id=conversation.org_id, interactive=interactive, refresh=True
+        send_interactive, send_attachments, _ = await _with_meta_media(
+            adapter,
+            org_id=conversation.org_id,
+            interactive=interactive,
+            attachments=attachments,
+            refresh=True,
         )
-        return await adapter.send(**_kwargs(send_interactive))
+        ref = await adapter.send(**_kwargs(send_interactive, send_attachments))
+    return ref, send_attachments
 
 
 # Meta media ids expire 30 days after upload. One is reused for 25 days
@@ -575,55 +636,78 @@ def _remember_wa_media_id(phone_id: str, file_key: str, media_id: str) -> None:
     _wa_media_ids[(phone_id, file_key)] = (media_id, now + _WA_MEDIA_ID_TTL)
 
 
-async def _with_meta_header_media(
+async def _meta_media_id(
+    adapter: Any,
+    *,
+    org_id: uuid.UUID,
+    media: dict[str, Any],
+    refresh: bool,
+) -> tuple[str, bool]:
+    """Meta media id for a stored file descriptor, and whether it came
+    from the cache. An uploaded file (``file_key``) is registered via
+    ``POST /{phone_id}/media`` and the id reused for 25 days
+    (``refresh`` forces a new upload); a legacy pasted ``media_id`` is
+    passed through untouched."""
+    if media.get("media_id"):
+        return str(media["media_id"]), False
+
+    from src.app.core.conversations.media_upload import upload_to_meta
+    from src.app.shared.storage import get_storage
+    from src.app.shared.storage.keys import assert_org_key
+
+    key = assert_org_key(org_id, str(media.get("file_key") or ""))
+    cached_id = None if refresh else _cached_wa_media_id(adapter._phone_id, key)
+    if cached_id is not None:
+        return cached_id, True
+    media_id = await upload_to_meta(
+        phone_id=adapter._phone_id,
+        token=adapter._token,
+        api_version=adapter._api_version,
+        file_bytes=await get_storage().get(key),
+        mime_type=str(media.get("mime_type") or ""),
+        filename=str(media.get("filename") or "file"),
+    )
+    _remember_wa_media_id(adapter._phone_id, key, media_id)
+    return media_id, False
+
+
+async def _with_meta_media(
     adapter: Any,
     *,
     org_id: uuid.UUID,
     interactive: dict[str, Any] | None,
+    attachments: list[dict[str, Any]],
     refresh: bool = False,
-) -> tuple[dict[str, Any] | None, bool]:
-    """Swap a stored media header for one Meta can send. An uploaded
-    file (``file_key``) is registered with Meta via ``POST
-    /{phone_id}/media`` and the id reused for 25 days (``refresh``
-    forces a new upload); a legacy pasted ``media_id`` is passed
-    through untouched. Returns the envelope and whether it carries a
-    cached id, so the caller can retry with a fresh upload."""
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], bool]:
+    """Swap stored files for ones Meta can send — a Media Button header
+    inside ``interactive`` and any ``file_key`` attachment (Send
+    Message). Returns both, plus whether any id came from the cache so
+    the caller can retry with a fresh upload."""
+    cached = False
     header = (interactive or {}).get("header")
     media = header.get("media") if isinstance(header, dict) else None
-    if not isinstance(media, dict) or interactive is None:
-        return interactive, False
+    if interactive is not None and isinstance(media, dict):
+        media_id, hit = await _meta_media_id(adapter, org_id=org_id, media=media, refresh=refresh)
+        cached = cached or hit
+        interactive = {
+            **interactive,
+            "header": {
+                "media": {
+                    "type": media.get("type"),
+                    "id": media_id,
+                    "filename": media.get("filename"),
+                }
+            },
+        }
 
-    cached = False
-    media_id = media.get("media_id")
-    if not media_id:
-        from src.app.core.conversations.media_upload import upload_to_meta
-        from src.app.shared.storage import get_storage
-        from src.app.shared.storage.keys import assert_org_key
-
-        key = assert_org_key(org_id, str(media.get("file_key") or ""))
-        media_id = None if refresh else _cached_wa_media_id(adapter._phone_id, key)
-        cached = media_id is not None
-        if media_id is None:
-            media_id = await upload_to_meta(
-                phone_id=adapter._phone_id,
-                token=adapter._token,
-                api_version=adapter._api_version,
-                file_bytes=await get_storage().get(key),
-                mime_type=str(media.get("mime_type") or ""),
-                filename=str(media.get("filename") or "file"),
-            )
-            _remember_wa_media_id(adapter._phone_id, key, media_id)
-    envelope = {
-        **interactive,
-        "header": {
-            "media": {
-                "type": media.get("type"),
-                "id": media_id,
-                "filename": media.get("filename"),
-            }
-        },
-    }
-    return envelope, cached
+    sent_attachments: list[dict[str, Any]] = []
+    for att in attachments:
+        if isinstance(att, dict) and att.get("file_key"):
+            media_id, hit = await _meta_media_id(adapter, org_id=org_id, media=att, refresh=refresh)
+            cached = cached or hit
+            att = {**{k: v for k, v in att.items() if k != "file_key"}, "media_id": media_id}
+        sent_attachments.append(att)
+    return interactive, sent_attachments, cached
 
 
 async def _persist_bot_outbound(
@@ -634,6 +718,7 @@ async def _persist_bot_outbound(
     text: str,
     interactive_payload: dict[str, Any] | None,
     channel_message_id: str | None,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> uuid.UUID:
     """Insert the outbound Message row tagged with ``chatbot_run_id``.
     Layered-architecture exception: this helper stages the row via
@@ -651,7 +736,7 @@ async def _persist_bot_outbound(
         direction=MessageDirection.out,
         sender_user_id=None,
         text=text,
-        attachments=[],
+        attachments=attachments or [],
         interactive_payload=interactive_payload,
         channel_message_id=channel_message_id,
         payload={"authored_by": "chatbot"},
@@ -670,6 +755,7 @@ __all__: list[str] = [
     "is_within_wa_window_by_conv_id",
     "render_variables",
     "send_bot_email",
+    "send_bot_message",
     "send_bot_text",
     "send_bot_interactive_buttons",
     "send_bot_interactive_list",

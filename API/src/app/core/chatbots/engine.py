@@ -71,6 +71,7 @@ DEFAULT_ORG_REPLY_CAP = 10_000
 # WA 24h window checks gate these.
 _SEND_CAPABLE_NODE_TYPES: frozenset[str] = frozenset(
     {
+        "send_message",
         "text_button",
         "media_button",
         "list",

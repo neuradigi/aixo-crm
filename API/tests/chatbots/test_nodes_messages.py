@@ -418,10 +418,8 @@ async def test_media_button_sends_header_media_with_buttons() -> None:
 
 @pytest.mark.asyncio
 async def test_media_button_accepts_legacy_media_id() -> None:
-    from src.app.core.chatbots.nodes.media_button import header_media_error
-
-    assert header_media_error({"type": "video", "media_id": "123"}) is None
-    assert header_media_error({"type": "audio", "media_id": "123"}) is not None
+    assert _shared.stored_media_error({"type": "video", "media_id": "123"}) is None
+    assert _shared.stored_media_error({"type": "audio", "media_id": "123"}) is not None
 
 
 # --- Template: failed port -------------------------------------------------
@@ -455,3 +453,65 @@ async def test_template_send_failure_routes_to_failed_port(
     # Bot sends never pass a (fake) user — the chat must not be claimed.
     assert calls["user_id"] is None
     assert calls["chatbot_run_id"] == ctx.run.id
+
+
+# --- Send Message ------------------------------------------------------------
+
+
+def _send_ctx(config: dict) -> SimpleNamespace:
+    return SimpleNamespace(
+        session=None,
+        run=SimpleNamespace(id=uuid.uuid4(), conversation_id=None, contact_id=None),
+        bot=SimpleNamespace(id=uuid.uuid4(), graph={"edges": []}),
+        node_id="n1",
+        node_type="send_message",
+        node_config=config,
+        run_context={},
+        is_test=True,
+    )
+
+
+_FILE = {
+    "type": "document",
+    "file_key": "org/chatbots/media/plan.pdf",
+    "filename": "plan.pdf",
+    "mime_type": "application/pdf",
+}
+
+
+@pytest.mark.asyncio
+async def test_send_message_sends_and_moves_on_without_waiting() -> None:
+    from src.app.core.chatbots.nodes.send_message import handle
+
+    result = await handle(_send_ctx({"body": "Here's the plan", "media": _FILE}))
+    assert result.error is None
+    assert result.park_key is None  # never waits for a reply
+    assert result.next_edge_label is None  # default "Next" edge
+    assert result.output["text"] == "Here's the plan"
+    assert result.output["media"] == _FILE
+
+
+@pytest.mark.asyncio
+async def test_send_message_file_only_is_allowed() -> None:
+    from src.app.core.chatbots.nodes.send_message import handle
+
+    result = await handle(_send_ctx({"body": "", "media": _FILE}))
+    assert result.error is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("config", "reason"),
+    [
+        ({"body": "  ", "media": None}, "message, a file, or both"),
+        ({"body": "x" * 4097}, "4096"),
+        ({"body": "x" * 1025, "media": _FILE}, "1024"),
+        ({"body": "hi", "media": {"type": "image"}}, "uploaded"),
+    ],
+)
+async def test_send_message_rejects_bad_config(config: dict, reason: str) -> None:
+    from src.app.core.chatbots.nodes.send_message import handle
+
+    result = await handle(_send_ctx(config))
+    assert result.error is not None
+    assert reason in result.error

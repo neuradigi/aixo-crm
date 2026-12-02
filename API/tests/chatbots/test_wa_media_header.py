@@ -87,14 +87,14 @@ _ADAPTER = SimpleNamespace(_phone_id="p1", _token="t", _api_version="v19.0")
 
 @pytest.mark.asyncio
 async def test_media_id_uploaded_once_then_reused(meta_uploads: list[str]) -> None:
-    from src.app.core.chatbots.channel_bridge import _with_meta_header_media
+    from src.app.core.chatbots.channel_bridge import _with_meta_media
 
     org_id = uuid.uuid4()
-    first, first_cached = await _with_meta_header_media(
-        _ADAPTER, org_id=org_id, interactive=_media_interactive(org_id)
+    first, _, first_cached = await _with_meta_media(
+        _ADAPTER, org_id=org_id, interactive=_media_interactive(org_id), attachments=[]
     )
-    second, second_cached = await _with_meta_header_media(
-        _ADAPTER, org_id=org_id, interactive=_media_interactive(org_id)
+    second, _, second_cached = await _with_meta_media(
+        _ADAPTER, org_id=org_id, interactive=_media_interactive(org_id), attachments=[]
     )
     assert meta_uploads == ["m1"]
     assert (first_cached, second_cached) == (False, True)
@@ -135,7 +135,7 @@ async def test_rejected_cached_media_id_is_reuploaded_and_resent(
     conversation = SimpleNamespace(
         org_id=org_id, external_id="919000000001", channel=ConversationChannel.whatsapp
     )
-    result = await channel_bridge._dispatch_channel_send(
+    result, _ = await channel_bridge._dispatch_channel_send(
         None,  # type: ignore[arg-type]
         conversation=conversation,
         text="Look",
@@ -144,3 +144,32 @@ async def test_rejected_cached_media_id_is_reuploaded_and_resent(
     )
     assert result == "ok"
     assert sent_ids == ["m1", "m2"]
+
+
+@pytest.mark.asyncio
+async def test_file_attachment_swapped_for_meta_media_id(meta_uploads: list[str]) -> None:
+    """Send Message files go out as a media message; the outbound row
+    keeps the Meta id the inbox media proxy reads, not the storage key."""
+    from src.app.core.chatbots.channel_bridge import _with_meta_media
+
+    org_id = uuid.uuid4()
+    attachment = {
+        "type": "document",
+        "file_key": f"{org_id}/chatbots/media/plan.pdf",
+        "filename": "plan.pdf",
+        "mime_type": "application/pdf",
+        "caption": "Floor plan",
+    }
+    _, sent, cached = await _with_meta_media(
+        _ADAPTER, org_id=org_id, interactive=None, attachments=[attachment]
+    )
+    assert sent == [
+        {
+            "type": "document",
+            "filename": "plan.pdf",
+            "mime_type": "application/pdf",
+            "caption": "Floor plan",
+            "media_id": "m1",
+        }
+    ]
+    assert cached is False

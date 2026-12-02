@@ -117,7 +117,21 @@ export interface NodeTypeMeta {
 
 // prettier-ignore
 export const NODE_TYPES: readonly NodeTypeMeta[] = [
-  // --- Messages tab (7) ---
+  // --- Messages tab (8) ---
+  {
+    type: 'send_message', label: 'Send Message', icon: 'message-square',
+    category: 'message', paletteTab: 'messages', outputs: 'labeled',
+    labels: ['session_expired'], defaultPortTitle: 'Next',
+    hint: 'Send text, a file, or both — then move straight on.',
+    defaultConfig: { body: '', media: null },
+    configSchema: [
+      { key: 'body', label: 'Message', type: 'textarea', rows: 3, maxLength: 4096,
+        placeholder: 'Enter message here',
+        help: 'Max 4096 characters — 1024 when a file is attached (the text becomes its caption).' },
+      { key: 'media', label: 'File (optional)', type: 'media_upload',
+        help: 'Image, video or document sent with the message. On email it is attached (max 10 MB).' },
+    ],
+  },
   {
     type: 'text_button', label: 'Text Button', icon: 'list',
     category: 'message', paletteTab: 'messages', outputs: 'dynamic',

@@ -102,11 +102,10 @@ def test_every_declared_node_type_registers_cleanly() -> None:
         validate_graph(graph)
 
 
-def test_node_type_registry_has_23_types() -> None:
+def test_node_type_registry_has_25_types() -> None:
     """Guardrail against silent additions. If this breaks intentionally,
-    bump the number here and add the new type to ``README.md``
-    Decision §5."""
-    assert len(NODE_TYPES) == 23
+    bump the number here (25 = the 24 original types + Send Message)."""
+    assert len(NODE_TYPES) == 25
 
 
 def test_pydantic_rejects_duplicate_node_ids() -> None:
@@ -146,6 +145,8 @@ _OK_LIST = {
 
 
 def test_publish_accepts_valid_message_steps() -> None:
+    validate_for_publish(_graph_with("send_message", {"body": "Thanks!"}))
+    validate_for_publish(_graph_with("send_message", {"body": "", "media": _OK_MEDIA}))
     validate_for_publish(_graph_with("text_button", _OK_BUTTONS))
     validate_for_publish(_graph_with("media_button", {**_OK_BUTTONS, "header_media": _OK_MEDIA}))
     validate_for_publish(_graph_with("list", _OK_LIST))
@@ -205,6 +206,9 @@ def test_publish_accepts_valid_message_steps() -> None:
             "needs a title",
         ),
         ("template", {"template_id": None}, "choose a template"),
+        ("send_message", {"body": " ", "media": None}, "message, a file, or both"),
+        ("send_message", {"body": "x" * 1025, "media": _OK_MEDIA}, "when a file is attached"),
+        ("send_message", {"body": "hi", "media": {"type": "image"}}, "upload it again"),
         ("catalog_message", {}, "aren't available"),
     ],
 )

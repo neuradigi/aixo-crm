@@ -6,7 +6,7 @@ time. Side-effect import from here ensures every handler is wired
 before the first bus event fires.
 
 Step 7 (this module load):
-  * ``text_button``, ``media_button``, ``list``, ``template``
+  * ``send_message``, ``text_button``, ``media_button``, ``list``, ``template``
   * commerce stubs: ``catalog_message``, ``single_product``, ``multi_product``
 
 Steps 8-10 add: ``ask_question``, ``ask_address``, ``ask_location``,
@@ -37,12 +37,15 @@ from src.app.core.chatbots.nodes import (  # noqa: F401
     delay,
     end_bot,
     handoff_to_human,
-    list as _list_node,
     media_button,
     multi_product,
+    send_message,
     set_custom_field,
     single_ai_message,
     single_product,
     template,
     text_button,
+)
+from src.app.core.chatbots.nodes import (
+    list as _list_node,
 )
