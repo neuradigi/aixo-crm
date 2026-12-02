@@ -62,7 +62,8 @@ def _is_placeholder(graph: Any) -> bool:
     """Still the old seed: a send step with no template picked."""
     nodes = graph.get("nodes") if isinstance(graph, dict) else None
     return any(
-        str(n.get("type", "")).startswith("send.") and not (n.get("config") or {}).get("template_id")
+        str(n.get("type", "")).startswith("send.")
+        and not (n.get("config") or {}).get("template_id")
         for n in nodes or []
         if isinstance(n, dict)
     )

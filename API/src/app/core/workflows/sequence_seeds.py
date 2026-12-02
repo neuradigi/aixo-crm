@@ -197,7 +197,10 @@ SEQUENCES: tuple[SequenceSeed, ...] = (
         goal_label="Customer onboarded",
         touches=(
             # 1 hour after payment, so it doesn't land with the receipt.
-            ({"mode": "duration", "amount": 1, "unit": "hours", "delay_seconds": 3600}, "seq.welcome.day0"),
+            (
+                {"mode": "duration", "amount": 1, "unit": "hours", "delay_seconds": 3600},
+                "seq.welcome.day0",
+            ),
             (_days_at(1), "seq.welcome.day1"),
             (_days_at(2), "seq.welcome.day3"),
             (_days_at(4), "seq.welcome.day7"),
@@ -284,9 +287,7 @@ def free_name(name: str, taken: set[str]) -> str:
     return candidate
 
 
-def build_graph(
-    seq: SequenceSeed, template_ids: dict[str, str]
-) -> tuple[dict[str, Any], str]:
+def build_graph(seq: SequenceSeed, template_ids: dict[str, str]) -> tuple[dict[str, Any], str]:
     """``(graph, goal_node_id)`` for ``seq``. Send steps get the org's
     template id for their seed key, or none (the step then needs a
     template picked before going live). Node ids are stable per sequence."""
@@ -327,7 +328,12 @@ def build_graph(
         )
         y += 120
         nodes.append(
-            {"id": send_id, "type": "send.email", "position": {"x": 240, "y": y}, "config": send_config}
+            {
+                "id": send_id,
+                "type": "send.email",
+                "position": {"x": 240, "y": y},
+                "config": send_config,
+            }
         )
         edges.append({"id": f"{wait_id}-in", "source": previous, "target": wait_id, "label": None})
         edges.append({"id": f"{send_id}-in", "source": wait_id, "target": send_id, "label": None})

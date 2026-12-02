@@ -85,7 +85,7 @@ async def test_clone_from_gallery_creates_draft_and_carries_graph(test_db, org_i
             test_db,
             org_id=org_id,
             user_id=None,
-            template_id="lead.welcome_auto_assign",
+            template_id="customer.welcome_30d",
             name="My Welcome Workflow",
             folder_id=None,
         )
@@ -97,7 +97,7 @@ async def test_clone_from_gallery_creates_draft_and_carries_graph(test_db, org_i
     assert clone.name == "My Welcome Workflow"
     assert clone.org_id == org_id
     # Graph carried over (same number of nodes + edges as the catalogue).
-    source = templates_gallery.get_template("lead.welcome_auto_assign")
+    source = templates_gallery.get_template("customer.welcome_30d")
     assert source is not None
     assert len(clone.graph["nodes"]) == len(source.graph_preview["nodes"])
     assert len(clone.graph["edges"]) == len(source.graph_preview["edges"])
@@ -119,15 +119,15 @@ async def test_clone_strips_template_id_from_send_actions(test_db, org_id):
             test_db,
             org_id=org_id,
             user_id=None,
-            template_id="lead.hot_nurture",
-            name="Hot Lead Clone",
+            template_id="internal.deal_won_alert",
+            name="Deal Won Clone",
             folder_id=None,
         )
     finally:
         reset_context(token)
 
     send_nodes = [n for n in clone.graph["nodes"] if str(n.get("type", "")).startswith("send.")]
-    assert len(send_nodes) >= 1, "hot_nurture template has send nodes"
+    assert len(send_nodes) >= 1, "deal_won_alert template has a send node"
     for node in send_nodes:
         cfg = node.get("config") or {}
         assert "template_id" not in cfg, (
@@ -153,23 +153,23 @@ async def test_clone_auto_suffixes_on_duplicate_name(test_db, org_id):
             test_db,
             org_id=org_id,
             user_id=None,
-            template_id="quote.follow_up",
-            name="Quote Follow-Up",
+            template_id="internal.deal_won_alert",
+            name="Deal Won Alert",
             folder_id=None,
         )
         second = await templates_gallery.clone_from_gallery(
             test_db,
             org_id=org_id,
             user_id=None,
-            template_id="quote.follow_up",
-            name="Quote Follow-Up",
+            template_id="internal.deal_won_alert",
+            name="Deal Won Alert",
             folder_id=None,
         )
     finally:
         reset_context(token)
 
-    assert first.name == "Quote Follow-Up"
-    assert second.name == "Quote Follow-Up (2)"
+    assert first.name == "Deal Won Alert"
+    assert second.name == "Deal Won Alert (2)"
     assert first.id != second.id
 
 
@@ -189,7 +189,7 @@ async def test_clone_uses_gallery_entry_defaults_for_marketing_and_re_enrollment
             test_db,
             org_id=org_id,
             user_id=None,
-            template_id="lead.welcome_auto_assign",
+            template_id="customer.welcome_30d",
             name="Marketing Clone",
             folder_id=None,
         )

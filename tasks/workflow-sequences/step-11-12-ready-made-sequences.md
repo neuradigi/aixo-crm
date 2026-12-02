@@ -37,8 +37,11 @@ Not done (follow-ups in the README): activation warning when the org has no emai
 
 ## Tests
 
-None new (owner). `test_gallery_clone.py` count updated (15 → 6). Not yet run: migrations
-`0256` / `0257` and lint — Docker Desktop was stuck when the code was finished.
+None new (owner). Gallery / seeder tests updated for the 6-entry catalogue (removed entry ids,
+presets installed alongside) — `test_gallery_clone.py` + `test_seeds.py`: 11 pass. All four
+sequences pass the live tier. Migrations verified: `0256` up / down / up; `0257` up (dev DB: 12
+untouched seeds in 3 orgs upgraded, 36 templates seeded, all 36 email steps wired to same-org
+templates), down (no-op), up again (0 upgraded — safe to re-run). Ruff clean.
 
 ## SQL for the owner (O2 = a) — old placeholder seeds left in existing orgs
 

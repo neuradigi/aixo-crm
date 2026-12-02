@@ -19,14 +19,14 @@ import uuid
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, text as sql_text
+from sqlalchemy import select
+from sqlalchemy import text as sql_text
 
 from src.app.core.tenants.service import create_organization
 from src.app.core.workflows import templates_gallery as wf_gallery
 from src.app.core.workflows.models import Workflow, WorkflowStatus
 from src.app.core.workflows.seeds import install_seeded_workflows
 from src.app.shared.context import RequestContext, reset_context, set_context
-
 
 pytestmark = pytest.mark.asyncio
 
@@ -37,10 +37,7 @@ async def org_id(test_db):
     seeder tests run against an empty workflows table for the org."""
     org_id = uuid.uuid4()
     await test_db.execute(
-        sql_text(
-            "INSERT INTO tbl_organizations (id, name, slug) "
-            "VALUES (:id, :name, :slug)"
-        ),
+        sql_text("INSERT INTO tbl_organizations (id, name, slug) VALUES (:id, :name, :slug)"),
         {
             "id": str(org_id),
             "name": "SeedsDemo",
@@ -53,11 +50,7 @@ async def org_id(test_db):
 
 async def _list_workflows(test_db, org_id):
     return list(
-        (
-            await test_db.execute(
-                select(Workflow).where(Workflow.org_id == org_id)
-            )
-        ).scalars()
+        (await test_db.execute(select(Workflow).where(Workflow.org_id == org_id))).scalars()
     )
 
 
@@ -122,8 +115,7 @@ async def test_seed_re_enrollment_rules_match_catalogue(test_db, org_id):
         assert entry.name in by_name, f"missing seed: {entry.name}"
         wf = by_name[entry.name]
         assert wf.re_enrollment_rule.value == entry.re_enrollment_rule, (
-            f"{entry.name}: expected {entry.re_enrollment_rule}, "
-            f"got {wf.re_enrollment_rule.value}"
+            f"{entry.name}: expected {entry.re_enrollment_rule}, got {wf.re_enrollment_rule.value}"
         )
 
 
@@ -170,4 +162,5 @@ async def test_create_organization_runs_seeder(test_db):
     org = await create_organization(test_db, name="HookDemo")
     await test_db.commit()
     rows = await _list_workflows(test_db, org.id)
-    assert len(rows) == len(wf_gallery.CATALOG)
+    # Preset workflows install alongside; every gallery entry is there.
+    assert {e.name for e in wf_gallery.CATALOG} <= {wf.name for wf in rows}
