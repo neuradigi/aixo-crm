@@ -11,6 +11,7 @@ import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy import text as sql_text
 
+from src.app.core.contacts.groups.models import ContactGroup, ContactGroupMember
 from src.app.core.contacts.models import Contact
 from src.app.core.leads.models import Lead, LeadStatus
 from src.app.core.workflows.actions import (
@@ -21,7 +22,9 @@ from src.app.core.workflows.actions import (
     resolve as resolve_action,
 )
 from src.app.core.workflows.actions import tagging as tagging_module
-from src.app.core.workflows.exceptions import ActionNotImplemented
+from src.app.core.workflows.exceptions import InvalidGraph
+from src.app.core.workflows.graph import validate_graph
+from src.app.core.workflows.schemas import GraphEdge, GraphNode, WorkflowGraph
 from src.app.shared.context import RequestContext, reset_context, set_context
 
 pytestmark = pytest.mark.asyncio
@@ -311,37 +314,137 @@ async def test_set_lead_score_crossing_threshold_publishes_event(test_db, org_id
 
 
 # ---------------------------------------------------------------------------
-# Placeholders
+# add_to_list / remove_from_list — static groups (builder step 10)
 # ---------------------------------------------------------------------------
 
 
-async def test_add_to_list_raises_action_not_implemented(test_db, org_id):
-    handler = resolve_action("tagging.add_to_list")
-    with pytest.raises(ActionNotImplemented):
-        await handler(
-            test_db,
-            run=_FakeRun(org_id=org_id, workflow_id=uuid.uuid4()),
-            step_run=_FakeStepRun(),
-            node={
-                "id": "l",
-                "type": "tagging.add_to_list",
-                "config": {"group_id": str(uuid.uuid4())},
-            },
-            context={"trigger_payload": {}, "run_state": {}, "contact": None},
-        )
+async def _make_group(test_db, *, org_id, dynamic: bool = False) -> uuid.UUID:
+    group = ContactGroup(
+        org_id=org_id,
+        name=f"G-{uuid.uuid4().hex[:6]}",
+        is_dynamic=dynamic,
+        filter_json={"tags": ["vip"]} if dynamic else None,
+    )
+    test_db.add(group)
+    await test_db.commit()
+    return group.id
 
 
-async def test_remove_from_list_raises_action_not_implemented(test_db, org_id):
-    handler = resolve_action("tagging.remove_from_list")
-    with pytest.raises(ActionNotImplemented):
-        await handler(
+async def _membership(test_db, *, org_id, contact_id, group_id, step: str):
+    token = set_context(RequestContext(org_id=org_id))
+    try:
+        return await resolve_action(step)(
             test_db,
-            run=_FakeRun(org_id=org_id, workflow_id=uuid.uuid4()),
+            run=_FakeRun(org_id=org_id, workflow_id=uuid.uuid4(), contact_id=contact_id),
             step_run=_FakeStepRun(),
-            node={
-                "id": "l",
-                "type": "tagging.remove_from_list",
-                "config": {"group_id": str(uuid.uuid4())},
-            },
+            node={"id": "g", "type": step, "config": {"group_id": str(group_id)}},
             context={"trigger_payload": {}, "run_state": {}, "contact": None},
         )
+    finally:
+        reset_context(token)
+
+
+async def _is_member(test_db, *, group_id, contact_id) -> bool:
+    row = await test_db.execute(
+        select(ContactGroupMember.id).where(
+            ContactGroupMember.group_id == group_id, ContactGroupMember.contact_id == contact_id
+        )
+    )
+    return row.first() is not None
+
+
+async def test_add_to_group_then_remove(test_db, org_id):
+    contact_id = await _make_contact(test_db, org_id=org_id)
+    group_id = await _make_group(test_db, org_id=org_id)
+
+    added = await _membership(
+        test_db, org_id=org_id, contact_id=contact_id, group_id=group_id, step="tagging.add_to_list"
+    )
+    again = await _membership(
+        test_db, org_id=org_id, contact_id=contact_id, group_id=group_id, step="tagging.add_to_list"
+    )
+    assert added.skip_reason is None and added.output["added"] is True
+    assert again.output["added"] is False, "already a member — no-op"
+    assert await _is_member(test_db, group_id=group_id, contact_id=contact_id)
+
+    removed = await _membership(
+        test_db,
+        org_id=org_id,
+        contact_id=contact_id,
+        group_id=group_id,
+        step="tagging.remove_from_list",
+    )
+    assert removed.output["removed"] is True
+    assert not await _is_member(test_db, group_id=group_id, contact_id=contact_id)
+
+
+async def test_a_dynamic_group_is_skipped(test_db, org_id):
+    contact_id = await _make_contact(test_db, org_id=org_id)
+    group_id = await _make_group(test_db, org_id=org_id, dynamic=True)
+
+    result = await _membership(
+        test_db, org_id=org_id, contact_id=contact_id, group_id=group_id, step="tagging.add_to_list"
+    )
+
+    assert result.skip_reason is not None
+    assert not await _is_member(test_db, group_id=group_id, contact_id=contact_id)
+
+
+async def test_a_group_of_another_org_is_skipped(test_db, org_id):
+    other_org = uuid.uuid4()
+    await test_db.execute(
+        sql_text("INSERT INTO tbl_organizations (id, name, slug) VALUES (:id, 'Other', :slug)"),
+        {"id": str(other_org), "slug": f"other-{other_org.hex[:6]}"},
+    )
+    await test_db.commit()
+    contact_id = await _make_contact(test_db, org_id=org_id)
+    foreign_group = await _make_group(test_db, org_id=other_org)
+
+    result = await _membership(
+        test_db,
+        org_id=org_id,
+        contact_id=contact_id,
+        group_id=foreign_group,
+        step="tagging.add_to_list",
+    )
+
+    assert result.skip_reason == "target_not_found"
+    assert not await _is_member(test_db, group_id=foreign_group, contact_id=contact_id)
+
+
+# ---------------------------------------------------------------------------
+# Step contracts
+# ---------------------------------------------------------------------------
+
+
+def _one_step(step: str, config: dict) -> WorkflowGraph:
+    return WorkflowGraph(
+        nodes=[
+            GraphNode(id="t1", type="trigger", config={"event_type": "contact.created"}),
+            GraphNode(id="s1", type=step, config=config),
+        ],
+        edges=[GraphEdge(id="e1", source="t1", target="s1")],
+    )
+
+
+def test_tag_and_group_steps_go_live_once_picked():
+    validate_graph(_one_step("tagging.add_tag", {"tag": "vip"}), live=True)
+    validate_graph(_one_step("tagging.add_to_list", {"group_id": str(uuid.uuid4())}), live=True)
+
+    for step in ("tagging.add_tag", "tagging.add_to_list"):
+        validate_graph(_one_step(step, {}))
+        with pytest.raises(InvalidGraph):
+            validate_graph(_one_step(step, {}), live=True)
+
+
+@pytest.mark.parametrize(
+    ("step", "config"),
+    [
+        ("tagging.add_tag", {"tag": "x" * 65}),
+        ("tagging.add_to_list", {"list_id": str(uuid.uuid4())}),
+        ("tagging.add_to_list", {"group_id": "{{lead.group}}"}),
+    ],
+)
+def test_bad_tag_or_group_settings_are_refused(step, config):
+    with pytest.raises(InvalidGraph):
+        validate_graph(_one_step(step, config))

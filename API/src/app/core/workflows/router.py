@@ -65,6 +65,7 @@ from src.app.core.workflows.permissions import (
 from src.app.core.workflows.schemas import (
     ABStatsResponse,
     ActionTypeOut,
+    AssigneesOut,
     ConditionFieldOptionOut,
     ConditionFieldOut,
     PairABRequest,
@@ -436,6 +437,16 @@ async def list_action_types_endpoint(
     canvas palette is driven by this."""
     rows = await workflows_service.list_action_types(db, caller_role_id=user.role_id)
     return [ActionTypeOut(**row) for row in rows]
+
+
+@router.get("/assignees", response_model=AssigneesOut)
+async def list_assignees_endpoint(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permissions(PERM_READ)),
+) -> AssigneesOut:
+    """Roles and active members for the assignment pickers
+    (``tasks/workflow-builder-contract`` step 9)."""
+    return AssigneesOut(**await workflows_service.list_assignees(db, org_id=_require_org_id()))
 
 
 @router.get("/condition-fields", response_model=list[ConditionFieldOut])

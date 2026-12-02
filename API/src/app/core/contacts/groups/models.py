@@ -18,7 +18,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -63,6 +63,11 @@ class ContactGroupMember(Base, TenantScoped):
     and resolve through the contacts query builder on demand."""
 
     __tablename__ = "tbl_contact_group_members"
+    # Created by migration 0066; declared here so the model (and the test
+    # schema built from it) carries it — membership upserts rely on it.
+    __table_args__ = (
+        Index("uq_contact_group_members_group_contact", "group_id", "contact_id", unique=True),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

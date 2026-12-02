@@ -71,6 +71,7 @@ class IdKind(StrEnum):
     role = "role"
     workflow = "workflow"
     template = "template"
+    contact_group = "contact_group"
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +86,8 @@ UserId = Annotated[uuid.UUID, OrgRef(IdKind.user)]
 RoleId = Annotated[uuid.UUID, OrgRef(IdKind.role)]
 WorkflowId = Annotated[uuid.UUID, OrgRef(IdKind.workflow)]
 TemplateId = Annotated[uuid.UUID, OrgRef(IdKind.template)]
+#: A static contact group (members are added / removed by hand).
+ContactGroupId = Annotated[uuid.UUID, OrgRef(IdKind.contact_group)]
 
 
 def _annotation_kind(annotation: Any) -> IdKind | None:
@@ -106,14 +109,15 @@ def _field_kind(field: FieldInfo) -> IdKind | None:
     return _annotation_kind(field.annotation)
 
 
-def _row_model(annotation: Any) -> type[BaseModel] | None:
+def _row_models(annotation: Any) -> list[type[BaseModel]]:
+    """Every row model an annotation can hold — one, or each member of
+    a union (e.g. a role pool | a people pool)."""
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        return annotation
+        return [annotation]
+    models: list[type[BaseModel]] = []
     for arg in get_args(annotation):
-        model = _row_model(arg)
-        if model is not None:
-            return model
-    return None
+        models.extend(m for m in _row_models(arg) if m not in models)
+    return models
 
 
 def _as_uuid(value: Any) -> uuid.UUID | None:
@@ -156,16 +160,20 @@ def iter_org_refs(model: type[BaseModel], config: dict[str, Any]) -> Iterator[Or
         value = config[name]
         indexed = list(enumerate(value)) if isinstance(value, list) else [(None, value)]
         kind = _field_kind(field)
-        row = _row_model(field.annotation) if kind is None else None
+        rows = _row_models(field.annotation) if kind is None else []
         for index, item in indexed:
             path: ConfigPath = (name,) if index is None else (name, index)
             if kind is not None:
                 ident = _as_uuid(item)
                 if ident is not None:
                     yield OrgIdRef(path, kind, ident)
-            elif row is not None and isinstance(item, dict):
-                for ref in iter_org_refs(row, item):
-                    yield OrgIdRef(path + ref.path, ref.kind, ref.value)
+            elif rows and isinstance(item, dict):
+                seen: set[ConfigPath] = set()
+                for row in rows:
+                    for ref in iter_org_refs(row, item):
+                        if ref.path not in seen:
+                            seen.add(ref.path)
+                            yield OrgIdRef(path + ref.path, ref.kind, ref.value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,6 +323,7 @@ __all__ = [
     "ActionNotRegistered",
     "ActionSpec",
     "ConfigPath",
+    "ContactGroupId",
     "IdKind",
     "OrgIdRef",
     "OrgRef",

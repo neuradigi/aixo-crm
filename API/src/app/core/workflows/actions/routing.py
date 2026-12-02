@@ -29,9 +29,12 @@ Assignment goes through the origin module's ``reassign_lead`` /
 ``reassign_contact`` (NOT the DAL) so the activities timeline +
 audit emits + permission checks fire the same as a manual reassign.
 
-Pool spec grammar (``config.pool``):
-  * ``"role:<role_name>"``  — all active members in the role.
-  * ``"users:<csv of uuids>"`` — explicit user list.
+Pool (``config.pool``, ``tasks/workflow-builder-contract`` step 9):
+  * ``{"kind": "role", "role_id": <uuid>}`` — the role's members.
+  * ``{"kind": "users", "user_ids": [<uuid>, ...]}`` — picked people.
+Workflows saved earlier may hold the old strings ``"role:<role name>"`` /
+``"users:<csv of uuids>"``; they still resolve. Either way only active
+members of the run's org are candidates.
 
 The territory / skill maps live INLINE in the node config (no
 ``tbl_users.metadata`` column on the existing schema) — operators
@@ -46,15 +49,46 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from fastapi import HTTPException
+from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.app.core.workflows.actions import register_action
+from src.app.core.workflows.actions import ActionConfig, RoleId, UserId, register_action
 
 logger = logging.getLogger(__name__)
+
+
+# --- Step contracts ------------------------------------------------------
+
+_Target = Literal["lead.assigned_to_id", "contact.assigned_to_id"]
+
+
+class _RolePool(ActionConfig):
+    kind: Literal["role"]
+    role_id: RoleId
+
+
+class _UsersPool(ActionConfig):
+    kind: Literal["users"]
+    user_ids: list[UserId] = Field(min_length=1, max_length=100)
+
+
+class PoolRoutingConfig(ActionConfig):
+    """``routing.round_robin`` / ``routing.least_loaded``: who to pick
+    from and which owner field to set."""
+
+    pool: Annotated[_RolePool | _UsersPool, Field(discriminator="kind")]
+    target: _Target = "lead.assigned_to_id"
+
+
+class SpecificUserConfig(ActionConfig):
+    """``routing.specific_user``: always this person."""
+
+    user_id: UserId
+    target: _Target = "lead.assigned_to_id"
 
 
 # --- ActionResult helpers ------------------------------------------------
@@ -88,78 +122,51 @@ def _result_skipped(reason: str, /, **extra: Any):
 # --- Pool resolution -----------------------------------------------------
 
 
+def _pool_key(pool: Any) -> str | None:
+    """Stable round-robin pointer key for ``pool``, ``None`` when it
+    isn't a pool."""
+    if isinstance(pool, str) and ":" in pool:
+        return pool
+    if isinstance(pool, dict) and pool.get("kind") == "role" and pool.get("role_id"):
+        return f"role_id:{pool['role_id']}"
+    if isinstance(pool, dict) and pool.get("kind") == "users" and pool.get("user_ids"):
+        return "users:" + ",".join(sorted(str(u) for u in pool["user_ids"]))
+    return None
+
+
 async def _resolve_pool(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
-    pool_spec: str,
+    pool: Any,
 ) -> list[uuid.UUID]:
-    """Resolve ``pool_spec`` to a list of user_uuid candidates.
+    """Active members of ``org_id`` the pool names (module docstring),
+    in UUID order. A role of another org, or a person who left / never
+    belonged, yields nobody; ``[]`` maps to ``no_candidates``."""
+    from src.app.core.permissions import data_access as permissions_da
+    from src.app.core.users import data_access as users_da
 
-    Grammar:
-      * ``"role:<role_name>"`` — every active OrganizationMember in
-        the role (filtered to active memberships only).
-      * ``"users:<csv>"``      — comma-separated UUIDs. Bad UUIDs
-        are dropped silently.
-
-    Empty pool returns ``[]``; the calling handler maps to
-    ``skip_reason='no_candidates'``."""
-    if not isinstance(pool_spec, str) or ":" not in pool_spec:
-        return []
-
-    kind, rest = pool_spec.split(":", 1)
-    kind = kind.strip().lower()
-    rest = rest.strip()
-
-    if kind == "users":
-        out: list[uuid.UUID] = []
-        for tok in rest.split(","):
-            try:
-                out.append(uuid.UUID(tok.strip()))
-            except (ValueError, TypeError):
-                continue
-        return out
-
-    if kind == "role":
-        from src.app.core.permissions.models import Role
-        from src.app.core.users.models import OrganizationMember, User
-
-        # role_id by name, then active members in that role +
-        # active org membership.
-        role_row = (
-            await session.execute(
-                select(Role.id).where(
-                    Role.organization_id == org_id,
-                    Role.name == rest,
-                )
+    role_id: uuid.UUID | None = None
+    people: list[uuid.UUID] = []
+    if isinstance(pool, dict) and pool.get("kind") == "role":
+        role_id = _coerce_uuid(pool.get("role_id"))
+    elif isinstance(pool, dict) and pool.get("kind") == "users":
+        people = [u for u in map(_coerce_uuid, pool.get("user_ids") or []) if u]
+    elif isinstance(pool, str) and ":" in pool:
+        kind, rest = (part.strip() for part in pool.split(":", 1))
+        if kind.lower() == "role":
+            role_id = await permissions_da.find_role_by_name_in_org(
+                session, org_id=org_id, name=rest
             )
-        ).scalar_one_or_none()
-        if role_row is None:
-            return []
+        elif kind.lower() == "users":
+            people = [u for u in map(_coerce_uuid, rest.split(",")) if u]
 
-        rows = (
-            (
-                await session.execute(
-                    select(User.legacy_uuid)
-                    .join(
-                        OrganizationMember,
-                        OrganizationMember.user_member_id == User.id,
-                    )
-                    .where(
-                        OrganizationMember.organization_id == org_id,
-                        OrganizationMember.role_id == role_row,
-                        OrganizationMember.is_active.is_(True),
-                    )
-                    .order_by(User.legacy_uuid.asc())
-                )
-            )
-            .scalars()
-            .all()
+    if role_id is not None:
+        return await users_da.list_active_member_uuids_in_role(
+            session, org_id=org_id, role_id=role_id
         )
-        return [row for row in rows if isinstance(row, uuid.UUID)]
-
-    # Unknown kind — empty pool.
-    return []
+    members = await users_da.filter_active_member_uuids(session, org_id=org_id, user_uuids=people)
+    return sorted(members, key=str)
 
 
 # --- Round-robin pointer state ------------------------------------------
@@ -407,13 +414,14 @@ def _normalise_target(target: Any) -> str:
 
 async def _round_robin(session, *, run, step_run, node, context):
     cfg = node.get("config") or {}
-    pool_spec = cfg.get("pool")
+    pool = cfg.get("pool")
+    pool_spec = _pool_key(pool)
     target = _normalise_target(cfg.get("target", "lead.assigned_to_id"))
 
-    if not isinstance(pool_spec, str) or not pool_spec:
+    if pool_spec is None:
         return _result_skipped("validation_failed", reason="missing_pool")
 
-    candidates = await _resolve_pool(session, org_id=run.org_id, pool_spec=pool_spec)
+    candidates = await _resolve_pool(session, org_id=run.org_id, pool=pool)
     if not candidates:
         return _result_skipped("no_candidates", pool=pool_spec, pool_size=0)
 
@@ -440,13 +448,14 @@ async def _round_robin(session, *, run, step_run, node, context):
 
 async def _least_loaded(session, *, run, step_run, node, context):
     cfg = node.get("config") or {}
-    pool_spec = cfg.get("pool")
+    pool = cfg.get("pool")
+    pool_spec = _pool_key(pool)
     target = _normalise_target(cfg.get("target", "lead.assigned_to_id"))
 
-    if not isinstance(pool_spec, str) or not pool_spec:
+    if pool_spec is None:
         return _result_skipped("validation_failed", reason="missing_pool")
 
-    candidates = await _resolve_pool(session, org_id=run.org_id, pool_spec=pool_spec)
+    candidates = await _resolve_pool(session, org_id=run.org_id, pool=pool)
     if not candidates:
         return _result_skipped("no_candidates", pool=pool_spec, pool_size=0)
 
@@ -614,6 +623,8 @@ async def _specific_user(session, *, run, step_run, node, context):
     user_id = _coerce_uuid(cfg.get("user_id"))
     if user_id is None:
         return _result_skipped("validation_failed", reason="missing_user_id")
+    if not await _resolve_pool(session, org_id=run.org_id, pool=f"users:{user_id}"):
+        return _result_skipped("no_candidates", reason="not_an_active_member")
 
     if target.startswith("lead."):
         _stash_lead_id(run, _resolve_target_lead_id(run=run, node=node, context=context))
@@ -647,9 +658,24 @@ async def _fallback_route(session, *, run, step_run, node, context):
 # --- Registration ------------------------------------------------------
 
 
+# Assigning an owner is a reassign: whoever puts it in a live workflow
+# needs that permission (``tasks/workflow-builder-contract`` D5).
+_REASSIGN = "leads.reassign"
+
+
 def register() -> None:
-    register_action("routing.round_robin", lambda: _round_robin)
-    register_action("routing.least_loaded", lambda: _least_loaded)
+    register_action(
+        "routing.round_robin",
+        lambda: _round_robin,
+        config_model=PoolRoutingConfig,
+        required_permission=_REASSIGN,
+    )
+    register_action(
+        "routing.least_loaded",
+        lambda: _least_loaded,
+        config_model=PoolRoutingConfig,
+        required_permission=_REASSIGN,
+    )
     map_reason = "Needs a per-person territory / skill map, which can't be set up yet."
     register_action(
         "routing.territory",
@@ -663,7 +689,12 @@ def register() -> None:
         available=False,
         unavailable_reason=map_reason,
     )
-    register_action("routing.specific_user", lambda: _specific_user)
+    register_action(
+        "routing.specific_user",
+        lambda: _specific_user,
+        config_model=SpecificUserConfig,
+        required_permission=_REASSIGN,
+    )
 
 
 register()

@@ -27,8 +27,6 @@ _UNAVAILABLE = {
     "send.facebook",
     "send.instagram",
     "send.push",
-    "tagging.add_to_list",
-    "tagging.remove_from_list",
     "tagging.set_lead_score",
     "routing.territory",
     "routing.skill",
@@ -70,7 +68,15 @@ def test_steps_that_cannot_work_yet_are_unavailable_with_a_reason(action_type):
 
 @pytest.mark.parametrize(
     "action_type",
-    ["send.email", "send.whatsapp", "send.sms", "routing.round_robin", "branch.switch"],
+    [
+        "send.email",
+        "send.whatsapp",
+        "send.sms",
+        "routing.round_robin",
+        "branch.switch",
+        "tagging.add_to_list",
+        "tagging.remove_from_list",
+    ],
 )
 def test_working_steps_stay_available(action_type):
     spec = get_spec(action_type)

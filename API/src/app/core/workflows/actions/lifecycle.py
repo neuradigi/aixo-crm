@@ -32,7 +32,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from src.app.core.workflows.actions import register_action
+from src.app.core.workflows.actions import ActionConfig, WorkflowId, register_action
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +191,14 @@ _SEQUENCE_STEP_REASON = (
 
 
 # --- lifecycle.enroll_in_workflow / remove_from_workflow ----------------
+
+
+class WorkflowTargetConfig(ActionConfig):
+    """``lifecycle.enroll_in_workflow`` / ``remove_from_workflow``
+    (``tasks/workflow-builder-contract`` step 10): another workflow of
+    the org (org-checked at live save; enrol loops refused, step 5)."""
+
+    workflow_id: WorkflowId
 
 
 async def _enroll_in_workflow(session, *, run, step_run, node, context):
@@ -388,7 +396,11 @@ async def _remove_from_sequence(session, *, run, step_run, node, context):
 def register() -> None:
     register_action("lifecycle.mark_converted", lambda: _mark_converted)
     register_action("lifecycle.mark_unsubscribed", lambda: _mark_unsubscribed)
-    register_action("lifecycle.enroll_in_workflow", lambda: _enroll_in_workflow)
+    register_action(
+        "lifecycle.enroll_in_workflow",
+        lambda: _enroll_in_workflow,
+        config_model=WorkflowTargetConfig,
+    )
     # Sequences are workflows now; saved steps keep running, new live
     # workflows can't add them.
     register_action(
@@ -397,7 +409,11 @@ def register() -> None:
         available=False,
         unavailable_reason=_SEQUENCE_STEP_REASON,
     )
-    register_action("lifecycle.remove_from_workflow", lambda: _remove_from_workflow)
+    register_action(
+        "lifecycle.remove_from_workflow",
+        lambda: _remove_from_workflow,
+        config_model=WorkflowTargetConfig,
+    )
     register_action(
         "lifecycle.remove_from_sequence",
         lambda: _remove_from_sequence,

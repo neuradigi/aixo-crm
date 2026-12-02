@@ -70,6 +70,12 @@ function fromSaved(graph: WorkflowGraph): WorkflowGraph {
         }
         delete config['cases'];
       }
+      if (ASSIGNMENT_TYPES.has(n.type)) dropLegacyAssignmentKeys(config);
+      // Before builder step 10 the group steps saved `list_id`.
+      if (GROUP_TYPES.has(n.type) && 'list_id' in config) {
+        if (!('group_id' in config)) config['group_id'] = config['list_id'];
+        delete config['list_id'];
+      }
       return {
         ...n,
         label: n.label ?? (typeof legacyLabel === 'string' ? legacyLabel : undefined),
@@ -78,6 +84,48 @@ function fromSaved(graph: WorkflowGraph): WorkflowGraph {
     }),
     edges: cloned.edges,
   };
+}
+
+const GROUP_TYPES: ReadonlySet<string> = new Set([
+  'tagging.add_to_list',
+  'tagging.remove_from_list',
+]);
+
+/** Assignment steps with an engine contract (builder step 9). */
+const ASSIGNMENT_TYPES: ReadonlySet<string> = new Set([
+  'routing.round_robin',
+  'routing.least_loaded',
+  'routing.specific_user',
+]);
+
+/** Before builder step 9 the routing editor saved settings the engine
+ *  never read (`pool_type` / `pool_value`, `fallback`, the gallery's
+ *  `role` / `fallback_role`) and owner fields it didn't know. Keep what
+ *  maps — a typed person, the owner field — and drop the rest so the
+ *  step asks for its pool again instead of failing every save. */
+function dropLegacyAssignmentKeys(config: Record<string, unknown>): void {
+  const owner = {
+    'lead.assigned_to': 'lead.assigned_to_id',
+    'contact.assigned_to': 'contact.assigned_to_id',
+  };
+  const target = config['target'];
+  if (typeof target === 'string' && target in owner) {
+    config['target'] = owner[target as keyof typeof owner];
+  }
+  const typedPerson = config['specific_user_id'];
+  if (typeof typedPerson === 'string' && typedPerson.trim() && !('user_id' in config)) {
+    config['user_id'] = typedPerson.trim();
+  }
+  for (const key of [
+    'pool_type',
+    'pool_value',
+    'specific_user_id',
+    'fallback',
+    'role',
+    'fallback_role',
+  ]) {
+    delete config[key];
+  }
 }
 
 function emptyGraph(): WorkflowGraph {

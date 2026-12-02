@@ -95,6 +95,21 @@ class ConditionFieldOptionOut(BaseModel):
     label: str
 
 
+class AssigneeOption(BaseModel):
+    """A role or an active member the assignment pickers offer."""
+
+    id: str
+    name: str
+    email: str | None = None
+
+
+class AssigneesOut(BaseModel):
+    """``GET /workflows/assignees`` — the org's roles and active members."""
+
+    roles: list[AssigneeOption]
+    users: list[AssigneeOption]
+
+
 class ActionTypeOut(BaseModel):
     """One step type in ``GET /workflows/action-types`` — the engine's
     contract the canvas palette is driven by."""

@@ -189,6 +189,37 @@ async def update_group(
     return group
 
 
+async def set_static_membership(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    group_id: uuid.UUID,
+    contact_id: uuid.UUID,
+    member: bool,
+) -> bool:
+    """Add one contact to (``member=True``) or remove it from one of
+    ``org_id``'s static groups — the workflow "Add to / Remove from
+    group" steps. Returns whether membership changed. A group of
+    another org is a 404; a dynamic group (members come from its
+    filter) is a 400."""
+    group = await data_access.get_group_by_id(session, group_id)
+    if group is None or group.org_id != org_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Group not found.")
+    if group.is_dynamic:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A dynamic group's members come from its filter; they can't be set by hand.",
+        )
+    if member:
+        changed = await data_access.bulk_upsert_members(
+            session, org_id=org_id, group_id=group_id, contact_ids=[contact_id]
+        )
+    else:
+        changed = await data_access.delete_member(session, group_id=group_id, contact_id=contact_id)
+    await session.commit()
+    return changed > 0
+
+
 async def delete_group(session: AsyncSession, *, group_id: uuid.UUID) -> None:
     """Hard delete. CASCADE on the FK drops the member rows.
 

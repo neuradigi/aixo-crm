@@ -228,11 +228,9 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
             "id": route_id,
             "type": "routing.round_robin",
             "position": {"x": 360, "y": 500},
-            "config": {
-                "label": "Round-robin assign",
-                "role": "Sales",
-                "fallback_role": "Owner",
-            },
+            # Pick the role / people before going live (an org's roles
+            # aren't known to the gallery).
+            "config": {"label": "Round-robin assign"},
         },
         {
             "id": stamp_lead_id,
@@ -262,10 +260,8 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
             "id": tag_id,
             "type": "tagging.add_tag",
             "position": {"x": 360, "y": 920},
-            "config": {
-                "label": "Tag priority + source",
-                "tags": ["{{lead.source}}", "auto-triaged"],
-            },
+            # One tag per step — the engine never read a `tags` list.
+            "config": {"label": "Tag auto-triaged", "tag": "auto-triaged"},
         },
         {
             "id": notify_id,

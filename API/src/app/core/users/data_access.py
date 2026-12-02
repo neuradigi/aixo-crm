@@ -199,6 +199,26 @@ async def get_role_by_id_in_org(
     return result.scalar_one_or_none()
 
 
+async def list_active_member_uuids_in_role(
+    session: AsyncSession, *, org_id: uuid.UUID, role_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """Legacy UUIDs of ``org_id``'s members holding ``role_id`` with an
+    active membership AND an active login, in UUID order. One query."""
+    result = await session.execute(
+        select(User.legacy_uuid)
+        .join(OrganizationMember, OrganizationMember.user_member_id == User.id)
+        .where(
+            OrganizationMember.organization_id == org_id,
+            OrganizationMember.role_id == role_id,
+            OrganizationMember.is_active.is_(True),
+            User.is_active.is_(True),
+            User.legacy_uuid.is_not(None),
+        )
+        .order_by(User.legacy_uuid)
+    )
+    return list(result.scalars().all())
+
+
 async def filter_role_ids_in_org(
     session: AsyncSession, *, org_id: uuid.UUID, role_ids: Sequence[uuid.UUID]
 ) -> list[uuid.UUID]:

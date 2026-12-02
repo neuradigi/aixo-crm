@@ -1,25 +1,31 @@
 <div class="space-y-3">
   <div>
-    <label class="block text-[11px] font-medium text-muted mb-1">
-      {{ isEnroll() ? 'Enrol in' : 'Remove from' }} workflow
-    </label>
-    <input
-      type="text"
-      [ngModel]="targetId()"
-      (ngModelChange)="onTargetChange($event)"
-      placeholder="uuid"
-      class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted font-mono"
-    />
-    @if (!targetId().trim()) {
-      <p class="text-[10px] text-red-500 mt-1">Target is required.</p>
+    <span class="mb-1 block text-[11px] font-medium text-muted">
+      {{ isEnroll() ? 'Enrol the contact in' : 'Remove the contact from' }}
+    </span>
+    @if (options(); as workflows) {
+      <crm-mobile-select
+        [options]="workflows"
+        [value]="workflowId()"
+        [searchable]="workflows.length > 8"
+        [placeholder]="workflows.length === 0 ? 'No other workflows yet' : 'Pick a workflow'"
+        ariaLabel="Workflow"
+        (valueChange)="onWorkflowChange($event)"
+      />
     } @else {
-      <p class="text-[10px] text-muted mt-1">
-        @if (isEnroll()) {
-          The contact will be enrolled in the workflow with this UUID.
-        } @else {
-          Any active enrolment of this contact in the target is cancelled.
-        }
-      </p>
+      <p class="text-[11px] italic text-faint">Loading workflows…</p>
     }
+    <p class="mt-1 text-[10px] text-muted">
+      @if (isEnroll()) {
+        The contact starts that workflow from its trigger step. A workflow that isn't on doesn't
+        take new contacts.
+      } @else {
+        Any run of that workflow for this contact stops.
+      }
+    </p>
   </div>
+
+  @if (problem(); as message) {
+    <p class="text-[10px] text-red-500">{{ message }}</p>
+  }
 </div>

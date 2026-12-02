@@ -29,7 +29,8 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from src.app.core.workflows.actions import register_action
+from src.app.core.contacts.schemas import TagName
+from src.app.core.workflows.actions import ActionConfig, ContactGroupId, register_action
 from src.app.core.workflows.exceptions import ActionNotImplemented
 
 logger = logging.getLogger(__name__)
@@ -97,6 +98,21 @@ def _resolve_lead_id(*, node: dict[str, Any], context: dict[str, Any]):
         return uuid.UUID(str(raw))
     except (ValueError, TypeError):
         return None
+
+
+# --- Step contracts (tasks/workflow-builder-contract step 10) ------------
+
+
+class TagConfig(ActionConfig):
+    """``tagging.add_tag`` / ``remove_tag``: one contact tag."""
+
+    tag: TagName
+
+
+class GroupMembershipConfig(ActionConfig):
+    """``tagging.add_to_list`` / ``remove_from_list``: a static group."""
+
+    group_id: ContactGroupId
 
 
 # --- tagging.add_tag / remove_tag ----------------------------------------
@@ -267,42 +283,64 @@ async def _set_lead_score(session, *, run, step_run, node, context):
     )
 
 
-# --- Placeholders -------------------------------------------------------
+# --- tagging.add_to_list / remove_from_list -----------------------------
+
+
+async def _set_group_membership(session, *, run, node, context, member: bool):
+    """One contact in / out of a static group through the groups service
+    (org-scoped; a dynamic or foreign group is a skip with its reason)."""
+    from src.app.core.contacts.groups import service as groups_service
+
+    contact_id = _resolve_contact_id(run=run, node=node, context=context)
+    if contact_id is None:
+        return _result_skipped("target_not_found", reason="no_contact_id")
+    try:
+        group_id = uuid.UUID(str((node.get("config") or {}).get("group_id")))
+    except (ValueError, TypeError):
+        return _result_skipped("validation_failed", reason="missing_group_id")
+    try:
+        changed = await groups_service.set_static_membership(
+            session, org_id=run.org_id, group_id=group_id, contact_id=contact_id, member=member
+        )
+    except HTTPException as exc:
+        reason, msg = _classify(exc)
+        return _result_skipped(reason, error=msg)
+    return _result_sent(
+        {
+            "contact_id": str(contact_id),
+            "group_id": str(group_id),
+            "added" if member else "removed": changed,
+        }
+    )
 
 
 async def _add_to_list(session, *, run, step_run, node, context):
-    raise ActionNotImplemented(
-        "tagging.add_to_list",
-        "contacts.groups is filter-based — manual membership not yet supported",
-    )
+    """Idempotent — a contact already in the group is a no-op."""
+    return await _set_group_membership(session, run=run, node=node, context=context, member=True)
 
 
 async def _remove_from_list(session, *, run, step_run, node, context):
-    raise ActionNotImplemented(
-        "tagging.remove_from_list",
-        "contacts.groups is filter-based — manual membership not yet supported",
-    )
+    """Silent when the contact isn't in the group."""
+    return await _set_group_membership(session, run=run, node=node, context=context, member=False)
 
 
 # --- Registration -------------------------------------------------------
 
 
+_CONTACTS_WRITE = "contacts.write"
+
+
 def register() -> None:
-    register_action("tagging.add_tag", lambda: _add_tag)
-    register_action("tagging.remove_tag", lambda: _remove_tag)
-    group_reason = "Adding to and removing from contact groups isn't available yet."
-    register_action(
-        "tagging.add_to_list",
-        lambda: _add_to_list,
-        available=False,
-        unavailable_reason=group_reason,
-    )
-    register_action(
-        "tagging.remove_from_list",
-        lambda: _remove_from_list,
-        available=False,
-        unavailable_reason=group_reason,
-    )
+    # Changing a contact's tags / groups is a contact edit (D5).
+    for action_type, factory, model in (
+        ("tagging.add_tag", lambda: _add_tag, TagConfig),
+        ("tagging.remove_tag", lambda: _remove_tag, TagConfig),
+        ("tagging.add_to_list", lambda: _add_to_list, GroupMembershipConfig),
+        ("tagging.remove_from_list", lambda: _remove_from_list, GroupMembershipConfig),
+    ):
+        register_action(
+            action_type, factory, config_model=model, required_permission=_CONTACTS_WRITE
+        )
     register_action(
         "tagging.set_lead_score",
         lambda: _set_lead_score,

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.app.core.contacts.groups import data_access as groups_da
 from src.app.core.templates import data_access as templates_da
 from src.app.core.users import data_access as users_da
 from src.app.core.workflows import data_access as _da
@@ -48,12 +49,18 @@ async def _templates(session: AsyncSession, org_id: uuid.UUID, ids: list[uuid.UU
     return await templates_da.filter_template_ids_in_org(session, org_id=org_id, template_ids=ids)
 
 
-#: The ids of each kind that belong to the org (users: active members).
+async def _contact_groups(session: AsyncSession, org_id: uuid.UUID, ids: list[uuid.UUID]):
+    return await groups_da.filter_static_group_ids_in_org(session, org_id=org_id, group_ids=ids)
+
+
+#: The ids of each kind that belong to the org (users: active members;
+#: contact groups: static ones — a dynamic group's members can't be set).
 ID_FILTERS: dict[IdKind, IdFilter] = {
     IdKind.user: _users,
     IdKind.role: _roles,
     IdKind.workflow: _workflows,
     IdKind.template: _templates,
+    IdKind.contact_group: _contact_groups,
 }
 
 

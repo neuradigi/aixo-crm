@@ -297,6 +297,18 @@ export interface WorkflowExportBody {
   schema_version: number;
 }
 
+/** A role or an active member offered by the assignment pickers. */
+export interface AssigneeOption {
+  id: string;
+  name: string;
+  email?: string | null;
+}
+
+export interface Assignees {
+  roles: AssigneeOption[];
+  users: AssigneeOption[];
+}
+
 export interface WorkflowImportRequest {
   json: WorkflowExportBody;
   target_folder_id?: string | null;
@@ -612,6 +624,11 @@ export class WorkflowsApiService {
 
   listCustomEventTypes(): Observable<CustomEventTypeOption[]> {
     return this.http.get<CustomEventTypeOption[]>(`${this.base}/custom-event-types`);
+  }
+
+  /** The org's roles and active members for the assignment pickers. */
+  listAssignees(): Observable<Assignees> {
+    return this.http.get<Assignees>(`${this.base}/assignees`);
   }
 
   /** Fields a trigger / If-else condition can test for `eventType`. */

@@ -103,20 +103,51 @@ async def bulk_upsert_members(
     org_id: uuid.UUID,
     group_id: uuid.UUID,
     contact_ids: list[uuid.UUID],
-) -> None:
-    """Idempotent bulk member insert.
+) -> int:
+    """Idempotent bulk member insert; returns how many rows were new.
 
     `ON CONFLICT DO NOTHING` on `(group_id, contact_id)` means a
     retried setter does not duplicate rows.
     """
     if not contact_ids:
-        return
+        return 0
     rows = [{"org_id": org_id, "group_id": group_id, "contact_id": cid} for cid in contact_ids]
-    await session.execute(
+    result = await session.execute(
         pg_insert(ContactGroupMember)
         .values(rows)
         .on_conflict_do_nothing(index_elements=["group_id", "contact_id"])
     )
+    return result.rowcount or 0
+
+
+async def delete_member(
+    session: AsyncSession, *, group_id: uuid.UUID, contact_id: uuid.UUID
+) -> int:
+    """Drop one contact from a static group; returns rows removed."""
+    result = await session.execute(
+        ContactGroupMember.__table__.delete().where(
+            ContactGroupMember.group_id == group_id,
+            ContactGroupMember.contact_id == contact_id,
+        )
+    )
+    return result.rowcount or 0
+
+
+async def filter_static_group_ids_in_org(
+    session: AsyncSession, *, org_id: uuid.UUID, group_ids: list[uuid.UUID]
+) -> list[uuid.UUID]:
+    """The entries of ``group_ids`` that are static groups of ``org_id``.
+    One query."""
+    if not group_ids:
+        return []
+    result = await session.execute(
+        select(ContactGroup.id).where(
+            ContactGroup.id.in_(group_ids),
+            ContactGroup.org_id == org_id,
+            ContactGroup.is_dynamic.is_(False),
+        )
+    )
+    return list(result.scalars().all())
 
 
 async def list_contact_ids_matching_filter(

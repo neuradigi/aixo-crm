@@ -339,6 +339,32 @@ async def list_condition_field_values(
     return [{"value": option.value, "label": option.label} for option in options]
 
 
+# --- assignment pickers -------------------------------------------------
+
+
+async def list_assignees(session: AsyncSession, *, org_id: uuid.UUID) -> dict[str, list]:
+    """The org's roles and active members for the assignment pickers
+    (``tasks/workflow-builder-contract`` step 9), under the workflows
+    permission so building a workflow doesn't need roles / users read."""
+    from src.app.core.permissions import data_access as permissions_da
+    from src.app.core.users import data_access as users_da
+
+    roles = await permissions_da.list_roles_with_counts_in_org(session, org_id=org_id)
+    users = await users_da.list_users_in_org(session, org_id=org_id, limit=500, offset=0)
+    return {
+        "roles": [{"id": str(role.id), "name": role.name} for role in roles],
+        "users": [
+            {
+                "id": str(user.legacy_uuid),
+                "name": user.full_name or user.email or "",
+                "email": user.email,
+            }
+            for user in users
+            if user.legacy_uuid is not None and user.is_active
+        ],
+    }
+
+
 def live_issue(workflow: Workflow) -> str | None:
     """First reason ``workflow``'s graph couldn't run live, or ``None``.
     In-memory (the live tier of :func:`validate_graph`, no DB reads), so

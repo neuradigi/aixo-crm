@@ -1,35 +1,39 @@
 <div class="space-y-3">
   @if (isTag()) {
     <div>
-      <label class="block text-[11px] font-medium text-muted mb-1"> Tag name </label>
-      <input
-        type="text"
-        [ngModel]="tagName()"
-        (ngModelChange)="onTagChange($event)"
-        placeholder="e.g. hot-lead"
-        class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted"
+      <span class="mb-1 block text-[11px] font-medium text-muted">Tag</span>
+      <crm-tag-input
+        [ngModel]="tagList()"
+        (ngModelChange)="onTagsChange($event)"
+        [maxTags]="1"
+        [suggestions]="tagSuggestions.suggestions()"
+        (lookup)="tagSuggestions.search($event)"
+        placeholder="Pick or type a tag…"
+        ariaLabel="Tag"
       />
-      @if (!tagName().trim()) {
-        <p class="text-[10px] text-red-500 mt-1">Tag is required.</p>
-      }
     </div>
   } @else if (isList()) {
     <div>
-      <label class="block text-[11px] font-medium text-muted mb-1"> Contact-group UUID </label>
-      <input
-        type="text"
-        [ngModel]="listId()"
-        (ngModelChange)="onListIdChange($event)"
-        placeholder="uuid of a static contact group"
-        class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted font-mono"
-      />
-      @if (!listId().trim()) {
-        <p class="text-[10px] text-red-500 mt-1">Group is required.</p>
+      <span class="mb-1 block text-[11px] font-medium text-muted">Group</span>
+      @if (groupOptions(); as groups) {
+        <crm-mobile-select
+          [options]="groups"
+          [value]="groupId()"
+          [searchable]="groups.length > 8"
+          [placeholder]="groups.length === 0 ? 'No static groups yet' : 'Pick a group'"
+          ariaLabel="Group"
+          (valueChange)="onGroupChange($event)"
+        />
+        <p class="mt-1 text-[10px] text-muted">
+          Only static groups — a dynamic group's members come from its filter.
+        </p>
+      } @else {
+        <p class="text-[11px] italic text-faint">Loading groups…</p>
       }
     </div>
   } @else if (isScore()) {
     <div>
-      <label class="block text-[11px] font-medium text-muted mb-1">Mode</label>
+      <span class="mb-1 block text-[11px] font-medium text-muted">Mode</span>
       <crm-mobile-select
         [options]="scoreModeOptions"
         [value]="scoreMode()"
@@ -38,13 +42,18 @@
       />
     </div>
     <div>
-      <label class="block text-[11px] font-medium text-muted mb-1">Value</label>
+      <span class="mb-1 block text-[11px] font-medium text-muted">Value</span>
       <input
         type="number"
         [ngModel]="scoreValue()"
         (ngModelChange)="onScoreValueChange($event)"
-        class="w-full text-xs px-2 py-1.5 rounded border border-subtle focus:outline-none focus:border-muted"
+        aria-label="Value"
+        class="w-full rounded border border-subtle px-2 py-1.5 text-xs focus:border-muted focus:outline-none"
       />
     </div>
+  }
+
+  @if (problem(); as message) {
+    <p class="text-[10px] text-red-500">{{ message }}</p>
   }
 </div>
