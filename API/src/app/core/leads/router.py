@@ -29,9 +29,11 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.auth.dependencies import require_permissions
+from src.app.core.contacts.schemas import TagName
 from src.app.core.leads import scoring
 from src.app.core.leads.auto_send.schemas import AutoSendPreview, AutoSendSummary
 from src.app.core.leads.csv_export import export_filename, export_rows
@@ -130,6 +132,29 @@ def _parse_filter_param(raw: str | None) -> dict[str, Any] | None:
     return payload
 
 
+_TAG_FILTER_MAX = 20
+_tag_list = TypeAdapter(list[TagName])
+
+
+def _parse_tag_filter(tag: list[str] | None) -> list[str] | None:
+    """Validate the repeatable ``tag`` filter: each a valid tag name,
+    at most ``_TAG_FILTER_MAX`` of them."""
+    if not tag:
+        return None
+    if len(tag) > _TAG_FILTER_MAX:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"at most {_TAG_FILTER_MAX} tag filters",
+        )
+    try:
+        return _tag_list.validate_python(tag)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="invalid tag filter",
+        ) from exc
+
+
 @router.get("", response_model=LeadListResponse)
 async def list_leads_endpoint(
     request: Request,
@@ -156,6 +181,8 @@ async def list_leads_endpoint(
     # lead. Capped at 64 chars so a huge substring can't fan out a
     # slow ILIKE across the org's whole activity history.
     remarks_contains: str | None = Query(default=None, max_length=64),
+    # Contact tags, any of. Repeatable (`?tag=a&tag=b`), at most 20.
+    tag: list[str] | None = Query(default=None),
     sort: Literal[
         "created_at", "last_activity_at", "lead_score", "contact_name", "next_follow_up_due"
     ] = Query(default="created_at"),
@@ -179,6 +206,7 @@ async def list_leads_endpoint(
     caller: User = Depends(require_permissions("leads.read")),
 ) -> LeadListResponse:
     filter_dsl_payload = _parse_filter_param(filter_param)
+    tags = _parse_tag_filter(tag)
     rows, total, next_cursor, unfiltered_total = await list_leads_visible_to(
         db,
         caller=caller,
@@ -193,6 +221,7 @@ async def list_leads_endpoint(
         created_from=created_from,
         created_to=created_to,
         remarks_contains=remarks_contains,
+        tags=tags,
         sort=sort,
         order=order,
         custom_filters=_extract_custom_filters(request),
@@ -279,6 +308,8 @@ async def export_leads_csv_endpoint(
     # lead. Capped at 64 chars so a huge substring can't fan out a
     # slow ILIKE across the org's whole activity history.
     remarks_contains: str | None = Query(default=None, max_length=64),
+    # Contact tags, any of. Repeatable (`?tag=a&tag=b`), at most 20.
+    tag: list[str] | None = Query(default=None),
     sort: Literal[
         "created_at", "last_activity_at", "lead_score", "contact_name", "next_follow_up_due"
     ] = Query(default="created_at"),
@@ -308,6 +339,7 @@ async def export_leads_csv_endpoint(
         last_activity_gt=last_activity_gt,
         created_from=created_from,
         created_to=created_to,
+        tags=_parse_tag_filter(tag),
         custom_filters=_extract_custom_filters(request),
         filter_dsl_payload=filter_dsl_payload,
         sort=sort,

@@ -51,6 +51,8 @@ import {
 } from '../shared/reassign-modal/reassign-modal.component';
 import { MobileDateTimeComponent } from '../shared/forms/mobile-datetime.component';
 import { MobileSelectComponent } from '../shared/forms/mobile-select.component';
+import { TagInputComponent } from '../shared/forms/tag-input.component';
+import { injectContactTagSuggestions } from '../contacts/contact-tag-suggestions';
 import { ListPageState } from '../shared/services/list-page.service';
 import { ColumnFilterComponent } from '../shared/table-filters/column-filter.component';
 import { ColumnFilterOption } from '../shared/table-filters/column-filter.types';
@@ -110,6 +112,7 @@ interface ContactSummary {
   phone: string | null;
   email: string | null;
   source: string | null;
+  tags: readonly string[];
 }
 
 /** Default column layout for the list view. The customization menu
@@ -119,6 +122,7 @@ const DEFAULT_LEAD_COLUMNS: ColumnDef[] = [
   { key: 'status', label: 'Status', visible: true },
   { key: 'owner', label: 'Owner', visible: true },
   { key: 'source', label: 'Source', visible: true },
+  { key: 'tags', label: 'Tags', visible: true },
   { key: 'lead_score', label: 'Score', visible: true },
   { key: 'last_activity_at', label: 'Last activity', visible: true },
   { key: 'created_at', label: 'Created', visible: true },
@@ -159,6 +163,7 @@ class LeadsListState extends ListPageState<Lead> {}
     AdvancedFilterModalComponent,
     MobileSelectComponent,
     MobileDateTimeComponent,
+    TagInputComponent,
     EmptyStateComponent,
     NgTemplateOutlet,
   ],
@@ -656,6 +661,10 @@ export class LeadsPageComponent {
    *  the lead. Server caps at 64 chars. */
   readonly remarksControl = new FormControl<string>('', { nonNullable: true });
 
+  /** Toolbar Tags filter — leads whose person has any of these tags. */
+  readonly tagsControl = new FormControl<string[]>([], { nonNullable: true });
+  protected readonly tagVocabulary = injectContactTagSuggestions();
+
   /** Header subtitle counts: `loadedCount` is what's on screen now,
    * `totalCount` is server-reported for the active filter. */
   readonly loadedCount = computed(() => this.state.items().length);
@@ -667,6 +676,9 @@ export class LeadsPageComponent {
   });
   private readonly remarksValue = toSignal(this.remarksControl.valueChanges, {
     initialValue: this.remarksControl.value,
+  });
+  private readonly tagsValue = toSignal(this.tagsControl.valueChanges, {
+    initialValue: this.tagsControl.value,
   });
   private readonly statusValue = toSignal(this.statusControl.valueChanges, {
     initialValue: this.statusControl.value,
@@ -706,6 +718,8 @@ export class LeadsPageComponent {
     }
     const remarks = this.remarksValue().trim();
     if (remarks) chips.push({ key: 'remarks', label: `Remarks: “${remarks}”` });
+    const tags = this.tagsValue();
+    if (tags.length > 0) chips.push({ key: 'tags', label: `Tags: ${tags.join(', ')}` });
     const noAct = this.noActivityFilter();
     if (noAct) {
       const name = this.noActivityOptions.find((o) => o.value === noAct)?.label ?? noAct;
@@ -745,6 +759,9 @@ export class LeadsPageComponent {
         break;
       case 'remarks':
         this.remarksControl.setValue('');
+        break;
+      case 'tags':
+        this.tagsControl.setValue([]);
         break;
       case 'no_activity':
         this.setNoActivity('');
@@ -1008,6 +1025,9 @@ export class LeadsPageComponent {
     this.remarksControl.valueChanges
       .pipe(debounceTime(300), distinctUntilChanged(), takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.resetCursorAndReload());
+    this.tagsControl.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.resetCursorAndReload());
 
     // Whenever leads change, fetch any contacts we don't already have cached.
     effect(() => {
@@ -1064,6 +1084,7 @@ export class LeadsPageComponent {
       created_from: this.createdFromControl.value.trim() || undefined,
       created_to: this.createdToControl.value.trim() || undefined,
       remarks_contains: this.remarksControl.value.trim() || undefined,
+      tag: this.tagsControl.value.length > 0 ? this.tagsControl.value : undefined,
       stage: this.stageControlValue() || undefined,
       sort: this.sortKey(),
       order: this.sortOrder(),
@@ -1160,6 +1181,7 @@ export class LeadsPageComponent {
     this.createdFromControl.setValue('', { emitEvent: false });
     this.createdToControl.setValue('', { emitEvent: false });
     this.remarksControl.setValue('', { emitEvent: false });
+    this.tagsControl.setValue([], { emitEvent: false });
     this.searchControl.setValue('', { emitEvent: false });
     this.sourceControl.setValue('', { emitEvent: false });
     this.assigneeControl.setValue('', { emitEvent: false });
@@ -1957,6 +1979,8 @@ export class LeadsPageComponent {
         next: ({ lead, action }) => {
           this.submitting.set(false);
           this.closeModal();
+          // Tags were added to the person — refetch their cached card data.
+          if (payload.contact_tags?.length) this.forgetContact(payload.contact_id);
           if (action === 'merged') {
             // Prior UX kept the modal open with a small red text at the
             // BOTTOM of a scrollable form section — operators kept missing
@@ -2077,6 +2101,8 @@ export class LeadsPageComponent {
     next_follow_up_task_id: string | null;
   }): void {
     this.closeUpdateStatus();
+    // Update Status can change the person's name, phone or tags.
+    this.forgetContact(event.lead.contact_id);
     this.resetCursorAndReload();
     this.reloadRollup();
     this.toast.success('Status updated.', {
@@ -2235,6 +2261,16 @@ export class LeadsPageComponent {
    *  can re-fetch if the cache entry was invalidated. */
   private readonly hydrateInFlight = new Set<string>();
 
+  /** Drop one contact from the card cache so the next render refetches it. */
+  private forgetContact(id: string): void {
+    this.contactsById.update((cache) => {
+      if (!(id in cache)) return cache;
+      const next = { ...cache };
+      delete next[id];
+      return next;
+    });
+  }
+
   private fetchContacts(ids: string[]): void {
     // Batched hydrate collapses N per-id `GET /contacts/{id}` requests
     // into one `POST /contacts/hydrate`. Backend caps id lists at
@@ -2264,6 +2300,7 @@ export class LeadsPageComponent {
                   phone: c.phone,
                   email: c.email,
                   source: c.source,
+                  tags: c.tags,
                 };
               }
               return next;

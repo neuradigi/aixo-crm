@@ -45,6 +45,21 @@
     </p>
   }
 
+  @if (contactTags().length > 0) {
+    <div class="flex flex-wrap items-center gap-1" [attr.title]="contactTags().join(', ')">
+      @for (tag of visibleTags(); track tag) {
+        <span
+          class="max-w-[8rem] truncate rounded-full border border-subtle bg-surface-2 px-1.5 py-0.5 text-[10px] text-default"
+        >
+          {{ tag }}
+        </span>
+      }
+      @if (hiddenTagCount() > 0) {
+        <span class="text-[10px] text-muted">+{{ hiddenTagCount() }}</span>
+      }
+    </div>
+  }
+
   <div class="flex items-center justify-between gap-2">
     <span
       class="inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium ring-1"

@@ -6,14 +6,16 @@ Track: [README](README.md) · Layer: backend + frontend · Migration: none
 
 ## Backend
 
-1. **List rows.** The leads list response row gains `contact_tags: list[str]`, read from the
-   already-joined contact. If the list query doesn't join the contact, add the column to the
-   existing contact load. No extra round-trip per row (no N+1).
-2. **Filter.** Add `tag` (repeatable, any-of) to the leads list filters in
-   `leads/data_access.py` and the list endpoint. The predicate is `Contact.tags.overlap(array[...])`,
-   which uses the existing GIN index. If the advanced-filter / saved-view DSL builds lead filters,
-   add `contact.tags` "has any of" there too, so saved views keep it.
-3. Every input value is validated with `TagName`. At most 20 values (422 beyond).
+1. **List rows: no change.** The leads page already batch-loads each lead's contact through
+   `POST /contacts/hydrate` (one call per page), and that response carries `tags`. The cards
+   and the Tags column read them from there.
+2. **Filter.** `GET /leads` and `GET /leads/export.csv` take a repeatable `tag` (any of). The
+   predicate is `Contact.tags.overlap(...)`, which uses the existing GIN index.
+3. Each value is validated with `TagName`. At most 20 values (422 beyond).
+4. **Not in saved views.** Saved views store only the advanced-filter rules. The toolbar
+   filters (Source, Remarks, Tags) aren't saved, so Tags behaves like its neighbours.
+5. **Found and fixed:** `list_leads` accepted `remarks_contains` but never passed it to the
+   query, so the toolbar Remarks filter had no effect.
 
 ## Frontend
 

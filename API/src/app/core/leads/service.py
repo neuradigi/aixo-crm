@@ -674,6 +674,7 @@ async def _build_list_query(
     created_from: date | None = None,
     created_to: date | None = None,
     remarks_contains: str | None = None,
+    tags: list[str] | None = None,
     custom_filters: Iterable[tuple[str, str]],
     filter_dsl_payload: dict[str, Any] | None,
     sort: str,
@@ -757,6 +758,11 @@ async def _build_list_query(
         needs_contact_join = True
     if source:
         filters.append(Contact.source == source)
+        needs_contact_join = True
+    if tags:
+        # Tags describe the person, so they live on the contact. Array
+        # overlap (`&&`) — any of the picked tags — uses the GIN index.
+        filters.append(Contact.tags.overlap(tags))
         needs_contact_join = True
     # Custom-field filter allow-list. `custom.<key>=<value>` query
     # params are validated against the org's active custom-field
@@ -869,6 +875,7 @@ async def list_leads_visible_to(
     created_from: date | None = None,
     created_to: date | None = None,
     remarks_contains: str | None = None,
+    tags: list[str] | None = None,
     sort: Literal[
         "created_at", "last_activity_at", "lead_score", "contact_name", "next_follow_up_due"
     ] = "created_at",
@@ -914,6 +921,7 @@ async def list_leads_visible_to(
         created_from=created_from,
         created_to=created_to,
         remarks_contains=remarks_contains,
+        tags=tags,
         sort=sort,
         order=order,
         custom_filters=custom_filters,
@@ -941,6 +949,7 @@ async def list_leads(
     created_from: date | None = None,
     created_to: date | None = None,
     remarks_contains: str | None = None,
+    tags: list[str] | None = None,
     sort: Literal[
         "created_at", "last_activity_at", "lead_score", "contact_name", "next_follow_up_due"
     ] = "created_at",
@@ -967,6 +976,8 @@ async def list_leads(
         last_activity_gt=last_activity_gt,
         created_from=created_from,
         created_to=created_to,
+        remarks_contains=remarks_contains,
+        tags=tags,
         custom_filters=custom_filters,
         filter_dsl_payload=filter_dsl_payload,
         sort=sort,
@@ -1073,6 +1084,7 @@ async def list_leads_where(
     last_activity_gt: datetime | None = None,
     created_from: date | None = None,
     created_to: date | None = None,
+    tags: list[str] | None = None,
     custom_filters: Iterable[tuple[str, str]] = (),
     filter_dsl_payload: dict[str, Any] | None = None,
     sort: Literal[
@@ -1093,6 +1105,7 @@ async def list_leads_where(
         last_activity_gt=last_activity_gt,
         created_from=created_from,
         created_to=created_to,
+        tags=tags,
         custom_filters=custom_filters,
         filter_dsl_payload=filter_dsl_payload,
         sort=sort,

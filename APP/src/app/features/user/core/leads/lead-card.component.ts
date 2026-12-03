@@ -39,6 +39,9 @@ const AVATAR_PALETTE: ReadonlyArray<string> = [
   'bg-indigo-200 text-indigo-800',
 ];
 
+/** Tag chips shown on a card; the rest collapse into "+N". */
+const CARD_TAG_LIMIT = 3;
+
 @Component({
   selector: 'app-lead-card',
   standalone: true,
@@ -53,6 +56,12 @@ export class LeadCardComponent {
   readonly contactName = input<string | null>(null);
   readonly contactPhone = input<string | null>(null);
   readonly contactSource = input<string | null>(null);
+  /** The person's tags (they live on the contact). */
+  readonly contactTags = input<readonly string[]>([]);
+  protected readonly visibleTags = computed(() => this.contactTags().slice(0, CARD_TAG_LIMIT));
+  protected readonly hiddenTagCount = computed(() =>
+    Math.max(0, this.contactTags().length - CARD_TAG_LIMIT),
+  );
   /** Display label for the lead's owner — looked up by the parent
    * (leads.page.ts) from its `userMap` so the card stays dumb. */
   readonly ownerName = input<string | null>(null);

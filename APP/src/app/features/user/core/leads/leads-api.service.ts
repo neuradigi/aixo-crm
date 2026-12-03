@@ -330,6 +330,8 @@ export interface LeadListQuery {
   /** Case-insensitive substring match against any `note` activity on
    * the lead. Capped at 64 chars server-side. */
   remarks_contains?: string;
+  /** Contact tags — leads whose person has any of them. */
+  tag?: string[];
   sort?: LeadSortKey;
   order?: SortOrder;
   /** Offset mode (legacy). When `cursor` is set, page is ignored. */
@@ -596,6 +598,7 @@ export class LeadsApiService extends BaseCrudApiService<Lead, LeadCreate, LeadUp
       created_from: query.created_from,
       created_to: query.created_to,
       remarks_contains: query.remarks_contains,
+      tag: query.tag,
       sort: query.sort,
       order: query.order,
       page: query.page,
