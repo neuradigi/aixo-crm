@@ -32,6 +32,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -64,13 +65,18 @@ class MetaLeadForm:
     fields (`full_name`, `email`, `phone_number`, …) and custom
     questions (`what_service_are_you_interested_in`, …) both live in
     this list. The Settings-page mapping editor uses it as the left-
-    hand dropdown column."""
+    hand dropdown column.
+
+    `question_details` adds each question's label, Meta type and — for a
+    multiple-choice question — its option texts, so the tag-rules editor
+    can offer choice rows (lead-tag-nurture Step 7)."""
 
     form_id: str
     name: str
     status: str
     page_id: str
     questions: tuple[str, ...] = ()
+    question_details: tuple[dict[str, Any], ...] = ()
 
 
 async def list_pages(client: MetaGraphClient) -> list[MetaPage]:
@@ -123,7 +129,7 @@ async def list_lead_forms_for_page(
     # payloads, which is what the Settings mapping editor keys off.
     body = await client.get(
         f"/{page_id}/leadgen_forms",
-        params={"fields": "id,name,status,questions{key}"},
+        params={"fields": "id,name,status,questions{key,label,type,options}"},
         access_token=page_token,
     )
     raw = body.get("data") or []
@@ -136,12 +142,14 @@ async def list_lead_forms_for_page(
             continue
         questions_raw = item.get("questions") or []
         question_keys: list[str] = []
+        details: list[dict[str, Any]] = []
         for q in questions_raw:
             if not isinstance(q, dict):
                 continue
             key = q.get("key")
             if key:
                 question_keys.append(str(key))
+                details.append(_question_detail(q))
         forms.append(
             MetaLeadForm(
                 form_id=str(form_id),
@@ -149,9 +157,26 @@ async def list_lead_forms_for_page(
                 status=str(item.get("status") or "UNKNOWN"),
                 page_id=page_id,
                 questions=tuple(question_keys),
+                question_details=tuple(details),
             )
         )
     return forms
+
+
+def _question_detail(question: dict[str, Any]) -> dict[str, Any]:
+    """``{key, label, type, options}`` of one form question. Options are
+    the choice texts (Meta's ``options[].value``)."""
+    options = [
+        str(opt["value"])
+        for opt in question.get("options") or []
+        if isinstance(opt, dict) and opt.get("value")
+    ]
+    return {
+        "key": str(question["key"]),
+        "label": str(question.get("label") or question["key"]),
+        "type": str(question.get("type") or "CUSTOM"),
+        "options": options,
+    }
 
 
 async def subscribe_page(
@@ -287,9 +312,7 @@ async def find_page_token(
 # --- Messenger + Instagram messaging subscriptions ------------------------
 
 
-_MESSAGING_FIELDS = (
-    "messages,messaging_postbacks,message_reactions,message_reads,message_echoes"
-)
+_MESSAGING_FIELDS = "messages,messaging_postbacks,message_reactions,message_reads,message_echoes"
 
 
 async def subscribe_page_messaging(

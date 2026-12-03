@@ -26,7 +26,9 @@ _ORG_ID = uuid.uuid4()
 _INTEGRATION_ID = uuid.uuid4()
 
 
-def _subscription(mapping: dict[str, str], stage: str | None = None) -> IntegrationSubscription:
+def _subscription(
+    mapping: dict[str, str], stage: str | None = None, tag_rules: dict | None = None
+) -> IntegrationSubscription:
     return IntegrationSubscription(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
@@ -35,6 +37,7 @@ def _subscription(mapping: dict[str, str], stage: str | None = None) -> Integrat
         field_mapping=mapping,
         enabled=True,
         pipeline_stage=stage,
+        tag_rules=tag_rules or {},
     )
 
 
@@ -121,6 +124,7 @@ def intake_env(monkeypatch):
 
     async def _ingest(*_a, **kwargs):
         seen["lead"] = kwargs["lead_payload"]
+        seen["strict_tags"] = kwargs["strict_tags"]
         return IngestResult(
             action="created",
             lead_id=uuid.uuid4(),
@@ -140,12 +144,12 @@ def intake_env(monkeypatch):
     return seen
 
 
-async def _ingest_answers(mapping, answers, *, stage=None):
+async def _ingest_answers(mapping, answers, *, stage=None, tag_rules=None):
     return await intake_module.ingest_mapped_lead(
         object(),
         org_id=_ORG_ID,
-        subscription=_subscription(mapping, stage),
-        answers=answers,
+        subscription=_subscription(mapping, stage, tag_rules),
+        answers={key: [value] for key, value in answers.items()},
         source=LeadSource.meta_ads,
         attribution={"external_lead_id": "L-1"},
         fallback_label="Meta Ads lead",
@@ -314,7 +318,7 @@ async def test_meta_stores_ad_names_from_graph(meta_env):
     assert attr["adset_id"] == "set-1"
     assert attr["adset_name"] == "Pune 25-40"
     assert attr["is_organic"] is False
-    assert meta_env["ingest"]["answers"] == {"full_name": "Rahul"}
+    assert meta_env["ingest"]["answers"] == {"full_name": ["Rahul"]}
 
 
 @pytest.mark.asyncio
@@ -347,3 +351,32 @@ async def test_meta_create_failure_goes_to_dlq(meta_env, monkeypatch):
 
 def test_ai_assistant_lead_source_exists():
     assert LeadSource("ai_assistant") is LeadSource.ai_assistant
+
+
+@pytest.mark.asyncio
+async def test_form_tag_rules_tag_the_lead_leniently(intake_env, monkeypatch):
+    async def _known(_session, *, org_id):
+        return [("Website Development", 2)]
+
+    monkeypatch.setattr(intake_module.tag_rules.contacts_service, "list_contact_tags", _known)
+    rules = {
+        "fixed": ["Meta Campaign"],
+        "answers": [
+            {
+                "question_key": "service",
+                "mode": "choice",
+                "choices": [{"answer": "Website", "tags": ["website development"]}],
+            }
+        ],
+    }
+    await _ingest_answers(
+        {"name": "contact.full_name"}, {"name": "Rahul", "service": "Website"}, tag_rules=rules
+    )
+    assert intake_env["lead"].contact_tags == ["Meta Campaign", "Website Development"]
+    assert intake_env["strict_tags"] is False
+
+
+@pytest.mark.asyncio
+async def test_form_without_tag_rules_sends_no_tags(intake_env):
+    await _ingest_answers({"name": "contact.full_name"}, {"name": "Rahul"})
+    assert intake_env["lead"].contact_tags is None

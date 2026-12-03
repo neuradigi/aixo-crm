@@ -346,29 +346,28 @@ def _fallback_org() -> uuid.UUID:
     return uuid.UUID("00000000-0000-0000-0000-000000000000")
 
 
-def _answers_from_field_data(details: dict[str, Any]) -> dict[str, str]:
+def _answers_from_field_data(details: dict[str, Any]) -> dict[str, list[str]]:
     """Flatten Meta's `field_data: [{name, values:[v]}, ...]` into
-    `{question_key: first_value}`.
-
-    Meta returns every answer as a `values` list, even single answers;
-    the first value is the answer for every field type a mapping
-    target accepts."""
-    answers: dict[str, str] = {}
+    `{question_key: [values]}` — a checkbox question can carry several."""
+    answers: dict[str, list[str]] = {}
     for entry in details.get("field_data") or []:
         if not isinstance(entry, dict):
             continue
         name = entry.get("name")
         values = entry.get("values")
-        if not name or not isinstance(values, list) or not values:
+        if not name or not isinstance(values, list):
             continue
-        value = values[0]
         # Meta's Lead Ads Testing Tool returns synthetic submissions whose
         # field values are literally "<test lead: dummy data for {name}>" —
         # not real user input. Skip them so the lead falls back to the
         # phone / email / "Meta Ads lead" label.
-        if not isinstance(value, str) or value.startswith("<test lead: dummy data"):
-            continue
-        answers[str(name)] = value
+        kept = [
+            v
+            for v in values
+            if isinstance(v, str) and v and not v.startswith("<test lead: dummy data")
+        ]
+        if kept:
+            answers[str(name)] = kept
     return answers
 
 

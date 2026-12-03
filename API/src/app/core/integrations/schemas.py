@@ -109,6 +109,7 @@ class IntegrationSubscriptionRead(TimestampedOrgScopedOut):
     field_mapping: dict
     enabled: bool
     pipeline_stage: str | None = None
+    tag_rules: dict = Field(default_factory=dict)
 
 
 class IntegrationSubscriptionCreate(BaseModel):

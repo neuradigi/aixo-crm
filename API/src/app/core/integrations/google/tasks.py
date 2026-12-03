@@ -286,16 +286,16 @@ def _safe_org_from_payload(payload: dict[str, Any]) -> uuid.UUID | None:
         return None
 
 
-def _answers_from_columns(payload: dict[str, Any]) -> dict[str, str]:
+def _answers_from_columns(payload: dict[str, Any]) -> dict[str, list[str]]:
     """Flatten Google's `user_column_data: [{column_id, column_name,
-    string_value}, ...]` into `{column: value}`.
+    string_value}, ...]` into `{column: [value]}`.
 
     Google's payload carries both `column_id` (the stable canonical key
     like "FULL_NAME") and `column_name` (the form's display label like
     "Full Name"). The Settings mapping editor stores subscriptions with
     `column_id`s as keys, so we read `column_id` first and only fall
     back to `column_name` for payloads that omit the id field."""
-    answers: dict[str, str] = {}
+    answers: dict[str, list[str]] = {}
     for entry in payload.get("user_column_data") or []:
         if not isinstance(entry, dict):
             continue
@@ -307,7 +307,7 @@ def _answers_from_columns(payload: dict[str, Any]) -> dict[str, str]:
         )
         value = entry.get("string_value") or entry.get("stringValue")
         if column and isinstance(value, str):
-            answers[str(column)] = value
+            answers[str(column)] = [value]
     return answers
 
 

@@ -174,6 +174,11 @@ class IntegrationSubscription(Base, TenantScoped):
     # time against the org's leads pipeline (service.py) — bad keys
     # cannot land here even via a direct PUT.
     pipeline_stage: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Tags this form gives each lead's person (`leads.schemas.TagRules`,
+    # migration 0261). Validated on write; `{}` = no rules.
+    tag_rules: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

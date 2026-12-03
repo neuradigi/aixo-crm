@@ -24,6 +24,7 @@ from pydantic import (
     model_validator,
 )
 
+from src.app.core.leads.schemas import TagRules
 from src.app.shared.schemas import ORMModel
 
 
@@ -418,6 +419,10 @@ class WidgetConfigDocument(BaseModel):
         min_length=1,
         max_length=512,
     )
+    # lead-tag-nurture Step 7 — tags this form gives each lead's person
+    # (fixed + from answers, keyed by field `key`). Admin-only: the public
+    # projection below doesn't carry it.
+    tag_rules: TagRules = Field(default_factory=TagRules)
 
     @field_validator("fields")
     @classmethod

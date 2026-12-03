@@ -202,6 +202,7 @@ async def list_lead_forms_endpoint(
             "name": f.name,
             "status": f.status,
             "questions": list(f.questions),
+            "question_details": list(f.question_details),
         }
         for f in forms
     ]

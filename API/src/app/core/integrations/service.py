@@ -40,6 +40,7 @@ from src.app.core.integrations.schemas import (
     IntegrationSubscriptionUpdate,
     IntegrationUpsert,
 )
+from src.app.core.leads.schemas import TagRules
 from src.app.core.pipelines.service import get_pipeline_by_key
 from src.app.shared.audit import log_entity_change
 
@@ -529,6 +530,31 @@ async def update_subscription_mapping(
         entity_type="integration_subscription",
         entity_id=row.id,
         after={"field_count": len(mapping)},
+    )
+    return row
+
+
+async def update_subscription_tag_rules(
+    session: AsyncSession,
+    *,
+    subscription_id: uuid.UUID,
+    rules: TagRules,
+) -> IntegrationSubscription:
+    """Replace the subscription's form tag rules."""
+    row = await _da.get_subscription_by_id(session, subscription_id)
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="subscription not found",
+        )
+    row.tag_rules = rules.model_dump(mode="json")
+    await session.commit()
+    await session.refresh(row)
+    await audit.log(
+        "integration.subscription.tag_rules_updated",
+        entity_type="integration_subscription",
+        entity_id=row.id,
+        after={"fixed": len(rules.fixed), "answer_rules": len(rules.answers)},
     )
     return row
 

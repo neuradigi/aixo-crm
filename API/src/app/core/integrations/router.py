@@ -62,6 +62,7 @@ from src.app.core.integrations.service import (
     rotate_webhook_secret,
     update_subscription,
     update_subscription_mapping,
+    update_subscription_tag_rules,
 )
 from src.app.core.integrations.service import (
     disconnect as disconnect_integration,
@@ -71,6 +72,7 @@ from src.app.core.integrations.whatsapp.router import (
     router as whatsapp_router,
 )
 from src.app.core.leads.imports.targets import list_target_keys
+from src.app.core.leads.schemas import TagRules
 from src.app.core.users.models import User
 from src.app.shared.db import get_db
 
@@ -275,6 +277,22 @@ async def update_subscription_mapping_endpoint(
         subscription_id=subscription_id,
         mapping=payload.mapping,
     )
+    return IntegrationSubscriptionRead.model_validate(row)
+
+
+@router.put(
+    "/subscriptions/{subscription_id}/tag-rules",
+    response_model=IntegrationSubscriptionRead,
+)
+async def update_subscription_tag_rules_endpoint(
+    subscription_id: uuid.UUID,
+    payload: TagRules,
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(require_permissions("settings.integrations.manage")),
+) -> IntegrationSubscriptionRead:
+    """Replace the form's tag rules — fixed tags plus tags from answers
+    (lead-tag-nurture Step 7). Same permission as the field mapping."""
+    row = await update_subscription_tag_rules(db, subscription_id=subscription_id, rules=payload)
     return IntegrationSubscriptionRead.model_validate(row)
 
 

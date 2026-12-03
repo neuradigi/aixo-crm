@@ -12,9 +12,9 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
 
 from src.app.core.contacts.schemas import CONTACT_TAG_COUNT_MAX, ContactTagDelta, TagName
 from src.app.core.leads.auto_send.schemas import AutoSendSummary
@@ -71,6 +71,60 @@ class LeadCreate(BaseModel):
     contact_tags: list[TagName] | None = Field(default=None, max_length=CONTACT_TAG_COUNT_MAX)
 
     model_config = ConfigDict(str_strip_whitespace=True)
+
+
+# --- Form tag rules (lead-tag-nurture Step 7) ----------------------------
+#
+# Tags an inbound form (Meta / Google lead form, website widget) gives the
+# person it creates a lead for. Stored on the form's settings; applied by
+# `leads.tag_rules` before the lead is created so "Lead tagged" starts the
+# right nurture. Only the org's own rules produce tags — a public payload
+# can never name one.
+
+_KeywordText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+
+
+class ChoiceTagRow(BaseModel):
+    """One option of a choice question → the tags it adds. No tags means
+    "use the option itself as the tag"."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    answer: str = Field(min_length=1, max_length=200)
+    tags: list[TagName] = Field(default_factory=list, max_length=5)
+
+
+class KeywordTagRow(BaseModel):
+    """A typed answer containing any of ``words`` (whole words, any case)
+    adds ``tags``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    words: list[_KeywordText] = Field(min_length=1, max_length=20)
+    tags: list[TagName] = Field(min_length=1, max_length=5)
+
+
+class AnswerTagRule(BaseModel):
+    """Tags from one question's answer. ``fallback_tags`` apply when a
+    typed answer matches no keyword row."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question_key: str = Field(min_length=1, max_length=128)
+    mode: Literal["choice", "keywords"]
+    choices: list[ChoiceTagRow] = Field(default_factory=list, max_length=50)
+    keywords: list[KeywordTagRow] = Field(default_factory=list, max_length=20)
+    fallback_tags: list[TagName] = Field(default_factory=list, max_length=5)
+
+
+class TagRules(BaseModel):
+    """A form's tag rules: ``fixed`` tags for every lead, plus tags from
+    answers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fixed: list[TagName] = Field(default_factory=list, max_length=10)
+    answers: list[AnswerTagRule] = Field(default_factory=list, max_length=20)
 
 
 class LeadUpdate(BaseModel):

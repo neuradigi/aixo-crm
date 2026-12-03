@@ -67,6 +67,7 @@ from src.app.core.embed.schemas import (
     WidgetConfigSpamProtection,
 )
 from src.app.core.embed.service import find_by_plain_key
+from src.app.core.leads import tag_rules
 from src.app.core.leads.imports.dedup import find_existing_contact
 from src.app.core.leads.ingest import ingest as ingest_lead
 from src.app.core.leads.models import LeadSource
@@ -343,6 +344,11 @@ async def submit(
             # UTM / referrer keys from the visitor's page stay in
             # place — form_id / form_name are additive.
             attribution_payload.update(form_attribution)
+            # The form's own tag rules — never tags from the payload —
+            # land with the lead, so "Lead tagged" starts the right nurture.
+            contact_tags = await tag_rules.intake_tags(
+                session, org_id=org_id, rules=document.tag_rules, answers=_form_answers(payload)
+            )
             result = await ingest_lead(
                 session,
                 org_id=org_id,
@@ -353,8 +359,10 @@ async def submit(
                     source=LeadSource.widget,
                     attribution=attribution_payload,
                     custom_data=lead_custom_data,
+                    contact_tags=contact_tags or None,
                 ),
                 actor_user_id=None,
+                strict_tags=False,
             )
             lead_id = result.lead_id
 
@@ -543,6 +551,20 @@ def _split_custom_data(
         else:
             contact_bucket[key] = value
     return contact_bucket, lead_bucket
+
+
+def _form_answers(payload: EmbedSubmission) -> dict[str, list[str]]:
+    """The visitor's answers by widget field key, for the form's tag rules."""
+    answers: dict[str, list[str]] = {}
+    for key, value in (("interest", payload.interest), ("notes", payload.notes)):
+        if value:
+            answers[key] = [value]
+    for key, value in (payload.custom_data or {}).items():
+        values = value if isinstance(value, list) else [value]
+        kept = [str(v) for v in values if v not in (None, "")]
+        if kept:
+            answers[str(key)] = kept
+    return answers
 
 
 def _combine_notes(interest: str | None, notes: str | None) -> str | None:

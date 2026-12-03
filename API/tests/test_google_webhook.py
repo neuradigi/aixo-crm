@@ -158,7 +158,7 @@ class TestAnswersFromColumns:
         out = _answers_from_columns(
             {"user_column_data": [{"columnName": "FULL_NAME", "stringValue": "Asha"}]}
         )
-        assert out == {"FULL_NAME": "Asha"}
+        assert out == {"FULL_NAME": ["Asha"]}
 
     def test_reads_snakecase_column_keys(self):
         out = _answers_from_columns(
@@ -169,7 +169,7 @@ class TestAnswersFromColumns:
                 ]
             }
         )
-        assert out == {"FULL_NAME": "Asha", "PHONE_NUMBER": "+91"}
+        assert out == {"FULL_NAME": ["Asha"], "PHONE_NUMBER": ["+91"]}
 
     def test_prefers_column_id_over_column_name(self):
         out = _answers_from_columns(
@@ -179,7 +179,7 @@ class TestAnswersFromColumns:
                 ]
             }
         )
-        assert out == {"FULL_NAME": "A"}
+        assert out == {"FULL_NAME": ["A"]}
 
     def test_empty_when_no_user_column_data(self):
         assert _answers_from_columns({}) == {}

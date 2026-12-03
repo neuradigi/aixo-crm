@@ -1,15 +1,17 @@
 """Turn one ad-platform lead-form submission into a CRM contact + lead.
 
 Shared by the Meta Lead Ads and Google Ads lead-form workers. Each
-worker extracts its provider's answers into a flat
-``{question_key: answer}`` dict; everything after that is common:
+worker extracts its provider's answers into ``{question_key: [values]}``
+(a checkbox question can have several); everything after that is common:
 
   1. :func:`apply_mapping` routes each answer through the subscription's
      field mapping onto the bulk-import target vocabulary
      (:mod:`src.app.core.leads.imports.targets`). Custom fields land only
      on the entity that defines them.
   2. :func:`ingest_mapped_lead` resolves the stage, finds or creates the
-     contact, and creates the lead through the shared ``ingest()`` path.
+     contact, applies the form's tag rules (``leads.tag_rules``) and
+     creates the lead through the shared ``ingest()`` path — the tags
+     land before ``lead.created`` / ``lead.tagged`` fire.
 
 A mapped value that cannot be used (unknown custom field, unparseable
 budget or date, unknown stage, invalid phone / email) never fails the
@@ -35,6 +37,7 @@ from src.app.core.contacts.schemas import ContactCreate
 from src.app.core.contacts.service import create_contact
 from src.app.core.custom_fields import data_access as custom_fields_da
 from src.app.core.integrations.models import IntegrationSubscription
+from src.app.core.leads import tag_rules
 from src.app.core.leads.imports.dedup import find_existing_contact
 from src.app.core.leads.imports.mapping_utils import (
     build_stage_lookup,
@@ -146,19 +149,27 @@ async def ingest_mapped_lead(
     *,
     org_id: uuid.UUID,
     subscription: IntegrationSubscription,
-    answers: dict[str, str],
+    answers: dict[str, list[str]],
     source: LeadSource,
     attribution: dict[str, Any],
     fallback_label: str,
 ) -> IngestResult:
     """Map ``answers``, find or create the contact, and create the lead
-    through ``ingest()`` (open-lead dedup + routing)."""
+    through ``ingest()`` (open-lead dedup + routing) with the tags the
+    form's rules give. Field mapping reads each question's first value;
+    tag rules read them all."""
     contact_keys, lead_keys = await _load_custom_field_keys(session, org_id)
     intake = apply_mapping(
         subscription.field_mapping or {},
-        answers,
+        {key: values[0] for key, values in answers.items() if values},
         contact_custom_keys=contact_keys,
         lead_custom_keys=lead_keys,
+    )
+    contact_tags = await tag_rules.intake_tags(
+        session,
+        org_id=org_id,
+        rules=tag_rules.parse_rules(subscription.tag_rules),
+        answers=answers,
     )
     stage = await _resolve_stage(session, intake, default=subscription.pipeline_stage)
     contact_payload = _contact_payload(intake, default_source=source.value, label=fallback_label)
@@ -197,7 +208,11 @@ async def ingest_mapped_lead(
             custom_data=intake.lead_custom,
             source=source,
             attribution=attribution,
+            contact_tags=contact_tags or None,
         ),
+        # A person already at the tag cap keeps their tags; the lead is
+        # still created.
+        strict_tags=False,
     )
 
 

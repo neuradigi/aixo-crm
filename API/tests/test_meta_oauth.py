@@ -629,9 +629,12 @@ class TestSubscriptions:
         # The call carried the PAGE token, not the user token.
         call = client.calls[0]
         assert call["params"]["access_token"] == "page-tok-1"
-        # And requested the `questions{key}` field expansion — that's the whole
-        # point of this step (mapping editor needs the actual question keys).
-        assert "questions{key}" in call["params"]["fields"]
+        # And requested the question expansion — keys for the mapping editor,
+        # label / type / options for the tag-rules editor.
+        assert "questions{key,label,type,options}" in call["params"]["fields"]
+        assert forms[1].question_details == (
+            {"key": "full_name", "label": "full_name", "type": "CUSTOM", "options": []},
+        )
 
     @pytest.mark.asyncio
     async def test_list_lead_forms_survives_malformed_questions(self, _meta_oauth_env):

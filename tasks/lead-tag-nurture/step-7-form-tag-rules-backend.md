@@ -33,10 +33,14 @@ AnswerRule
      (`\b…\b`, escaped) adds that row's tags. No row matched adds `fallback_tags`.
    - A missing or empty answer adds nothing; the fallback applies only to a non-empty unmatched text.
    - Dedupe while preserving order. Drop invalid tags with a warning.
-2. **Snap to existing spelling**
-   - Add a DAL function in `contacts/data_access.py`: `find_tags_case_insensitive(session, org_id, tags) -> dict[lower, stored]`.
-     It is one query over `unnest(tags)`.
-   - Add `contacts.service.snap_tags(...)` that uses it.
+2. **Snap to existing spelling (as built).** No new data-access function:
+   `leads.tag_rules.intake_tags` reads the org's tag list once (`contacts.service.list_contact_tags`,
+   the same list the tag pickers use, capped at 500) and maps each tag by `normalise()`
+   (lower-case words only). So "website development" and Meta's option key
+   "website_development" both snap to "Website Development". Choice rows match the same way,
+   because Meta's docs don't say whether an answer arrives as the option's text or its key.
+   Answers are lists (a checkbox question can carry several); field mapping still reads the
+   first value.
 3. **Storage**
    - Migration `0261_subscription_tag_rules` (or the next free number):
      `tbl_integration_subscriptions.tag_rules JSONB NOT NULL DEFAULT '{}'`. The downgrade drops it.
