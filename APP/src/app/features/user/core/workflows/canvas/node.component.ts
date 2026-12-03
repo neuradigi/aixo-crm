@@ -10,6 +10,7 @@ import {
   WorkflowNodeCategory,
   WorkflowNodeType,
 } from './node-type-registry';
+import { waitCardSummary } from './wait-summary';
 
 /** Tags a trigger's conditions start on — every `tag` "is" / "is any of"
  *  value, at any depth. */
@@ -283,12 +284,8 @@ export class WorkflowNodeComponent {
       return 'Pick a template';
     }
 
-    if (type.type === 'wait') {
-      const dur = cfg['duration'] ?? cfg['delay'];
-      if (typeof dur === 'string' && dur.trim()) {
-        return `Wait ${dur}`;
-      }
-      return 'Set a duration';
+    if (type.type === 'flow_control.wait') {
+      return waitCardSummary(cfg);
     }
 
     return type.description;

@@ -47,11 +47,11 @@
   <div>
     <label class="block text-[11px] font-medium text-muted mb-1"> Re-enrolment rule </label>
     <crm-mobile-select
-      [options]="reEnrollmentSelectOptions"
+      [options]="reEnrollmentSelectOptions()"
       [value]="reEnrollmentRule()"
       (valueChange)="onReEnrollmentChange($any($event))"
     />
-    @for (opt of reEnrollmentOptions; track opt.value) {
+    @for (opt of reEnrollmentOptions(); track opt.value) {
       @if (opt.value === reEnrollmentRule()) {
         <p class="text-[10px] text-muted mt-1">{{ opt.description }}</p>
       }

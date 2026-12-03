@@ -75,27 +75,36 @@ function withStartTags(ast: ConditionAst | null, tags: string[]): ConditionAst {
   return { all: [rule, ast] };
 }
 
-const RE_ENROLLMENT_OPTIONS: Array<{
+/** The re-enrolment choices. A `lead.*` trigger counts per lead (the
+ *  engine dedupes on the lead), so a person's new lead starts it again;
+ *  every other trigger counts per contact. */
+function reEnrollmentOptionsFor(perLead: boolean): Array<{
   value: WorkflowReEnrollment;
   label: string;
   description: string;
-}> = [
-  {
-    value: 'once',
-    label: 'Once per contact',
-    description: 'A contact who already finished this workflow won’t re-enrol.',
-  },
-  {
-    value: 'daily',
-    label: 'Up to once per day',
-    description: 'A contact can re-enrol after 24h.',
-  },
-  {
-    value: 'never',
-    label: 'Always allow',
-    description: 'No re-enrolment guard — every event fires.',
-  },
-];
+}> {
+  return [
+    {
+      value: 'once',
+      label: perLead ? 'Once per lead' : 'Once per contact',
+      description: perLead
+        ? 'Each lead goes through this workflow once. A new lead from the same person starts it again.'
+        : 'A contact who already went through this workflow won’t re-enrol.',
+    },
+    {
+      value: 'daily',
+      label: 'Up to once per day',
+      description: perLead
+        ? 'The same lead can start it again the next day.'
+        : 'A contact can re-enrol the next day.',
+    },
+    {
+      value: 'never',
+      label: 'Always allow',
+      description: 'No re-enrolment guard — every event fires.',
+    },
+  ];
+}
 
 /**
  * Trigger node editor. Operator picks:
@@ -152,7 +161,9 @@ export class TriggerEditorComponent {
       current.includes(key) ? current.filter((k) => k !== key) : [...current, key],
     );
   }
-  readonly reEnrollmentOptions = RE_ENROLLMENT_OPTIONS;
+  readonly reEnrollmentOptions = computed(() =>
+    reEnrollmentOptionsFor(this.eventType().startsWith('lead.')),
+  );
 
   /** Org-defined events fetched from `GET /workflows/custom-event-types`.
    *  Populated once on component init; a network error leaves the list
@@ -223,8 +234,8 @@ export class TriggerEditorComponent {
     return custom?.description ?? '';
   });
 
-  readonly reEnrollmentSelectOptions: ReadonlyArray<MobileSelectOption> = RE_ENROLLMENT_OPTIONS.map(
-    (opt) => ({ value: opt.value, label: opt.label }),
+  readonly reEnrollmentSelectOptions = computed<ReadonlyArray<MobileSelectOption>>(() =>
+    this.reEnrollmentOptions().map((opt) => ({ value: opt.value, label: opt.label })),
   );
 
   readonly eventType = computed<string>(() => (this.node().config?.['event_type'] as string) ?? '');
