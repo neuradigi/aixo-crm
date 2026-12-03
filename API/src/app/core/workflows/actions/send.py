@@ -510,10 +510,37 @@ async def _send_email(session, *, run, step_run, node, context):
 # --- send.whatsapp ------------------------------------------------------
 
 
+#: WhatsApp numbers are E.164: at most 15 digits; shorter than 8 can't be real.
+_WHATSAPP_DIGITS_MIN = 8
+_WHATSAPP_DIGITS_MAX = 15
+
+
+def _is_whatsapp_number(recipient: str) -> bool:
+    from src.app.core.integrations.whatsapp.block_list import normalise_phone
+
+    return _WHATSAPP_DIGITS_MIN <= len(normalise_phone(recipient)) <= _WHATSAPP_DIGITS_MAX
+
+
+def _is_contact_number(run, context: dict[str, Any], recipient: str) -> bool:
+    """The step sends to the run's own contact (not the lead owner or a
+    typed-in number), so the message belongs in their conversation."""
+    from src.app.core.integrations.whatsapp.block_list import normalise_phone
+
+    contact = context.get("contact")
+    phone = contact.get("phone") if isinstance(contact, dict) else None
+    return (
+        run.contact_id is not None
+        and isinstance(phone, str)
+        and normalise_phone(phone) == normalise_phone(recipient)
+    )
+
+
 async def _send_whatsapp(session, *, run, step_run, node, context):
     recipient, skip = await _resolve_recipient_or_skip(session, run=run, node=node, context=context)
     if skip is not None:
         return _result_skipped(skip)
+    if not _is_whatsapp_number(recipient):
+        return _result_skipped("invalid_phone")
 
     template, skip = await _sendable_template(session, run=run, node=node, channel="whatsapp")
     if skip is not None:
@@ -537,6 +564,11 @@ async def _send_whatsapp(session, *, run, step_run, node, context):
     )
     if gated is not None:
         return gated
+
+    if _is_contact_number(run, context, recipient):
+        return await _send_whatsapp_to_contact(
+            session, run=run, step_run=step_run, template=template
+        )
 
     rendered_body, _ = _render_template(template, context)
 
@@ -567,6 +599,50 @@ async def _send_whatsapp(session, *, run, step_run, node, context):
         return _result_channel_error("whatsapp_send_failed", str(exc))
 
     return _result_sent(getattr(ref, "channel_message_id", None), None, rendered_body)
+
+
+async def _send_whatsapp_to_contact(session, *, run, step_run, template):
+    """Send through the contact's WhatsApp conversation, the way the
+    inbox and the follow-up auto-send do: block list, approval, variables,
+    a message row (so Meta's delivered / read / failed statuses land on
+    it), audit. The step records the message id for the run history."""
+    from src.app.core.conversations import service as conversations_service
+    from src.app.core.conversations.adapters.whatsapp import WhatsAppNotConnected
+    from src.app.core.conversations.exceptions import TemplateSendRejected
+    from src.app.core.conversations.models import ConversationChannel
+
+    try:
+        conversation = await conversations_service.start_conversation(
+            session, channel=ConversationChannel.whatsapp, contact_id=run.contact_id
+        )
+        message = await conversations_service.send_template_message(
+            session,
+            conversation_id=conversation.id,
+            user_id=None,
+            template_id=template.id,
+            variables={},
+            extra_payload={
+                "author": "workflow",
+                "workflow_id": str(run.workflow_id),
+                "workflow_run_id": str(run.id),
+            },
+        )
+    except TemplateSendRejected as exc:
+        return _result_skipped(exc.code)
+    except WhatsAppNotConnected as exc:
+        return _result_channel_error("whatsapp_not_configured", str(exc))
+    except Exception as exc:
+        # Provider refusal or an unknown outcome — never retried, the
+        # message may have gone out.
+        logger.warning(
+            "workflows.send.whatsapp failed run=%s template=%s error=%s", run.id, template.id, exc
+        )
+        return _result_channel_error("whatsapp_send_failed", str(exc))
+
+    step_run.payload = {**(step_run.payload or {}), "message_id": str(message.id)}
+    result = _result_sent(message.channel_message_id, None, message.text or "")
+    result.output["message_id"] = str(message.id)
+    return result
 
 
 async def _send_whatsapp_cloud_template(session, *, adapter, run, template, context, recipient):

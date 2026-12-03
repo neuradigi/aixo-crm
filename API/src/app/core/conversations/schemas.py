@@ -589,6 +589,9 @@ class MessageOut(ORMModel):
     sent_at: datetime | None
     delivered_at: datetime | None
     read_at: datetime | None
+    # WhatsApp reported the send failed (Meta's error title).
+    failed_at: datetime | None = None
+    failure_reason: str | None = None
     created_at: datetime
 
 

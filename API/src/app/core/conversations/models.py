@@ -336,6 +336,10 @@ class Message(Base, TenantScoped):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Meta reported the send `failed` (migration 0260). Terminal: a late
+    # delivered / read doesn't clear it.
+    failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     # tasks/chatbot-builder Step 1 — populated on bot-authored
     # outbounds so the human-takeover detection can distinguish "the
     # bot sent this" from "a real user sent this" without a mutable

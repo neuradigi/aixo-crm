@@ -124,7 +124,21 @@ const SKIP_REASONS: Record<string, string> = {
   defer_invalid: 'Skipped: quiet hours are set up so nothing can be sent',
   deferred_too_long: 'Skipped: held by quiet hours too many times',
   duplicate_today: 'Skipped: the same message already went to this person today',
+  invalid_phone: 'Skipped: the phone number is not a valid WhatsApp number',
+  blocked: 'Skipped: this number is on the WhatsApp block list',
 };
+
+const MESSAGE_STATUS_LABELS: Record<string, string> = {
+  sent: 'Sent',
+  delivered: 'Delivered',
+  read: 'Read',
+  failed: 'Failed',
+};
+
+/** Run history text for a sent message's delivery status. */
+export function messageStatusLabel(status: string): string {
+  return MESSAGE_STATUS_LABELS[status] ?? status;
+}
 
 /** Run history text for a step's `skip_reason`. */
 export function skipReasonLabel(code: string): string {

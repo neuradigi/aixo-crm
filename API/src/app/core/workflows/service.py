@@ -1326,6 +1326,7 @@ async def get_run_detail(
         raise WorkflowNotFound(f"run {run_id} not found")
     run, workflow = pair
     step_runs = await _da.list_step_runs(session, org_id=org_id, run_id=run_id)
+    messages = await _step_messages(session, org_id=org_id, step_runs=step_runs)
     nodes_by_id = workflow.graph_nodes_by_id
     enriched_steps = []
     for step in step_runs:
@@ -1344,6 +1345,7 @@ async def get_run_detail(
         step_dict = WorkflowStepRunRead.model_validate(step).model_dump(mode="json")
         step_dict["node_label"] = label
         step_dict["node_type"] = node.get("type") or "unknown"
+        step_dict["message"] = messages.get(str((step.payload or {}).get("message_id")))
         enriched_steps.append(step_dict)
     return {
         "run": WorkflowRunRead.model_validate(run).model_dump(mode="json"),
@@ -1351,6 +1353,36 @@ async def get_run_detail(
         "workflow_name": workflow.name,
         "steps": enriched_steps,
     }
+
+
+async def _step_messages(
+    session: AsyncSession, *, org_id: uuid.UUID, step_runs: list
+) -> dict[str, dict[str, Any]]:
+    """Delivery state of the messages send steps recorded, by message id
+    — ``{status: sent | delivered | read | failed, failure_reason}``.
+    One query for the whole run."""
+    from src.app.core.conversations import data_access as conversations_da
+
+    ids: list[uuid.UUID] = []
+    for step in step_runs:
+        raw = (step.payload or {}).get("message_id")
+        try:
+            ids.append(uuid.UUID(str(raw)))
+        except (TypeError, ValueError):
+            continue
+    rows = await conversations_da.list_messages_by_ids(session, org_id=org_id, message_ids=ids)
+    out: dict[str, dict[str, Any]] = {}
+    for message in rows:
+        if message.failed_at is not None:
+            state = "failed"
+        elif message.read_at is not None:
+            state = "read"
+        elif message.delivered_at is not None:
+            state = "delivered"
+        else:
+            state = "sent"
+        out[str(message.id)] = {"status": state, "failure_reason": message.failure_reason}
+    return out
 
 
 def _next_unique_name(base: str, existing: set[str]) -> str:

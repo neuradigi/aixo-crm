@@ -490,6 +490,16 @@ async def count_inbound_messages_before(
     return int((await session.execute(stmt)).scalar_one() or 0)
 
 
+async def list_messages_by_ids(
+    session: AsyncSession, *, org_id: uuid.UUID, message_ids: list[uuid.UUID]
+) -> list[Message]:
+    """The org's messages with these ids, one query."""
+    if not message_ids:
+        return []
+    stmt = select(Message).where(Message.org_id == org_id, Message.id.in_(message_ids))
+    return list((await session.execute(stmt)).scalars().all())
+
+
 def insert_message(session: AsyncSession, message: Message) -> None:
     """Register an already-constructed Message for INSERT."""
     session.add(message)

@@ -388,6 +388,17 @@
                     </span>
                     @if (m.direction === 'out') {
                       @switch (tickState(m)) {
+                        @case ('failed') {
+                          <span
+                            class="inline-flex items-center gap-0.5 font-semibold text-red-300"
+                            [attr.title]="
+                              m.failure_reason ?? 'WhatsApp could not deliver this message'
+                            "
+                          >
+                            <lucide-icon name="alert-circle" class="h-3 w-3" aria-hidden="true" />
+                            Failed
+                          </span>
+                        }
                         @case ('read') {
                           <lucide-icon
                             name="check-check"

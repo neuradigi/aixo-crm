@@ -194,6 +194,9 @@ export interface ConversationMessage {
   sent_at: string | null;
   delivered_at: string | null;
   read_at: string | null;
+  /** WhatsApp reported the send failed; `failure_reason` is Meta's error. */
+  failed_at?: string | null;
+  failure_reason?: string | null;
   created_at: string;
 }
 

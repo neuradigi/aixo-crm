@@ -5,36 +5,31 @@ template send, records delivered / read / failed, and can use lead fields in the
 
 Track: [README](README.md) · Layer: backend + frontend · Migration: yes (`tbl_messages`)
 
-## Backend
+## Backend (as built)
 
-1. **Phone check.** In [`workflows/actions/send.py`](../../API/src/app/core/workflows/actions/send.py#L513)
-   `_send_whatsapp`, after recipient resolution:
-   - Normalise and validate with the existing helper. Prefer
-     [`chatbots/validators.validate_phone`](../../API/src/app/core/chatbots/validators.py#L74);
-     fall back to `integrations/whatsapp/block_list.normalise_phone`. No new phone parser.
-   - The result must be 8–15 digits. If not, skip with reason `invalid_phone` (the run continues).
-2. **Message row**
-   - Extract the part of [`conversations/template_send_service.py`](../../API/src/app/core/conversations/template_send_service.py#L191)
-     that finds or creates the conversation and inserts the outbound template `Message`
-     (external id, rendered body, `sent_at`) into one conversations service function, e.g.
-     `record_outbound_template(session, *, org_id, contact_id, lead_id, template, body, channel_message_id, sender_user_id=None)`.
-   - `send_template_to_contact` calls it (no behaviour change).
-   - The workflow send calls it after a successful adapter send. `sender_user_id` is `None` for
-     system sends; check the Message model allows that, and allow it if not.
-   - Store `message_id` in `step_run.payload`.
-3. **Failed status**
-   - Migration `0260_message_failed_status` (or the next free number): `tbl_messages` gains
-     `failed_at timestamptz NULL` and `failure_reason text NULL`. The downgrade drops them.
-   - [`conversations/service.apply_channel_status_to_message`](../../API/src/app/core/conversations/service.py#L1637)
-     sets both on a `failed` status (reason = Meta error title/code, truncated to 500 chars).
-     Failed is terminal: a later delivered/read doesn't clear it.
-4. **Lead variables**
-   - Pass the run's live lead (already loaded into the handler context for lead runs) into
-     `resolve_named_body_to_positional_params`, so lead variables from the shared variable
-     registry render (stage, budget, owner name, source).
-   - Contact and org variables behave as today.
-5. **Run history API:** the step-run read model returns `message_status` (`sent · delivered · read · failed`)
-   plus `failure_reason`, joining messages by `payload.message_id` in **one** query per history page.
+1. **Phone check.** The recipient is reduced to digits with
+   `integrations/whatsapp/block_list.normalise_phone`. It must be 8–15 digits, else the step is
+   skipped with `invalid_phone`.
+2. **Message row: reused, no extraction.** `conversations.service.send_template_message`
+   already accepts `user_id=None` (the chatbot uses it).
+   - When the recipient is the run's own contact, the step calls `start_conversation`, then
+     `send_template_message`, with `extra_payload={author: workflow, workflow_id, workflow_run_id}`.
+     That covers the block list, approval, variables, the message row and audit.
+   - `step_run.payload.message_id` records it.
+   - A send to anyone else (lead owner, a typed-in number) keeps the direct adapter path and
+     gets no inbox row.
+3. **Failed status.**
+   - Migration `0260_message_failed_status`: `tbl_messages.failed_at` + `failure_reason`.
+   - `apply_channel_status_to_message` stores Meta's `failed` (error title) once; later statuses
+     never clear it.
+   - The status webhook passes the error through.
+   - The message read schema exposes both fields.
+4. **Lead variables: not built, waiting on the owner.** The WhatsApp fill rule is shared with
+   Update Status auto-send and the template pickers, so lead variables need a lead-aware rule in
+   several places: the send step, the save check, the templates list API, the picker, and
+   `send_template_message`. That's about 10 more files.
+5. **Run history.** `get_run_detail` adds `message: {status, failure_reason}` per step, loaded in
+   one query (`conversations.data_access.list_messages_by_ids`).
 
 ## Frontend
 

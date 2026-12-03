@@ -402,8 +402,11 @@ export class ChatThreadComponent implements AfterViewChecked, OnChanges {
    * before rendering. Other channels (SMS/email) currently have no
    * delivery tracking; for them only `sent` shows after dispatch.
    */
-  protected tickState(m: ConversationMessage): 'read' | 'delivered' | 'sent' | 'pending' {
+  protected tickState(
+    m: ConversationMessage,
+  ): 'failed' | 'read' | 'delivered' | 'sent' | 'pending' {
     if (this.isPending(m)) return 'pending';
+    if (m.failed_at) return 'failed';
     if (m.read_at) return 'read';
     if (m.delivered_at) return 'delivered';
     if (m.sent_at) return 'sent';

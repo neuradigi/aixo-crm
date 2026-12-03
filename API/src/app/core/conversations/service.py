@@ -1640,6 +1640,7 @@ async def apply_channel_status_to_message(
     channel_message_id: str,
     meta_status: str,
     timestamp: datetime,
+    error: str | None = None,
 ) -> Message | None:
     """Reflect a Meta ``statuses[]`` event onto the ``Message`` row +
     publish the workflow event when appropriate.
@@ -1651,10 +1652,11 @@ async def apply_channel_status_to_message(
     Message. Wiring both keeps the ``read_at`` column consistent
     across the two send paths.
 
-    Only ``delivered`` and ``read`` status events cause a write —
-    ``sent`` is already stamped at send time, ``failed`` doesn't
-    affect a delivered/read timestamp. Forward-only: an already-read
-    row is not downgraded by a late-arriving ``delivered``.
+    ``delivered``, ``read`` and ``failed`` status events cause a write —
+    ``sent`` is already stamped at send time. ``failed`` stamps
+    ``failed_at`` + ``failure_reason`` (Meta's error title) once; a later
+    status never clears it. Forward-only: an already-read row is not
+    downgraded by a late-arriving ``delivered``.
 
     Publishes ``whatsapp.message_read`` on the read transition so
     workflow triggers can react. Returns the (possibly updated)
@@ -1662,7 +1664,7 @@ async def apply_channel_status_to_message(
     the inbox that predates this handler, or wamid from a different
     integration).
     """
-    if not channel_message_id or meta_status not in {"delivered", "read"}:
+    if not channel_message_id or meta_status not in {"delivered", "read", "failed"}:
         return None
 
     row = await _da.get_message_by_channel_id_org_scoped(
@@ -1674,7 +1676,12 @@ async def apply_channel_status_to_message(
     changed = False
     read_transition = False
 
-    if meta_status == "delivered" and row.delivered_at is None:
+    if meta_status == "failed":
+        if row.failed_at is None:
+            row.failed_at = timestamp
+            row.failure_reason = (error or "failed")[:500]
+            changed = True
+    elif meta_status == "delivered" and row.delivered_at is None:
         row.delivered_at = timestamp
         changed = True
     elif meta_status == "read":

@@ -1474,6 +1474,7 @@ async def _handle_whatsapp_webhook(
                 channel_message_id=event.channel_message_id,
                 meta_status=event.status,
                 timestamp=event.timestamp,
+                error=event.error,
             )
         return {"updated": updated}
 

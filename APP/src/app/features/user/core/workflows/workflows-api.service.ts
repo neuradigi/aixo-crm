@@ -441,6 +441,14 @@ export interface WorkflowRunDetailStep {
   error: string | null;
   node_label: string;
   node_type: string;
+  /** The message a send step recorded (WhatsApp to the contact), with
+   *  Meta's latest delivery status. */
+  message?: WorkflowStepMessage | null;
+}
+
+export interface WorkflowStepMessage {
+  status: 'sent' | 'delivered' | 'read' | 'failed';
+  failure_reason: string | null;
 }
 
 export interface WorkflowRunDetailResponse {
