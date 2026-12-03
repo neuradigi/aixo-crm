@@ -810,7 +810,11 @@
             (restoreVersion)="rollbackToVersion($event)"
           />
         } @else if (selectedNode(); as node) {
-          <app-node-editor [node]="node" (close)="onEditorClose()" />
+          <app-node-editor
+            class="flex min-h-0 flex-1 flex-col"
+            [node]="node"
+            (close)="onEditorClose()"
+          />
         } @else {
           <header class="pl-10 pr-4 py-3 border-b border-subtle flex items-center justify-between">
             <h3 class="text-sm font-semibold text-default">

@@ -467,7 +467,47 @@ def _trigger_conditions_match(workflow: Workflow, payload: dict[str, Any]) -> bo
     conditions = (trigger_node.get("config") or {}).get("conditions")
     if conditions is None or conditions == {}:
         return True
-    return evaluate_safe(conditions, payload)
+    return evaluate_safe(_fold_tag_conditions(conditions), _fold_tag_payload(payload))
+
+
+#: Payload paths that hold tags. Tags match regardless of case — a lead
+#: tagged "website development" starts a workflow picked as "Website
+#: Development" (staff type tags freely; the picker only suggests).
+_TAG_PATHS = frozenset({"tag", "lead_tags", "contact.tags"})
+
+
+def _fold(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.casefold()
+    if isinstance(value, list):
+        return [v.casefold() if isinstance(v, str) else v for v in value]
+    return value
+
+
+def _fold_tag_conditions(node: Any) -> Any:
+    """The condition with every tag comparison value case-folded."""
+    if isinstance(node, list):
+        return [_fold_tag_conditions(child) for child in node]
+    if not isinstance(node, dict):
+        return node
+    if node.get("path") in _TAG_PATHS and "value" in node:
+        return {**node, "value": _fold(node["value"])}
+    return {
+        key: _fold_tag_conditions(value) if key in ("all", "any", "not") else value
+        for key, value in node.items()
+    }
+
+
+def _fold_tag_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """The event payload with its tag values case-folded."""
+    folded = dict(payload)
+    for key in ("tag", "lead_tags"):
+        if key in folded:
+            folded[key] = _fold(folded[key])
+    contact = folded.get("contact")
+    if isinstance(contact, dict) and "tags" in contact:
+        folded["contact"] = {**contact, "tags": _fold(contact["tags"])}
+    return folded
 
 
 async def _split_for_ab(

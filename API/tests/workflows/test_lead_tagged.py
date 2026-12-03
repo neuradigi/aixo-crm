@@ -18,6 +18,7 @@ from sqlalchemy import text as sql_text
 
 from src.app.core.events.event_catalog import LEAD_CONVERTED, LEAD_TAGGED, LEAD_UNTAGGED
 from src.app.core.leads.models import Lead, LeadSource, LeadStatus
+from src.app.core.workflows import actions as workflow_actions
 from src.app.core.workflows import trigger_handlers
 from src.app.core.workflows.exceptions import InvalidGraph
 from src.app.core.workflows.graph import validate_graph
@@ -51,14 +52,26 @@ def _tags(*tags: str) -> dict:
 # --- live-tier validation -------------------------------------------------
 
 
-def test_live_lead_tagged_needs_a_tag():
+@pytest.fixture
+def builtin_actions():
+    """The engine's built-in steps registered, whatever earlier tests left
+    in the shared registry; the registry is put back afterwards."""
+    saved = dict(workflow_actions._specs)
+    workflow_actions._clear_registry_for_tests()
+    workflow_actions._register_builtins()
+    yield
+    workflow_actions._specs.clear()
+    workflow_actions._specs.update(saved)
+
+
+def test_live_lead_tagged_needs_a_tag(builtin_actions):
     with pytest.raises(InvalidGraph, match="needs at least one tag"):
         validate_graph(WorkflowGraph.model_validate(_graph(None)), live=True)
     with pytest.raises(InvalidGraph, match="needs at least one tag"):
         validate_graph(WorkflowGraph.model_validate(_graph(_tags())), live=True)
 
 
-def test_live_lead_tagged_with_a_tag_is_valid_and_drafts_need_none():
+def test_live_lead_tagged_with_a_tag_is_valid_and_drafts_need_none(builtin_actions):
     validate_graph(WorkflowGraph.model_validate(_graph(_tags("Website"))), live=True)
     validate_graph(WorkflowGraph.model_validate(_graph(_tags())), live=False)
 
@@ -156,6 +169,33 @@ async def test_matching_tag_starts_a_run_about_the_lead(test_db, lead):
     await _fire(LEAD_TAGGED, org_id, contact_id, lead_id, tag="Website")
     [run] = await _runs(test_db, wf)
     assert (run.entity_type, run.entity_id) == ("lead", lead_id)
+
+
+@pytest.mark.asyncio
+async def test_tag_matches_regardless_of_case(test_db, lead):
+    """Staff typed "website development"; the workflow was set up as
+    "Website Development" — it still starts."""
+    org_id, contact_id, lead_id = lead
+    wf = await _workflow(test_db, org_id, _tags("Website Development"), [])
+    await _fire(LEAD_TAGGED, org_id, contact_id, lead_id, tag="website development")
+    [run] = await _runs(test_db, wf)
+    assert (run.entity_type, run.entity_id) == ("lead", lead_id)
+
+
+def test_tag_folding_keeps_other_fields_exact():
+    conditions = {
+        "all": [
+            {"path": "tag", "op": "in", "value": ["Website Development"]},
+            {"path": "source", "op": "eq", "value": "Meta_Ads"},
+        ]
+    }
+    folded = trigger_handlers._fold_tag_conditions(conditions)
+    assert folded["all"][0]["value"] == ["website development"]
+    assert folded["all"][1]["value"] == "Meta_Ads"
+    payload = trigger_handlers._fold_tag_payload(
+        {"tag": "VIP", "lead_tags": ["A"], "contact": {"tags": ["B"]}, "source": "X"}
+    )
+    assert payload == {"tag": "vip", "lead_tags": ["a"], "contact": {"tags": ["b"]}, "source": "X"}
 
 
 @pytest.mark.asyncio

@@ -13,12 +13,14 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 
+import { injectContactTagSuggestions } from '../../../contacts/contact-tag-suggestions';
 import { ConditionAst } from '../../../shared/condition-builder/condition-ast';
 import { ConditionBuilderComponent } from '../../../shared/condition-builder/condition-builder.component';
 import {
   MobileSelectComponent,
   MobileSelectOption,
 } from '../../../shared/forms/mobile-select.component';
+import { TagInputComponent } from '../../../shared/forms/tag-input.component';
 import {
   CustomEventTypeOption,
   WorkflowReEnrollment,
@@ -33,6 +35,45 @@ import { EVENT_TYPES } from './editor-contract';
 const CUSTOM_EVENT_PREFIX = 'custom.';
 
 const LEAD_TAGGED = 'lead.tagged';
+
+type ConditionLeaf = { path: string; op: string; value?: unknown };
+
+/** The "Tag is any of" rule a "Lead tagged" trigger starts on. */
+function isStartTagRule(node: unknown): node is ConditionLeaf {
+  if (typeof node !== 'object' || node === null) return false;
+  const leaf = node as Record<string, unknown>;
+  return leaf['path'] === 'tag' && leaf['op'] === 'in';
+}
+
+/** Tags in the trigger's start rule (top level, or one of an `all`). */
+function startTagsOf(ast: ConditionAst | null): string[] {
+  const rule = isStartTagRule(ast)
+    ? ast
+    : ast && 'all' in ast
+      ? ast.all.find(isStartTagRule)
+      : undefined;
+  const value = rule?.value;
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
+/** `ast` without its start rule — the extra filters the Conditions
+ *  builder edits under the tags box. */
+function withoutStartTags(ast: ConditionAst | null): ConditionAst | null {
+  if (!ast || isStartTagRule(ast)) return null;
+  if (!('all' in ast)) return ast;
+  const rest = ast.all.filter((n) => !isStartTagRule(n));
+  if (rest.length === 0) return null;
+  return rest.length === 1 ? rest[0] : { all: rest };
+}
+
+/** `ast` with its start rule set to `tags` — first, ANDed with any other
+ *  conditions the user added below. */
+function withStartTags(ast: ConditionAst | null, tags: string[]): ConditionAst {
+  const rule: ConditionAst = { path: 'tag', op: 'in', value: tags };
+  if (!ast || Object.keys(ast).length === 0 || isStartTagRule(ast)) return { all: [rule] };
+  if ('all' in ast) return { all: [rule, ...ast.all.filter((n) => !isStartTagRule(n))] };
+  return { all: [rule, ast] };
+}
 
 const RE_ENROLLMENT_OPTIONS: Array<{
   value: WorkflowReEnrollment;
@@ -74,7 +115,13 @@ const RE_ENROLLMENT_OPTIONS: Array<{
 @Component({
   selector: 'app-trigger-editor',
   standalone: true,
-  imports: [CommonModule, FormsModule, ConditionBuilderComponent, MobileSelectComponent],
+  imports: [
+    CommonModule,
+    FormsModule,
+    ConditionBuilderComponent,
+    MobileSelectComponent,
+    TagInputComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './trigger-editor.component.html',
 })
@@ -213,6 +260,23 @@ export class TriggerEditorComponent {
 
   /** "Lead tagged" starts on the tags the user picks. */
   readonly isLeadTagged = computed(() => this.eventType() === LEAD_TAGGED);
+  /** The tags a "Lead tagged" workflow starts on. */
+  readonly startTags = computed(() => startTagsOf(this.conditions()));
+  /** What the Conditions builder shows: for "Lead tagged" the tags live
+   *  in their own box above, so the builder edits only the extra filters. */
+  readonly builderConditions = computed(() =>
+    this.isLeadTagged() ? withoutStartTags(this.conditions()) : this.conditions(),
+  );
+  readonly builderFields = computed(() =>
+    this.isLeadTagged()
+      ? this.conditionFields().filter((field) => field.path !== 'tag')
+      : this.conditionFields(),
+  );
+  protected readonly tagVocabulary = injectContactTagSuggestions();
+
+  onStartTagsChange(tags: string[]): void {
+    this.configChange.emit({ conditions: withStartTags(this.conditions(), tags) });
+  }
 
   onEventTypeChange(value: string): void {
     const patch: Record<string, unknown> = { event_type: value };
@@ -240,6 +304,8 @@ export class TriggerEditorComponent {
   }
 
   onConditionsChange(conditions: ConditionAst | null): void {
-    this.configChange.emit({ conditions });
+    this.configChange.emit({
+      conditions: this.isLeadTagged() ? withStartTags(conditions, this.startTags()) : conditions,
+    });
   }
 }

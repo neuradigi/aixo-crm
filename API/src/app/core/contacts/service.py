@@ -522,13 +522,13 @@ async def _publish_contact_created(
 
         payload: dict[str, Any] = {
             "contact_id": str(contact.id),
-            "source": contact.source.value if contact.source else None,
+            "source": contact.source,
             "contact": {
                 "id": str(contact.id),
                 "full_name": contact.full_name,
                 "email": contact.email,
                 "phone": contact.phone,
-                "source": contact.source.value if contact.source else None,
+                "source": contact.source,
                 "custom_data": contact.custom_data or {},
             },
         }
@@ -718,7 +718,7 @@ async def _publish_contact_updated(
                 "full_name": contact.full_name,
                 "email": contact.email,
                 "phone": contact.phone,
-                "source": contact.source.value if contact.source else None,
+                "source": contact.source,
                 "tags": list(contact.tags or []),
                 "custom_data": contact.custom_data or {},
             },

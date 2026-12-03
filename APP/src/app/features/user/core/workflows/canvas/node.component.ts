@@ -3,12 +3,28 @@ import { ChangeDetectionStrategy, Component, computed, input, output } from '@an
 import { LucideAngularModule } from 'lucide-angular';
 
 import { CanvasNode } from './canvas-state.service';
+import { EVENT_TYPES } from './editors/editor-contract';
 import {
   getNodeType,
   outputsOf,
   WorkflowNodeCategory,
   WorkflowNodeType,
 } from './node-type-registry';
+
+/** Tags a trigger's conditions start on — every `tag` "is" / "is any of"
+ *  value, at any depth. */
+function triggerTags(node: unknown): string[] {
+  if (Array.isArray(node)) return node.flatMap(triggerTags);
+  if (typeof node !== 'object' || node === null) return [];
+  const rec = node as Record<string, unknown>;
+  for (const key of ['all', 'any']) {
+    if (Array.isArray(rec[key])) return triggerTags(rec[key]);
+  }
+  if (rec['path'] !== 'tag') return [];
+  const value = rec['value'];
+  const values = Array.isArray(value) ? value : [value];
+  return values.filter((v): v is string => typeof v === 'string' && v.trim() !== '');
+}
 
 /** Per-category SVG-safe styling for the node card — Tailwind's
  *  `fill-*` / `stroke-*` utilities so the same class strings work
@@ -250,7 +266,11 @@ export class WorkflowNodeComponent {
     if (type.type === 'trigger') {
       const evt = cfg['event_type'];
       if (typeof evt === 'string' && evt.trim()) {
-        return `On ${evt}`;
+        if (evt === 'lead.tagged') {
+          const tags = triggerTags(cfg['conditions']);
+          return tags.length > 0 ? `Tags: ${tags.join(', ')}` : 'Pick the tags it starts on';
+        }
+        return `On ${EVENT_TYPES.find((e) => e.type === evt)?.label ?? evt}`;
       }
       return 'Pick an event';
     }

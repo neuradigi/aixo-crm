@@ -239,7 +239,7 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     type: 'lead.tagged',
     label: 'Lead tagged',
     description:
-      'An open lead was given a tag — picked when the lead was created, or added to the person later. Pick the tags under Conditions.',
+      'An open lead was given a tag — picked when the lead was created, or added to the person later. Pick the tags below.',
     waitable: false,
   },
 
