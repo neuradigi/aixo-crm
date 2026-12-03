@@ -266,7 +266,12 @@
                 [subscriptions]="subscriptions()"
                 (changed)="onCardChanged()"
                 (editMapping)="
-                  openMappingEditor($event.subscription, $event.formFields, $event.formLabel)
+                  openMappingEditor(
+                    $event.subscription,
+                    $event.formFields,
+                    $event.formLabel,
+                    $event.formQuestions
+                  )
                 "
               ></app-google-card>
             }
@@ -284,7 +289,12 @@
                 [subscriptions]="subscriptions()"
                 (changed)="onCardChanged()"
                 (editMapping)="
-                  openMappingEditor($event.subscription, $event.formFields, $event.formLabel)
+                  openMappingEditor(
+                    $event.subscription,
+                    $event.formFields,
+                    $event.formLabel,
+                    $event.formQuestions
+                  )
                 "
               ></app-meta-card>
             }
@@ -331,6 +341,7 @@
         [subscription]="ed.subscription"
         [formFields]="ed.formFields"
         [formLabel]="ed.formLabel"
+        [formQuestions]="ed.formQuestions"
         (closed)="closeMappingEditor()"
         (saved)="onMappingSaved()"
       ></app-field-mapping-editor>

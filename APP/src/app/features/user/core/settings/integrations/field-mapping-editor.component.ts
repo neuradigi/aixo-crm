@@ -45,10 +45,13 @@ import {
 } from '../../shared/forms/mobile-select.component';
 import { PipelineStage, PipelinesApiService } from '../../pipelines/pipelines-api.service';
 import {
+  FormQuestion,
   IntegrationSubscription,
   IntegrationsApiService,
   MappingTarget,
+  TagRules,
 } from './integrations-api.service';
+import { TagRulesEditorComponent, cleanTagRules, toTagRules } from './tag-rules-editor.component';
 
 /** Heuristic defaults applied by the "Use defaults" button. Keys are
  *  compared case-insensitively against ad-field names. The defaults
@@ -68,7 +71,7 @@ const DEFAULT_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   selector: 'app-field-mapping-editor',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [LucideAngularModule, MobileSelectComponent],
+  imports: [LucideAngularModule, MobileSelectComponent, TagRulesEditorComponent],
   templateUrl: './field-mapping-editor.component.html',
 })
 export class FieldMappingEditorComponent {
@@ -80,6 +83,9 @@ export class FieldMappingEditorComponent {
   readonly formFields = input.required<ReadonlyArray<string>>();
   /** Human label for the modal header — the form's display name. */
   readonly formLabel = input<string | null>(null);
+  /** Label + choice options per question, when the provider gives them
+   *  (Meta). Without them every field is offered as a typed answer. */
+  readonly formQuestions = input<ReadonlyArray<FormQuestion>>([]);
 
   /** Emitted when the modal should close — backdrop click, Cancel,
    *  or successful save. Parent removes the component from the DOM. */
@@ -104,6 +110,15 @@ export class FieldMappingEditorComponent {
    *  stage" option, which on save translates to `pipeline_stage: null`
    *  on the PATCH body (clears any existing override). */
   protected readonly pipelineStage = signal<string>('');
+  /** The form's tag rules being edited; saved after the mapping. */
+  protected readonly tagRules = signal<TagRules>(toTagRules(null));
+  /** Saved rules (cleaned, serialised) — the PUT is skipped when unchanged. */
+  private savedTagRules = '';
+  protected readonly questions = computed<ReadonlyArray<FormQuestion>>(() =>
+    this.formQuestions().length > 0
+      ? this.formQuestions()
+      : this.formFields().map((key) => ({ key, label: key, options: [] })),
+  );
   protected readonly loading = signal(true);
   protected readonly saving = signal(false);
   protected readonly error = signal<string | null>(null);
@@ -164,21 +179,32 @@ export class FieldMappingEditorComponent {
     const currentStage = sub.pipeline_stage ?? '';
     const nextStage = this.pipelineStage();
     const stageDirty = currentStage !== nextStage;
+    const finish = () => {
+      this.saving.set(false);
+      this.saved.emit();
+      this.closed.emit();
+    };
+    const fail = (err: HttpErrorResponse) => {
+      this.saving.set(false);
+      this.error.set(extractApiError(err));
+    };
+    // Tag rules last, and only when they changed.
+    const persistTagRules = () => {
+      const rules = cleanTagRules(this.tagRules());
+      if (JSON.stringify(rules) === this.savedTagRules) {
+        finish();
+        return;
+      }
+      this.api
+        .updateSubscriptionTagRules(sub.id, rules)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({ next: finish, error: fail });
+    };
     const persistMapping = () => {
       this.api
         .updateSubscriptionMapping(sub.id, filtered)
         .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: () => {
-            this.saving.set(false);
-            this.saved.emit();
-            this.closed.emit();
-          },
-          error: (err: HttpErrorResponse) => {
-            this.saving.set(false);
-            this.error.set(extractApiError(err));
-          },
-        });
+        .subscribe({ next: persistTagRules, error: fail });
     };
     if (stageDirty) {
       this.api
@@ -254,6 +280,9 @@ export class FieldMappingEditorComponent {
             [...pipeline.stages].sort((a, b) => a.display_order - b.display_order),
           );
           this.pipelineStage.set(sub.pipeline_stage ?? '');
+          const rules = toTagRules(sub.tag_rules);
+          this.tagRules.set(rules);
+          this.savedTagRules = JSON.stringify(cleanTagRules(rules));
           // Seed mapping from existing row; fields not present get
           // the heuristic default (or Ignore).
           const existing = sub.field_mapping ?? {};

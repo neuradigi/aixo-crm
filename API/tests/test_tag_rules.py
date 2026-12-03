@@ -127,3 +127,13 @@ async def test_tag_rules_update_404s_outside_the_org(monkeypatch):
             object(), subscription_id=uuid.uuid4(), rules=TagRules()
         )
     assert exc.value.status_code == 404
+
+
+def test_widget_config_update_carries_tag_rules():
+    from src.app.core.embed.schemas import WidgetConfigDocument, WidgetConfigUpdate
+
+    patch = WidgetConfigUpdate.model_validate({"tag_rules": {"fixed": ["Website Form"]}})
+    assert patch.model_dump(exclude_unset=True)["tag_rules"]["fixed"] == ["Website Form"]
+    merged = WidgetConfigDocument().model_dump(mode="json")
+    merged.update(patch.model_dump(exclude_unset=True))
+    assert WidgetConfigDocument.model_validate(merged).tag_rules.fixed == ["Website Form"]

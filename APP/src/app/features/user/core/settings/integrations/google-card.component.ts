@@ -32,6 +32,7 @@ import { LucideAngularModule } from 'lucide-angular';
 
 import { extractApiError } from '@core/services/api-error.util';
 import {
+  FormQuestion,
   GoogleAdsAccount,
   GoogleLeadForm,
   Integration,
@@ -70,6 +71,7 @@ export class GoogleCardComponent {
     subscription: IntegrationSubscription;
     formFields: string[];
     formLabel: string | null;
+    formQuestions?: FormQuestion[];
   }>();
   /** Toast-like inline error for failed actions (network errors,
    *  Google API rejections). Surfaced at the card top, not in a

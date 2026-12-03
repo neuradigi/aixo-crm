@@ -634,6 +634,22 @@
               }
             </div>
 
+            <!-- Tag rules sub-panel (lead-tag-nurture Step 8) -->
+            <div class="space-y-3 rounded-md border border-subtle bg-surface-2 p-4">
+              <div>
+                <h4 class="text-sm font-semibold text-default">Tags for leads from this form</h4>
+                <p class="text-xs text-muted">
+                  Added to the person before the lead is created, so “Lead tagged” workflows start
+                  straight away. A dropdown field maps each option to tags.
+                </p>
+              </div>
+              <app-tag-rules-editor
+                [rules]="tagRules()"
+                [questions]="tagRuleQuestions()"
+                (rulesChange)="onTagRulesChange($event)"
+              />
+            </div>
+
             @if (saveError(); as err) {
               <div
                 class="rounded-md border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-red-400"

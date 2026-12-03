@@ -211,14 +211,14 @@ Owner decisions (in conversation, 2026-12-02 / 03):
 
 ## Steps
 
-| # | Step | Layer | Note |
+| # | Step | Layer | Status |
 |---|---|---|---|
-| 1 | [Ingest fixes + Meta ad details](step-1-ingest-fixes.md) | backend | now |
-| 2 | [Enrolment race guard](step-2-enrolment-race-guard.md) | backend | now |
-| — | Finish `tasks/workflow-builder-contract` (steps 6b–16) | — | before step 3 |
-| 3 | [Tags on the New lead form](step-3-tags-on-new-lead-form.md) | backend + frontend | |
-| 4 | [Tags on the leads list](step-4-tags-on-leads-list.md) | backend + frontend | |
-| 5 | ["Lead tagged" trigger + tag-removed stop + Won/Lost default](step-5-lead-tagged-trigger.md) | backend + frontend | needs 3 |
-| 6 | [WhatsApp step: phone check, message rows, delivery status, lead variables](step-6-whatsapp-step.md) | backend + frontend | migration |
-| 7 | [Form tag rules, backend](step-7-form-tag-rules-backend.md) | backend | needs 3, 5; migration |
-| 8 | [Form tag rules, frontend](step-8-form-tag-rules-frontend.md) | frontend | needs 7 |
+| 1 | [Ingest fixes + Meta ad details](step-1-ingest-fixes.md) | backend | built 2026-12-03 |
+| 2 | [Enrolment race guard](step-2-enrolment-race-guard.md) | backend | built 2026-12-03 |
+| — | Finish `tasks/workflow-builder-contract` (steps 6b–16) | — | still paused (owner went straight to step 3) |
+| 3 | [Tags on the New lead form](step-3-tags-on-new-lead-form.md) | backend + frontend | built 2026-12-03 |
+| 4 | [Tags on the leads list](step-4-tags-on-leads-list.md) | backend + frontend | built 2026-12-03 (also fixed the Remarks filter) |
+| 5 | ["Lead tagged" trigger + tag-removed stop + Won/Lost default](step-5-lead-tagged-trigger.md) | backend + frontend | built 2026-12-03 |
+| 6 | [WhatsApp step: phone check, message rows, delivery status](step-6-whatsapp-step.md) | backend + frontend | built 2026-12-03; lead variables skipped (owner, 2026-12-03) |
+| 7 | [Form tag rules, backend](step-7-form-tag-rules-backend.md) | backend | built 2026-12-03 |
+| 8 | [Form tag rules, frontend](step-8-form-tag-rules-frontend.md) | frontend | built 2026-12-03 |

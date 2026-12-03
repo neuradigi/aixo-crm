@@ -468,6 +468,7 @@ class WidgetConfigUpdate(BaseModel):
     thank_you_url: str | None = Field(default=None, max_length=2048)
     branding: WidgetConfigBranding | None = None
     spam_protection: WidgetConfigSpamProtection | None = None
+    tag_rules: TagRules | None = None
 
     model_config = ConfigDict(str_strip_whitespace=True)
 

@@ -31,7 +31,7 @@ normative: the `tbl_` naming map, now at [`API/docs/TABLE_NAMING_MAP.md`](../API
 
 | Track | Steps | Last touched | What it is |
 |---|---|---|---|
-| [lead-tag-nurture](lead-tag-nurture/README.md) | 8 | 2026-12-03 | Tags on the New lead form, "Lead tagged" workflow trigger (per-lead, stops on tag removal), WhatsApp step delivery status, Meta/Google/widget form tag rules, ingest bug fixes. Steps 1-2 now; 3-8 after builder-contract |
+| [lead-tag-nurture](lead-tag-nurture/README.md) | 8 | 2026-12-03 | Tags on the New lead form, "Lead tagged" workflow trigger (per-lead, stops on tag removal), WhatsApp step delivery status, Meta/Google/widget form tag rules, ingest bug fixes. All 8 steps built 2026-12-03 (WhatsApp lead variables skipped) |
 | [workflow-builder-contract](workflow-builder-contract/README.md) | 16 | 2026-12-01 | Resumed 2026-12-02 at step 6b. Canvas and engine share one contract: typed step settings checked on save (draft vs live), org-checked picks, per-step permissions, loop guard, pickers everywhere |
 | [workflow-sequences](workflow-sequences/README.md) | 12 | 2026-12-01 | Done: multi-day sequences that send, stop per lead, send at a time of day |
 | [workflow-safety](workflow-safety/README.md) | 3 | 2026-12-01 | Live workflow safety fixes: SSRF-safe webhooks/Slack, Update-field no longer wipes custom fields, built-in workflows not auto-active |

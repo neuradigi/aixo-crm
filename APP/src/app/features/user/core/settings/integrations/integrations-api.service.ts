@@ -71,8 +71,45 @@ export interface IntegrationSubscription {
    *  the org's default first stage on ingest; set = the ad-webhook
    *  worker passes this key through as `LeadCreate.pipeline_stage`. */
   pipeline_stage: string | null;
+  /** Tags this form gives each lead's person — `{}` when none set. */
+  tag_rules: Partial<TagRules>;
   created_at: string;
   updated_at: string;
+}
+
+/** A choice question's option → the tags it adds (none = the option itself). */
+export interface ChoiceTagRow {
+  answer: string;
+  tags: string[];
+}
+
+/** A typed answer containing any of `words` (whole words) adds `tags`. */
+export interface KeywordTagRow {
+  words: string[];
+  tags: string[];
+}
+
+export interface AnswerTagRule {
+  question_key: string;
+  mode: 'choice' | 'keywords';
+  choices: ChoiceTagRow[];
+  keywords: KeywordTagRow[];
+  /** Keywords mode: added when no keyword row matches. */
+  fallback_tags: string[];
+}
+
+/** A form's tag rules — mirrors `leads.schemas.TagRules`. */
+export interface TagRules {
+  fixed: string[];
+  answers: AnswerTagRule[];
+}
+
+/** One question on an inbound form, for the tag-rules editor. `options`
+ *  is non-empty for a choice question. */
+export interface FormQuestion {
+  key: string;
+  label: string;
+  options: string[];
 }
 
 export interface SubscriptionCreatePayload {
@@ -121,6 +158,8 @@ export interface MetaLeadForm {
    *  (`full_name`, `email`, `phone_number`, …) and any custom
    *  questions the advertiser added. */
   questions: string[];
+  /** Label, Meta type and choice options of each question. */
+  question_details?: Array<FormQuestion & { type: string }>;
 }
 
 /** Who a failed lead import is, parsed server-side from the payload.
@@ -482,6 +521,17 @@ export class IntegrationsApiService {
    *  allowed (means "drop everything" — webhook payloads will DLQ
    *  until restored). Backend validates target keys against
    *  `GET /leads/import/targets`. */
+  /** Replace a form's tag rules (`PUT /subscriptions/{id}/tag-rules`). */
+  updateSubscriptionTagRules(
+    subscriptionId: string,
+    rules: TagRules,
+  ): Observable<IntegrationSubscription> {
+    return this.http.put<IntegrationSubscription>(
+      `${this.base}/subscriptions/${subscriptionId}/tag-rules`,
+      rules,
+    );
+  }
+
   updateSubscriptionMapping(
     subscriptionId: string,
     mapping: Record<string, string>,

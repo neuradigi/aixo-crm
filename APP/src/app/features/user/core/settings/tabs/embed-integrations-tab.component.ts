@@ -24,6 +24,12 @@ import {
   WidgetConfigUpdatePayload,
   WidgetFormListItem,
 } from './embed-api.service';
+import type { FormQuestion, TagRules } from '../integrations/integrations-api.service';
+import {
+  TagRulesEditorComponent,
+  cleanTagRules,
+  toTagRules,
+} from '../integrations/tag-rules-editor.component';
 import { IssueKeyModalComponent } from './issue-key-modal.component';
 import { SubmissionLogComponent } from './submission-log.component';
 import { ConfirmDialogComponent } from '../../shared/confirm-dialog/confirm-dialog.component';
@@ -72,6 +78,7 @@ function customTypeToWidgetType(t: string): WidgetConfigField['field_type'] {
     IssueKeyModalComponent,
     SubmissionLogComponent,
     ConfirmDialogComponent,
+    TagRulesEditorComponent,
   ],
   templateUrl: './embed-integrations-tab.component.html',
 })
@@ -178,6 +185,24 @@ export class EmbedIntegrationsTabComponent {
   // --- Panel 2: config (editable copy of the loaded doc) ---------------
   protected readonly config = signal<WidgetConfigDocument | null>(null);
   protected readonly dirty = signal(false);
+
+  /** The form's tag rules, as the editor edits them. */
+  protected readonly tagRules = computed<TagRules>(() => toTagRules(this.config()?.tag_rules));
+  /** Widget fields as tag-rule questions — a select field brings its options. */
+  protected readonly tagRuleQuestions = computed<FormQuestion[]>(() =>
+    (this.config()?.fields ?? []).map((field) => ({
+      key: field.key,
+      label: field.label,
+      options: field.field_type === 'select' ? [...(field.options ?? [])] : [],
+    })),
+  );
+
+  protected onTagRulesChange(rules: TagRules): void {
+    const cur = this.config();
+    if (!cur) return;
+    this.config.set({ ...cur, tag_rules: rules });
+    this.dirty.set(true);
+  }
 
   // Contact custom fields the Owner can opt IN to the widget. Lazily
   // loaded the first time the picker is opened (most Settings visits
@@ -706,6 +731,7 @@ export class EmbedIntegrationsTabComponent {
       thank_you_url: cur.thank_you_url ?? null,
       branding: cur.branding,
       spam_protection: cur.spam_protection,
+      tag_rules: cleanTagRules(toTagRules(cur.tag_rules)),
     };
     this.api
       .updateForm(formId, { config: configPayload })

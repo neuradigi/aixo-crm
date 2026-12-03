@@ -39,6 +39,7 @@ import { extractApiError } from '@core/services/api-error.util';
 
 import { ConfirmDialogService } from '../../shared/confirm-dialog/confirm-dialog.service';
 import {
+  FormQuestion,
   Integration,
   IntegrationsApiService,
   IntegrationSubscription,
@@ -70,6 +71,7 @@ export class MetaCardComponent {
     subscription: IntegrationSubscription;
     formFields: string[];
     formLabel: string | null;
+    formQuestions?: FormQuestion[];
   }>();
   readonly inlineError = signal<string | null>(null);
 
@@ -357,6 +359,11 @@ export class MetaCardComponent {
       subscription: sub,
       formFields: [...form.questions],
       formLabel: form.name,
+      formQuestions: (form.question_details ?? []).map(({ key, label, options }) => ({
+        key,
+        label,
+        options,
+      })),
     });
   }
 }

@@ -1,3 +1,4 @@
+import type { TagRules } from '../integrations/integrations-api.service';
 import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
@@ -80,6 +81,8 @@ export interface WidgetConfigDocument {
   thank_you_url?: string | null;
   branding: WidgetConfigBranding;
   spam_protection: WidgetConfigSpamProtection;
+  /** Tags this form gives each lead's person (fields by `key`). */
+  tag_rules?: Partial<TagRules>;
 }
 
 export interface WidgetConfigRead {
@@ -98,6 +101,7 @@ export interface WidgetConfigUpdatePayload {
   thank_you_url?: string | null;
   branding?: WidgetConfigBranding;
   spam_protection?: WidgetConfigSpamProtection;
+  tag_rules?: TagRules;
 }
 
 export interface EmbedKey {

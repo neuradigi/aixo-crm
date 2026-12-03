@@ -69,11 +69,12 @@ import { WhatsAppCardComponent } from './whatsapp-card.component';
 import { AiProvidersApiService } from './ai-providers-api.service';
 import { EmailSendersApiService, isSenderOauthRevoked } from './email-senders-api.service';
 import {
+  FormQuestion,
   Integration,
   IntegrationsApiService,
   IntegrationSubscription,
-  WhatsAppStatus,
   whatsAppConnectionState,
+  WhatsAppStatus,
 } from './integrations-api.service';
 
 /** Rolled-up connection state shown on a summary tile. `checking`
@@ -236,6 +237,7 @@ export class IntegrationsPageComponent {
     subscription: IntegrationSubscription;
     formFields: string[];
     formLabel: string | null;
+    formQuestions: FormQuestion[];
   } | null>(null);
 
   /** Bumped when the Google Calendar callback lands so the card
@@ -485,8 +487,9 @@ export class IntegrationsPageComponent {
     sub: IntegrationSubscription,
     formFields: string[],
     formLabel: string | null,
+    formQuestions: FormQuestion[] = [],
   ): void {
-    this.mappingEditor.set({ subscription: sub, formFields, formLabel });
+    this.mappingEditor.set({ subscription: sub, formFields, formLabel, formQuestions });
   }
 
   closeMappingEditor(): void {
