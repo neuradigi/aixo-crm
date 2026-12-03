@@ -121,6 +121,25 @@
                 </p>
               }
             </div>
+            @if (canTagContact()) {
+              <div class="sm:col-span-2">
+                <span class="block text-xs font-medium text-default">
+                  Tags <span class="font-normal text-faint">(optional)</span>
+                </span>
+                <crm-tag-input
+                  class="mt-1 block"
+                  formControlName="tags"
+                  [suggestions]="tagVocabulary.suggestions()"
+                  placeholder="Add a tag…"
+                  ariaLabel="Tags"
+                  (lookup)="tagVocabulary.search($event)"
+                />
+                <p class="mt-1 text-xs text-muted">
+                  Saved on the contact and shared across this person's leads. Workflows that start
+                  on these tags pick this lead up.
+                </p>
+              </div>
+            }
           </div>
           <p class="mt-2 text-xs text-muted">
             A contact record is created on the Contacts page from these details. If a contact with

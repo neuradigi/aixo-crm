@@ -27,6 +27,7 @@ import {
   OPS_BY_TYPE,
   fieldType,
   fromAst,
+  hasValueList,
   isListOp,
   needsValue,
   opLabel,
@@ -122,6 +123,10 @@ export class ConditionBuilderComponent {
       ? OPS_BY_TYPE[type]
       : [rule.op, ...OPS_BY_TYPE[type]];
     return ops.map((op) => ({ value: op, label: opLabel(op, type) }));
+  }
+
+  hasValueList(path: string): boolean {
+    return hasValueList(this.typeOf(path));
   }
 
   needsValue(rule: ConditionRule): boolean {
@@ -233,7 +238,7 @@ export class ConditionBuilderComponent {
     if (!loader) return;
     for (const rule of this.rules()) {
       const path = rule.path;
-      if (this.typeOf(path) !== 'enum' || this.requested.has(path)) continue;
+      if (!hasValueList(this.typeOf(path)) || this.requested.has(path)) continue;
       this.requested.add(path);
       loader(path)
         .pipe(takeUntilDestroyed(this.destroyRef))

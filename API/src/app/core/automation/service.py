@@ -55,7 +55,6 @@ from src.app.core.automation.exceptions import (
     ResolverNotRegistered,
     TriggerNotFound,
 )
-from src.app.core.automation.field_specs import FieldType
 from src.app.core.automation.models import AutomationTrigger
 from src.app.core.automation.schemas import TriggerCreate, TriggerUpdate
 from src.app.core.conversations.models import ConversationChannel
@@ -441,17 +440,15 @@ async def list_field_values(
     if spec is None:
         raise FieldNotFound(event_type=event_type, field=field)
 
-    if spec.type is not FieldType.enum:
+    # FieldSpec.__post_init__ sets enum_resolver exactly for the
+    # resolver-backed types (enum, tags).
+    resolver_key = spec.enum_resolver
+    if resolver_key is None:
         raise FieldNotEnum(
             event_type=event_type,
             field=field,
             field_type=spec.type.value,
         )
-
-    # FieldSpec.__post_init__ guarantees enum_resolver is set when
-    # type is enum, so this cast is safe.
-    resolver_key = spec.enum_resolver
-    assert resolver_key is not None
     resolver = enum_resolvers.get_resolver(resolver_key)
     if resolver is None:
         raise ResolverNotRegistered(resolver_key)
@@ -542,9 +539,7 @@ async def list_event_types_with_custom_fields(
     # ``custom.<event_key>`` so they route through the same dispatcher.
     from src.app.core.custom_events import service as custom_events_service
 
-    custom_entries = await custom_events_service.list_for_workflow_picker(
-        session, org_id=org_id
-    )
+    custom_entries = await custom_events_service.list_for_workflow_picker(session, org_id=org_id)
     for entry_dict in custom_entries:
         out.append(
             {

@@ -203,6 +203,7 @@ async def create_lead(
     org_id: uuid.UUID,
     payload: LeadCreate,
     require_all_required: bool = True,
+    strict_tags: bool = True,
 ) -> Lead:
     """Create a lead.
 
@@ -214,6 +215,11 @@ async def create_lead(
     imports of unknown shape) pass `False` because the submitter
     can't possibly know the org's custom-field requirements;
     staff fill in the blanks afterwards via the edit form.
+
+    `payload.contact_tags` go on the contact in the same commit, so
+    `lead.created` (and every workflow it starts) sees them. With
+    `strict_tags=False` a contact at the tag cap keeps its tags instead
+    of failing the lead.
     """
     await _ensure_contact_in_scope(session, payload.contact_id)
     if payload.assigned_to_id is not None:
@@ -228,6 +234,13 @@ async def create_lead(
         entity_type=_LEAD_ENTITY,
         payload=payload.custom_data,
         require_all_required=require_all_required,
+    )
+    tag_diffs, lead_tags = await _stage_enquiry_tags(
+        session,
+        org_id=org_id,
+        contact_id=payload.contact_id,
+        tags=payload.contact_tags or [],
+        strict=strict_tags,
     )
 
     lead = Lead(
@@ -277,8 +290,10 @@ async def create_lead(
     # single publish at this chokepoint fires the seeded "Lead
     # Confirmation" trigger uniformly regardless of source. The
     # helper swallows any subscriber failure — the lead is already
-    # committed; a misbehaving handler can't roll it back.
-    await _publish_lead_created(session, org_id=org_id, lead=lead)
+    # committed; a misbehaving handler can't roll it back. Tag events
+    # go first so the contact's tags are settled when it fires.
+    await _contacts_service.publish_tag_delta(session, org_id=org_id, diffs=tag_diffs)
+    await _publish_lead_created(session, org_id=org_id, lead=lead, lead_tags=lead_tags)
 
     # `lead.assigned` fires when a lead lands with an owner already
     # set (manual create with assignee, or a channel that pre-picks
@@ -296,6 +311,57 @@ async def create_lead(
         )
 
     return lead
+
+
+async def add_enquiry_tags_to_contact(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    contact_id: uuid.UUID,
+    tags: list[str],
+    strict: bool = True,
+) -> None:
+    """Merge path of ``ingest``: the person already has an open lead,
+    so no lead row is written — the enquiry's tags still land on the
+    contact, in their own commit."""
+    tag_diffs, _lead_tags = await _stage_enquiry_tags(
+        session, org_id=org_id, contact_id=contact_id, tags=tags, strict=strict
+    )
+    if not tag_diffs:
+        return
+    await session.commit()
+    await _contacts_service.publish_tag_delta(session, org_id=org_id, diffs=tag_diffs)
+
+
+async def _stage_enquiry_tags(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    contact_id: uuid.UUID,
+    tags: list[str],
+    strict: bool,
+) -> tuple[list[_contacts_service.TagDiff], list[str]]:
+    """Add an enquiry's tags to its contact inside the caller's
+    transaction. Returns the diffs to publish after the commit and the
+    enquiry's tags now on the contact — every given tag, including ones
+    the person already had. A contact skipped under ``strict=False`` (at
+    the tag cap, or anonymised) keeps its tags and the enquiry gets none."""
+    if not tags:
+        return [], []
+    staged = await _contacts_service.stage_tag_delta(
+        session, org_id=org_id, contact_ids=[contact_id], add=tags, remove=[], strict=strict
+    )
+    if not staged.diffs:
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "leads.enquiry_tags skipped org=%s contact=%s (tag cap or anonymised)",
+            org_id,
+            contact_id,
+        )
+        return [], []
+    after = set(staged.diffs[0].after)
+    return staged.diffs, [tag for tag in dict.fromkeys(tags) if tag in after]
 
 
 async def _publish_lead_assigned(
@@ -395,11 +461,14 @@ async def _publish_lead_assigned(
         )
 
 
-async def _publish_lead_created(session: AsyncSession, *, org_id: uuid.UUID, lead: Lead) -> None:
+async def _publish_lead_created(
+    session: AsyncSession, *, org_id: uuid.UUID, lead: Lead, lead_tags: list[str]
+) -> None:
     """Build the ``lead.created`` envelope + publish via the bus.
     Snapshot's the contact + org so the recipient resolver + the
     template renderer have everything they need without per-handler
-    DB hits."""
+    DB hits. ``lead_tags`` are the tags given with this lead; the
+    contact's whole list is ``contact.tags``."""
     try:
         from sqlalchemy import select
 
@@ -419,6 +488,7 @@ async def _publish_lead_created(session: AsyncSession, *, org_id: uuid.UUID, lea
             "contact_id": str(lead.contact_id),
             "source": lead.source.value if lead.source else None,
             "created_at": (lead.created_at.isoformat() if lead.created_at else None),
+            "lead_tags": lead_tags,
             "lead": {
                 "id": str(lead.id),
                 "source": lead.source.value if lead.source else None,
@@ -437,6 +507,7 @@ async def _publish_lead_created(session: AsyncSession, *, org_id: uuid.UUID, lea
                 "full_name": contact.full_name,
                 "email": contact.email,
                 "phone": contact.phone,
+                "tags": list(contact.tags or []),
             }
         if org is not None:
             payload["org"] = {

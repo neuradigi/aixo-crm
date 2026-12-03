@@ -59,9 +59,13 @@
             />
             @if (!needsValue(rule)) {
               <span class="self-center px-1 text-[11px] italic text-faint">No value needed</span>
-            } @else if (typeOf(rule.path) === 'enum') {
+            } @else if (hasValueList(rule.path)) {
               @if (valueOptions(rule.path); as pool) {
-                @if (isList(rule)) {
+                @if (pool.length === 0) {
+                  <span class="self-center px-1 text-[11px] text-amber-600 dark:text-amber-400">
+                    No values set up yet
+                  </span>
+                } @else if (isList(rule)) {
                   <crm-mobile-select
                     [options]="remainingOptions(rule)"
                     [pickToAdd]="true"
@@ -70,10 +74,6 @@
                     ariaLabel="Add a value"
                     (valueChange)="addListValue(i, $event)"
                   />
-                } @else if (pool.length === 0) {
-                  <span class="self-center px-1 text-[11px] text-amber-600 dark:text-amber-400">
-                    No values set up yet
-                  </span>
                 } @else {
                   <crm-mobile-select
                     [options]="pool"
@@ -139,7 +139,7 @@
             }
           </div>
 
-          @if (isList(rule) && typeOf(rule.path) === 'enum' && listValues(rule).length > 0) {
+          @if (isList(rule) && hasValueList(rule.path) && listValues(rule).length > 0) {
             <div class="flex flex-wrap gap-1">
               @for (value of listValues(rule); track value) {
                 <span

@@ -106,7 +106,8 @@ Owner decisions (in conversation, 2026-12-02 / 03):
    the generic nurture.
 6. **Tag rules never fail a lead.**
    - Rule output is validated with `TagName`; invalid tags are dropped with a warning.
-   - Tags are staged with `strict=False`, so over the 32-tag cap the extras are dropped with a warning.
+   - Tags are staged with `strict=False`: a person already at the 32-tag cap (or anonymised) keeps
+     their tags, the enquiry's new tags are skipped with a warning, and the lead is still created.
    - Choice answers with no mapping use the answer itself as the tag. Text answers with no
      keyword match use the fallback tags.
    - Each tag is snapped case-insensitively to an existing org tag (server-side, one query).
@@ -158,7 +159,7 @@ Owner decisions (in conversation, 2026-12-02 / 03):
   An unmapped answer "SEO" becomes the tag *SEO*, or *SEO Services*'s spelling if it differs only in case.
 - **Text answer "I need a whatsapp bot" with the rule app → Mobile App:** word boundary means no
   match, so the fallback tag applies.
-- **Rules produce 40 tags for a person who already has 30:** the extras are dropped with a warning, and the lead is created.
+- **Rules add tags to a person who would end up over 32:** their tags stay as they are, a warning is logged, and the lead is created.
 - **A Meta token lacks ad permissions:** the base-field retry runs, the lead is created, and the names are missing.
 - **The Meta form maps a contact-only custom field:** it is written to the contact only, and the lead is created.
 - **The worker hits an unexpected error:** a DLQ row is written. Nothing is lost silently.

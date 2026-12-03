@@ -49,7 +49,7 @@ from src.app.core.leads.dedup import find_open_lead_for_contact
 from src.app.core.leads.models import LeadSource
 from src.app.core.leads.routing import pick_assignee
 from src.app.core.leads.schemas import LeadCreate
-from src.app.core.leads.service import create_lead
+from src.app.core.leads.service import add_enquiry_tags_to_contact, create_lead
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +89,7 @@ async def ingest(
     contact_id: uuid.UUID,
     lead_payload: LeadCreate,
     actor_user_id: uuid.UUID | None = None,
+    strict_tags: bool = True,
 ) -> IngestResult:
     """Resolve dedup + routing for one inbound lead.
 
@@ -101,6 +102,11 @@ async def ingest(
     `require_all_required` is forced False — all five ingestion paths
     accept partial data (the submitter can't know the org's required
     custom-field shape). Staff fill in blanks via the edit form.
+
+    `lead_payload.contact_tags` land on the contact on both paths — with
+    the new lead, or on their own when the submission merges into an
+    open lead. Channels without a signed-in user pass
+    `strict_tags=False` so a contact at the tag cap never loses a lead.
     """
     # 1. Dedup against an open lead for the resolved contact.
     existing_lead_id = await find_open_lead_for_contact(
@@ -113,15 +119,22 @@ async def ingest(
         # don't get `None` when the row is actually owned. The
         # additional round-trip is cheap (single-PK read) and only
         # fires on the dedup-hit path.
-        from src.app.core.leads.models import Lead as _Lead
         from sqlalchemy import select as _select
 
+        from src.app.core.leads.models import Lead as _Lead
+
         _existing = (
-            await session.execute(
-                _select(_Lead.assigned_to_id).where(_Lead.id == existing_lead_id)
-            )
+            await session.execute(_select(_Lead.assigned_to_id).where(_Lead.id == existing_lead_id))
         ).scalar_one_or_none()
         existing_assignee_id = _existing
+        if lead_payload.contact_tags:
+            await add_enquiry_tags_to_contact(
+                session,
+                org_id=org_id,
+                contact_id=contact_id,
+                tags=lead_payload.contact_tags,
+                strict=strict_tags,
+            )
         # Append a duplicate-submission activity so the open lead's
         # timeline shows the new inbound signal. Uses `ActivityType.note`
         # (the existing enum has no dedicated value) with `kind` in the
@@ -188,6 +201,7 @@ async def ingest(
         org_id=org_id,
         payload=final_payload,
         require_all_required=False,
+        strict_tags=strict_tags,
     )
     return IngestResult(
         action="created",

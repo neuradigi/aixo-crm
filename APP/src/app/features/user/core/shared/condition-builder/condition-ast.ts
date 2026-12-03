@@ -4,8 +4,10 @@
  *
  * The builder edits one level: rules joined by AND (`all`) or OR (`any`).
  * "Is empty" is saved as the engine's `is_null`, "is not empty" as
- * `not is_null`. Anything else (nested groups, other ops) can't be shown
- * as rules — `fromAst` returns `null` and the builder keeps it untouched.
+ * `not is_null` — or `is_empty` / `not is_empty` on a tags field, where an
+ * empty list counts as empty. Anything else (nested groups, other ops)
+ * can't be shown as rules — `fromAst` returns `null` and the builder keeps
+ * it untouched.
  */
 
 /** A condition as the engine stores and evaluates it. */
@@ -22,7 +24,8 @@ export type ConditionFieldType =
   | 'date'
   | 'datetime'
   | 'boolean'
-  | 'enum';
+  | 'enum'
+  | 'tags';
 
 /** A field a condition can test; `path` is relative to what the
  *  condition is evaluated against (the event payload). */
@@ -51,6 +54,7 @@ export type BuilderOp =
   | 'gte'
   | 'lt'
   | 'lte'
+  | 'overlaps'
   | 'is_empty'
   | 'is_not_empty';
 
@@ -75,6 +79,7 @@ const ENGINE_OPS: ReadonlySet<string> = new Set([
   'gte',
   'lt',
   'lte',
+  'overlaps',
 ]);
 
 export const OPS_BY_TYPE: Record<ConditionFieldType, readonly BuilderOp[]> = {
@@ -95,6 +100,7 @@ export const OPS_BY_TYPE: Record<ConditionFieldType, readonly BuilderOp[]> = {
   date: ['eq', 'gt', 'lt', 'is_empty', 'is_not_empty'],
   datetime: ['gt', 'lt', 'is_empty', 'is_not_empty'],
   boolean: ['eq'],
+  tags: ['overlaps', 'is_empty', 'is_not_empty'],
 };
 
 const OP_LABELS: Record<BuilderOp, string> = {
@@ -109,6 +115,7 @@ const OP_LABELS: Record<BuilderOp, string> = {
   gte: 'is at least',
   lt: 'is less than',
   lte: 'is at most',
+  overlaps: 'has any of',
   is_empty: 'is empty',
   is_not_empty: 'is not empty',
 };
@@ -127,7 +134,16 @@ export function fieldType(field: ConditionField | undefined): ConditionFieldType
 }
 
 export function isListOp(op: BuilderOp): boolean {
-  return op === 'in' || op === 'not_in';
+  return op === 'in' || op === 'not_in' || op === 'overlaps';
+}
+
+/** Field types whose values are picked from a loaded list. */
+export function hasValueList(type: ConditionFieldType): boolean {
+  return type === 'enum' || type === 'tags';
+}
+
+function isEmptyOp(op: unknown): boolean {
+  return op === 'is_null' || op === 'is_empty';
 }
 
 export function needsValue(op: BuilderOp): boolean {
@@ -142,16 +158,16 @@ function ruleFrom(node: unknown): ConditionRule | null {
   if (!isRecord(node)) return null;
   if ('not' in node) {
     const inner = node['not'];
-    if (isRecord(inner) && inner['op'] === 'is_null' && typeof inner['path'] === 'string') {
+    if (isRecord(inner) && isEmptyOp(inner['op']) && typeof inner['path'] === 'string') {
       return { path: inner['path'], op: 'is_not_empty', value: '' };
     }
     return null;
   }
   const { path, op, value } = node;
   if (typeof path !== 'string' || typeof op !== 'string') return null;
-  if (op === 'is_null') return { path, op: 'is_empty', value: '' };
+  if (isEmptyOp(op)) return { path, op: 'is_empty', value: '' };
   if (!ENGINE_OPS.has(op)) return null;
-  if (op === 'in' || op === 'not_in') {
+  if (op === 'in' || op === 'not_in' || op === 'overlaps') {
     return { path, op, value: Array.isArray(value) ? value.map(String) : [] };
   }
   return {
@@ -201,9 +217,10 @@ export function toAst(
   const nodes: ConditionAst[] = rules
     .filter((rule) => rule.path !== '')
     .map((rule) => {
-      if (rule.op === 'is_empty') return { path: rule.path, op: 'is_null' };
-      if (rule.op === 'is_not_empty') return { not: { path: rule.path, op: 'is_null' } };
       const type = typeOf(rule.path);
+      const emptyOp = type === 'tags' ? 'is_empty' : 'is_null';
+      if (rule.op === 'is_empty') return { path: rule.path, op: emptyOp };
+      if (rule.op === 'is_not_empty') return { not: { path: rule.path, op: emptyOp } };
       const value = Array.isArray(rule.value)
         ? rule.value.map((item) => typedValue(item, type))
         : typedValue(rule.value, type);

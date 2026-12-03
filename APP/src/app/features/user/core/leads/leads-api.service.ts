@@ -111,6 +111,9 @@ export interface LeadCreate {
   custom_data?: Record<string, unknown>;
   /** Defaults to 'manual' server-side when omitted. */
   source?: LeadSource;
+  /** Tags for this enquiry — added to the contact (tags describe the
+   *  person) in the same commit as the lead. Needs `contacts.write`. */
+  contact_tags?: string[];
 }
 
 /** Response body returned by ``POST /leads``.

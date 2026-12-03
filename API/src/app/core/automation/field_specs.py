@@ -52,6 +52,13 @@ class FieldType(StrEnum):
     datetime = "datetime"
     boolean = "boolean"
     enum = "enum"
+    # A list of strings (contact tags): "has any of" / "is empty".
+    # Values come from an enum resolver, like `enum`.
+    tags = "tags"
+
+
+# Field types whose values come from an enum resolver.
+_RESOLVER_TYPES = frozenset({FieldType.enum, FieldType.tags})
 
 
 # Suggested group names. Free-string on the spec so a future event
@@ -117,15 +124,15 @@ class FieldSpec:
             raise ValueError(f"FieldSpec.label must be non-empty (path={self.path!r})")
         if not self.group.strip():
             raise ValueError(f"FieldSpec.group must be non-empty (path={self.path!r})")
-        if self.type is FieldType.enum and not self.enum_resolver:
+        if self.type in _RESOLVER_TYPES and not self.enum_resolver:
             raise ValueError(
-                f"FieldSpec(path={self.path!r}, type=enum) requires enum_resolver; "
-                "declare a resolver key that step-2's registry provides."
+                f"FieldSpec(path={self.path!r}, type={self.type.value}) requires "
+                "enum_resolver; declare a resolver key that step-2's registry provides."
             )
-        if self.type is not FieldType.enum and self.enum_resolver is not None:
+        if self.type not in _RESOLVER_TYPES and self.enum_resolver is not None:
             raise ValueError(
                 f"FieldSpec(path={self.path!r}, type={self.type.value}) must NOT set "
-                f"enum_resolver — only enum fields dispatch to the resolver registry."
+                f"enum_resolver — only enum / tags fields dispatch to the resolver registry."
             )
 
 

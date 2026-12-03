@@ -21,13 +21,13 @@ Leaf shape:
 
     {"op": "eq", "path": "contact.first_name", "value": "Asha"}
 
-  * ``op`` — one of the 14 supported operators (see
+  * ``op`` — one of the supported operators (see
     :data:`SUPPORTED_OPS`).
   * ``path`` — dot-path into the context dict. Missing intermediate
     keys resolve to ``None`` without raising; the leaf op then
     decides whether ``None`` matches.
   * ``value`` — the comparison RHS. Optional for ``exists`` /
-    ``is_null``.
+    ``is_null`` / ``is_empty``.
 
 Compound shape:
 
@@ -73,8 +73,14 @@ SUPPORTED_OPS: frozenset[str] = frozenset(
         "matches",
         "exists",
         "is_null",
+        # List fields (e.g. tags): shares any value with the list / has none.
+        "overlaps",
+        "is_empty",
     }
 )
+
+# Ops that never carry a `value`.
+_VALUELESS_OPS = frozenset({"exists", "is_null", "is_empty"})
 
 # ReDoS defence — accept user-supplied regex but cap the source-text
 # length. Stricter than necessary for typical operator use; loose
@@ -124,6 +130,8 @@ def _eval_leaf(node: dict[str, Any], context: Any) -> bool:
         return value is not _MISSING
     if op == "is_null":
         return value is _MISSING or value is None
+    if op == "is_empty":
+        return value is _MISSING or value is None or value == "" or value == [] or value == {}
 
     # Every other op fails-False when the path resolved to missing
     # or null. Matches the "fail-closed on missing data" convention
@@ -161,8 +169,14 @@ def _eval_leaf(node: dict[str, Any], context: Any) -> bool:
         return isinstance(value, str) and isinstance(target, str) and value.endswith(target)
     if op == "matches":
         return _safe_regex_match(value, target)
+    if op == "overlaps":
+        if not isinstance(target, (list, tuple, set)):
+            raise InvalidCondition("'overlaps' value must be a list")
+        if not isinstance(value, (list, tuple, set)):
+            return False
+        return any(item in target for item in value)
 
-    # Unreachable — SUPPORTED_OPS guard above covers all 14 ops.
+    # Unreachable — the SUPPORTED_OPS guard above covers every op.
     raise InvalidCondition(f"unhandled op '{op}'")
 
 
@@ -282,9 +296,11 @@ def validate(node: Any) -> None:
         raise InvalidCondition(f"leaf condition has invalid 'op': {op!r}")
     if not isinstance(path, str) or not path:
         raise InvalidCondition("leaf condition missing non-empty 'path'")
-    # `exists` and `is_null` don't need `value`; everything else does.
-    if op not in ("exists", "is_null") and "value" not in node:
+    # Presence ops don't need `value`; everything else does.
+    if op not in _VALUELESS_OPS and "value" not in node:
         raise InvalidCondition(f"leaf condition '{op}' requires a 'value'")
+    if op == "overlaps" and not isinstance(node.get("value"), list):
+        raise InvalidCondition("'overlaps' value must be a list")
     # Cap regex pattern length at validate time so the editor
     # surfaces the rejection instead of silently fail-False'ing at
     # runtime.

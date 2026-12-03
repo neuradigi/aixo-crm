@@ -233,7 +233,15 @@ async def create_lead_endpoint(
     "new lead created" one. The ``X-Lead-Ingest-Action`` header is
     still set for existing clients that were sniffing it, but new
     consumers should read the body — the header goes away eventually.
+
+    Non-empty ``contact_tags`` change the contact, so they additionally
+    need ``contacts.write`` (same rule as the Update Status modal).
     """
+    if payload.contact_tags and not await role_has_permission(db, user.role_id, "contacts.write"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Missing permission(s): contacts.write",
+        )
     result = await ingest_lead(
         db,
         org_id=user.org_id,

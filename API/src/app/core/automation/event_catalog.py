@@ -225,6 +225,9 @@ _register(
             "contact_id": "00000000-0000-0000-0000-000000000000",
             "source": "widget",
             "created_at": "2026-06-29T13:00:00+00:00",
+            # Tags picked for this lead (form / ingest); the contact's
+            # full list is `contact.tags`.
+            "lead_tags": ["Website Development"],
             "lead": {
                 "id": "00000000-0000-0000-0000-000000000000",
                 "source": "widget",
@@ -240,6 +243,7 @@ _register(
                 "full_name": "Asha Mehta",
                 "email": "asha@example.com",
                 "phone": "+919876543210",
+                "tags": ["Website Development", "High Priority"],
                 "custom_data": {},
             },
             "org": {
@@ -283,6 +287,17 @@ _register(
                 label="Budget",
                 type=FieldType.currency,
                 group=GROUP_LEAD,
+            ),
+            FieldSpec(
+                path="lead_tags",
+                label="Tags given with this lead",
+                type=FieldType.tags,
+                group=GROUP_LEAD,
+                enum_resolver="contact_tags",
+                help_text=(
+                    "Tags picked when the lead was created — not tags the person "
+                    "already had from earlier enquiries."
+                ),
             ),
             FieldSpec(
                 path="contact.email",

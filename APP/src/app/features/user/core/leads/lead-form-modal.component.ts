@@ -16,11 +16,13 @@ import { catchError, map, switchMap } from 'rxjs/operators';
 
 import { FurnitureAuthService } from '../auth/auth.service';
 import { ContactListItem, ContactsApiService } from '../contacts/contacts-api.service';
+import { injectContactTagSuggestions } from '../contacts/contact-tag-suggestions';
 import { FormToastHelper } from '../shared/forms/form-toast.helper';
 import { DynamicFormComponent } from '../shared/dynamic-form/dynamic-form.component';
 import { FieldDef, FormValue } from '../shared/dynamic-form/types';
 import { MobileDateTimeComponent } from '../shared/forms/mobile-datetime.component';
 import { MobileSelectComponent, MobileSelectOption } from '../shared/forms/mobile-select.component';
+import { TagInputComponent } from '../shared/forms/tag-input.component';
 import { Pipeline, PipelinesApiService } from '../pipelines/pipelines-api.service';
 import { BaseFormModalComponent } from '../shared/components/base-form-modal.component';
 import type { StandardFieldRendered } from '../standard-fields/types';
@@ -51,6 +53,7 @@ import { extractApiError } from '@core/services/api-error.util';
     DynamicFormComponent,
     MobileSelectComponent,
     MobileDateTimeComponent,
+    TagInputComponent,
   ],
   templateUrl: './lead-form-modal.component.html',
 })
@@ -123,7 +126,12 @@ export class LeadFormModalComponent extends BaseFormModalComponent {
     // `resolveContactThenEmit` treats a lone `+` as "no phone entered".
     phone: this.fb.control<string>('+', { nonNullable: true }),
     email: this.fb.control<string>('', { nonNullable: true }),
+    tags: this.fb.control<string[]>([], { nonNullable: true }),
   });
+
+  /** Tags go on the contact, so picking them needs `contacts.write`. */
+  protected readonly canTagContact = computed(() => this.auth.hasPermission('contacts.write'));
+  protected readonly tagVocabulary = injectContactTagSuggestions();
 
   /** Re-seed the `+` prefix on focus if it was cleared. */
   protected ensurePhonePrefix(): void {
@@ -324,6 +332,7 @@ export class LeadFormModalComponent extends BaseFormModalComponent {
     // A lone `+` (from the country-code prefill) means no phone entered.
     const phone = phoneTrimmed === '' || phoneTrimmed === '+' ? null : phoneTrimmed;
     const email = basics.email.trim() || null;
+    const contactTags = this.canTagContact() ? basics.tags : [];
 
     // Stamp the picked source onto the CONTACT too when we create a
     // fresh stub. Without this, contacts created via the Add Lead
@@ -398,6 +407,7 @@ export class LeadFormModalComponent extends BaseFormModalComponent {
           expected_close_date: nullableTrim(raw.expected_close_date),
           custom_data: this.customValue() as Record<string, unknown>,
           source: raw.source,
+          ...(contactTags.length > 0 ? { contact_tags: contactTags } : {}),
         };
         this.save.emit({
           create: payload,

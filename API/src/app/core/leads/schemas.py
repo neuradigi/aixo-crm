@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
-from src.app.core.contacts.schemas import ContactTagDelta
+from src.app.core.contacts.schemas import CONTACT_TAG_COUNT_MAX, ContactTagDelta, TagName
 from src.app.core.leads.auto_send.schemas import AutoSendSummary
 from src.app.core.leads.models import LeadSource, LeadStatus
 from src.app.core.tasks.models import TaskFollowupType
@@ -66,6 +66,9 @@ class LeadCreate(BaseModel):
     # Channel-supplied provenance (widget UTM, ad webhook ids, etc.).
     # Stays None for manual + bulk-import paths.
     attribution: dict[str, Any] | None = None
+    # Tags for this enquiry, added to the contact (tags describe the
+    # person) in the same commit as the lead, before `lead.created`.
+    contact_tags: list[TagName] | None = Field(default=None, max_length=CONTACT_TAG_COUNT_MAX)
 
     model_config = ConfigDict(str_strip_whitespace=True)
 

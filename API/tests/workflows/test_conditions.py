@@ -262,3 +262,32 @@ def test_validate_rejects_compound_with_leaf_keys():
                 "value": 2,
             }
         )
+
+
+# ---------------------------------------------------------------------------
+# List ops — `overlaps` / `is_empty` (lead-tag-nurture Step 3)
+# ---------------------------------------------------------------------------
+
+
+def test_overlaps_matches_when_any_value_is_shared():
+    assert evaluate({"op": "overlaps", "path": "contact.tags", "value": ["x", "vip"]}, _CONTEXT)
+    assert not evaluate({"op": "overlaps", "path": "contact.tags", "value": ["x"]}, _CONTEXT)
+
+
+def test_overlaps_is_false_on_missing_or_non_list_value():
+    assert not evaluate({"op": "overlaps", "path": "contact.nope", "value": ["vip"]}, _CONTEXT)
+    assert not evaluate({"op": "overlaps", "path": "lead.source", "value": ["google"]}, _CONTEXT)
+
+
+def test_is_empty_matches_missing_null_and_empty_list():
+    context = {"none": None, "empty": [], "blank": "", "full": ["a"]}
+    for path in ("missing", "none", "empty", "blank"):
+        assert evaluate({"op": "is_empty", "path": path}, context), path
+    assert not evaluate({"op": "is_empty", "path": "full"}, context)
+
+
+def test_validate_list_ops():
+    validate({"op": "is_empty", "path": "lead_tags"})
+    validate({"op": "overlaps", "path": "lead_tags", "value": ["a"]})
+    with pytest.raises(InvalidCondition):
+        validate({"op": "overlaps", "path": "lead_tags", "value": "a"})

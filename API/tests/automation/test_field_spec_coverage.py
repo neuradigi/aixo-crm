@@ -52,13 +52,17 @@ def test_every_catalog_entry_has_condition_fields():
 
 def test_enum_fields_have_resolver_others_do_not():
     """Enforced by ``FieldSpec.__post_init__`` too, but pin here so a
-    grep-audit of the whole catalog surfaces any drift immediately."""
+    grep-audit of the whole catalog surfaces any drift immediately.
+    ``tags`` fields pick their values from a resolver like ``enum``."""
+    resolver_types = {FieldType.enum, FieldType.tags}
     problems: list[str] = []
     for entry in event_catalog.list_catalog():
         for spec in entry.condition_fields:
-            if spec.type is FieldType.enum and not spec.enum_resolver:
-                problems.append(f"{entry.event_type}:{spec.path} (enum missing resolver)")
-            if spec.type is not FieldType.enum and spec.enum_resolver is not None:
+            if spec.type in resolver_types and not spec.enum_resolver:
+                problems.append(
+                    f"{entry.event_type}:{spec.path} ({spec.type.value} missing resolver)"
+                )
+            if spec.type not in resolver_types and spec.enum_resolver is not None:
                 problems.append(
                     f"{entry.event_type}:{spec.path} "
                     f"({spec.type.value} unexpectedly has resolver {spec.enum_resolver!r})"

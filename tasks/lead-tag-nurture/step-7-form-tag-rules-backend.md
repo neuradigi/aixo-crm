@@ -56,8 +56,8 @@ AnswerRule
      resolve, then snap, then set `LeadCreate.contact_tags`.
    - **Widget:** [`embed/submissions.py`](../../API/src/app/core/embed/submissions.py#L97) does the
      same from the submitted fields. Any `tags` key in the public payload is **ignored**.
-   - These ingest channels call with `strict_tags=False` (step 3), so over the cap the extras are
-     dropped with a warning and the lead is still created.
+   - These ingest channels call with `strict_tags=False` (step 3): a person who would go over the
+     cap keeps their tags, a warning is logged, and the lead is still created.
    - Create path: the tags come with the lead, so `lead.tagged` fires for each.
    - Merge path: the new tags are added to the person, and the step 5 fan-out tags the open lead.
 
