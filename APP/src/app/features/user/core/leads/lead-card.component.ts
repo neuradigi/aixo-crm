@@ -200,6 +200,8 @@ export class LeadCardComponent {
         return 'bg-green-500/10 text-green-400 ring-green-500/30';
       case 'walk_in':
         return 'bg-teal-500/10 text-teal-400 ring-teal-500/30';
+      case 'ai_assistant':
+        return 'bg-violet-500/10 text-violet-400 ring-violet-500/30';
       default:
         return 'bg-blue-500/10 text-blue-400 ring-blue-500/30';
     }
@@ -222,6 +224,8 @@ export class LeadCardComponent {
         return 'WhatsApp Flow';
       case 'walk_in':
         return 'Walk-in';
+      case 'ai_assistant':
+        return 'AI assistant';
       default:
         return 'Manual';
     }

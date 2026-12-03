@@ -36,6 +36,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from src.app.core.integrations import crypto
+from src.app.core.integrations import lead_intake as intake_module
 from src.app.core.integrations.meta import (
     subscriptions as subs_module,
 )
@@ -55,6 +56,17 @@ _APP_SECRET = "test-meta-app-secret"
 _VERIFY_TOKEN = "test-meta-verify-token"
 _ORG_ID = uuid.uuid4()
 _INTEGRATION_ID = uuid.uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _no_custom_fields(monkeypatch):
+    """The intake loads the org's custom-field keys; these unit tests
+    have no DB, so the org defines none."""
+
+    async def _keys(*_a, **_k):
+        return set(), set()
+
+    monkeypatch.setattr(intake_module, "_load_custom_field_keys", _keys)
 
 
 # --- shared fakes --------------------------------------------------------
@@ -162,6 +174,7 @@ def _sample_envelope(
                             "form_id": form_id,
                             "page_id": page_id,
                             "ad_id": ad_id,
+                            "adgroup_id": "adset-1",
                             "campaign_id": campaign_id,
                             "created_time": 1700000000 + i,
                         },
@@ -307,11 +320,16 @@ async def test_receiver_200_and_enqueues_on_valid_signature(_meta_webhook_env, m
             },
         )
     assert resp.status_code == 200
-    assert resp.json() == {"status": "accepted", "enqueued": 1}
+    body = resp.json()
+    assert body["status"] == "accepted"
+    assert body["enqueued"] == 1
     assert len(captured) == 1
     assert captured[0]["page_id"] == "page-1"
     assert captured[0]["form_id"] == "form-1"
     assert captured[0]["leadgen_id"] == "leadgen-abc-0"
+    # Meta's `adgroup_id` is the ad set — never stored as the campaign.
+    assert captured[0]["adset_id"] == "adset-1"
+    assert captured[0]["campaign_id"] == "camp-1"
 
 
 @pytest.mark.asyncio
@@ -645,9 +663,9 @@ async def test_task_creates_lead_with_attribution(_meta_webhook_env, monkeypatch
     monkeypatch.setattr(tasks_module, "_load_page_token_unscoped", _ok_mapping)
     monkeypatch.setattr(tasks_module, "find_subscription", _sub)
     monkeypatch.setattr(tasks_module, "_find_lead_by_external_id", _no_existing)
-    monkeypatch.setattr(tasks_module, "find_existing_contact", _no_contact)
-    monkeypatch.setattr(tasks_module, "create_contact", _create_contact)
-    monkeypatch.setattr(tasks_module, "ingest_lead", _ingest_lead)
+    monkeypatch.setattr(intake_module, "find_existing_contact", _no_contact)
+    monkeypatch.setattr(intake_module, "create_contact", _create_contact)
+    monkeypatch.setattr(intake_module, "ingest_lead", _ingest_lead)
     monkeypatch.setattr(tasks_module.audit, "log", _noop_audit)
     monkeypatch.setattr(tasks_module, "async_session", lambda: _CapturingSession())
 
@@ -729,7 +747,7 @@ async def test_task_idempotency_skips_duplicate_leadgen(_meta_webhook_env, monke
     monkeypatch.setattr(tasks_module, "_load_page_token_unscoped", _ok_mapping)
     monkeypatch.setattr(tasks_module, "find_subscription", _sub)
     monkeypatch.setattr(tasks_module, "_find_lead_by_external_id", _existing)
-    monkeypatch.setattr(tasks_module, "create_contact", _create_contact)
+    monkeypatch.setattr(intake_module, "create_contact", _create_contact)
     monkeypatch.setattr(tasks_module, "async_session", lambda: _CapturingSession())
 
     result = await tasks_module.process_meta_lead_async(payload=_sample_payload())
@@ -799,9 +817,9 @@ async def test_task_reuses_existing_contact(_meta_webhook_env, monkeypatch):
     monkeypatch.setattr(tasks_module, "_load_page_token_unscoped", _ok_mapping)
     monkeypatch.setattr(tasks_module, "find_subscription", _sub)
     monkeypatch.setattr(tasks_module, "_find_lead_by_external_id", _no_existing_lead)
-    monkeypatch.setattr(tasks_module, "find_existing_contact", _existing_contact)
-    monkeypatch.setattr(tasks_module, "create_contact", _create_contact)
-    monkeypatch.setattr(tasks_module, "ingest_lead", _ingest_lead)
+    monkeypatch.setattr(intake_module, "find_existing_contact", _existing_contact)
+    monkeypatch.setattr(intake_module, "create_contact", _create_contact)
+    monkeypatch.setattr(intake_module, "ingest_lead", _ingest_lead)
     monkeypatch.setattr(tasks_module.audit, "log", _noop_audit)
     monkeypatch.setattr(tasks_module, "async_session", lambda: _CapturingSession())
 

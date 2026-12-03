@@ -41,7 +41,7 @@ Owner decisions (in conversation, 2026-12-02 / 03):
 ## What this track does
 
 1. **Ingest fixes** (step 1)
-   - Meta: real campaign / ad set / ad ids and names, plus platform (Facebook / Instagram) and organic.
+   - Meta: real campaign / ad set / ad ids and names, plus organic, when Meta returns them.
    - Each mapped custom field is written only to the entity that owns it. A worker failure goes to the DLQ, never lost.
    - Budget / close date / stage / contact source / notes mappings are applied.
    - `ai_assistant` is added to the Python enum.
@@ -49,7 +49,7 @@ Owner decisions (in conversation, 2026-12-02 / 03):
 3. **Tags on the New lead form** (step 3)
    - `LeadCreate.contact_tags`, staged inside `create_lead` before its commit, on both the create and the merge path.
    - `lead.created` carries `lead_tags` and `contact.tags`.
-4. **Tags on the leads list** (step 4): tags column, kanban chips, tag filter (any of), and a "Meta Ads · Instagram" badge.
+4. **Tags on the leads list** (step 4): tags column, kanban chips, tag filter (any of).
 5. **"Lead tagged" trigger** (step 5)
    - `lead.tagged` / `lead.untagged` events, with a lead entity.
    - A tag condition, required before the workflow can go live.
@@ -119,11 +119,14 @@ Owner decisions (in conversation, 2026-12-02 / 03):
    The step run stores `payload.message_id`. No new status table.
 10. **Meta Graph fetch asks for the ad fields, and on a permission error retries once with the
     base fields.** Missing ad permissions never lose a lead. Meta's docs say ad-specific fields
-    need extra permissions ([Retrieving leads](https://developers.facebook.com/docs/marketing-api/guides/lead-ads/retrieving/)).
-    The Lead fields `ad_name, adset_id, adset_name, campaign_id, campaign_name, form_id, is_organic` are listed in
-    [RestFB's Lead type](https://restfb.com/javadoc/src-html/com/restfb/types/ads/Lead.html).
-    `platform` is listed by connector docs ([Adverity](https://docs.adverity.com/reference/connectors/connector-facebook-lead-ads.html)),
-    which is unverified against Meta's reference, hence the retry.
+    need `ads_management` plus Page permissions
+    ([Retrieving leads](https://developers.facebook.com/docs/marketing-api/guides/lead-ads/retrieving/)),
+    and our Meta app does not request `ads_management`, so names may be absent until it does. The
+    Lead fields `ad_name, adset_id, adset_name, campaign_id, campaign_name, form_id, is_organic`
+    are listed in [RestFB's Lead type](https://restfb.com/javadoc/src-html/com/restfb/types/ads/Lead.html).
+    **Facebook vs Instagram is dropped (2026-12-03):** `platform` is not in Meta's Lead docs or
+    RestFB, only in third-party connector docs, and asking Graph for an unknown field fails the
+    whole request.
 11. **Benchmarks: unsourced.** Zoho tags any record. Pipedrive puts labels on leads. HubSpot
     unenrolls on criteria. Deliberate difference: tags live on the person, and "Lead tagged"
     scopes them to the enquiry.
@@ -168,7 +171,7 @@ Owner decisions (in conversation, 2026-12-02 / 03):
 
 ## Tests (named before code)
 
-- **Step 1:** Meta attribution stores `adset_id` from `adgroup_id` and `campaign_id`/names/`platform`
+- **Step 1:** Meta attribution stores `adset_id` from `adgroup_id` and `campaign_id`/names
   from Graph · a Graph permission error retries with base fields and still creates the lead · a
   `custom_data.x` defined only on contacts lands only on the contact · an unknown custom key does
   not raise and is logged · budget / close date / stage / contact.source mappings are applied · a

@@ -9,7 +9,7 @@ Smoke tests cover end-to-end DB writes.
 Eight groups:
 
   1. `google_form_id` / `google_lead_id` payload helpers (`integrations.utils`).
-  2. `_apply_mapping` — Google's `user_column_data` array → CRM keys.
+  2. `_answers_from_columns` — Google's `user_column_data` array → answers.
   3. `_build_attribution` — outputs the spec'd 4-key shape.
   4. Webhook receiver: 401 on unknown key, 401 on body mismatch,
      200 on happy path (with enqueue verified via monkey-patched
@@ -33,12 +33,13 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from src.app.core.integrations import lead_intake as intake_module
 from src.app.core.integrations import service as integration_service
 from src.app.core.integrations.google import dlq as dlq_module
 from src.app.core.integrations.google import tasks as tasks_module
 from src.app.core.integrations.google import webhook as webhook_module
 from src.app.core.integrations.google.tasks import (
-    _apply_mapping,
+    _answers_from_columns,
     _build_attribution,
 )
 from src.app.core.integrations.models import (
@@ -53,6 +54,17 @@ from src.app.core.integrations.utils import google_form_id, google_lead_id
 _ORG_ID = uuid.uuid4()
 _INTEGRATION_ID = uuid.uuid4()
 _SECRET = "test-webhook-secret"
+
+
+@pytest.fixture(autouse=True)
+def _no_custom_fields(monkeypatch):
+    """The intake loads the org's custom-field keys; these unit tests
+    have no DB, so the org defines none."""
+
+    async def _keys(*_a, **_k):
+        return set(), set()
+
+    monkeypatch.setattr(intake_module, "_load_custom_field_keys", _keys)
 
 
 # --- helpers -------------------------------------------------------------
@@ -141,53 +153,36 @@ class TestPayloadExtractors:
 # --- 2. field mapping ----------------------------------------------------
 
 
-class TestApplyMapping:
-    def test_maps_camelcase_column_keys(self):
-        mapping = {"FULL_NAME": "contact.full_name"}
-        out = _apply_mapping(
-            mapping,
-            {
-                "user_column_data": [
-                    {"columnName": "FULL_NAME", "stringValue": "Asha"},
-                ]
-            },
+class TestAnswersFromColumns:
+    def test_reads_camelcase_column_keys(self):
+        out = _answers_from_columns(
+            {"user_column_data": [{"columnName": "FULL_NAME", "stringValue": "Asha"}]}
         )
-        assert out == {"contact.full_name": "Asha"}
+        assert out == {"FULL_NAME": "Asha"}
 
-    def test_maps_snakecase_column_keys(self):
-        mapping = {
-            "FULL_NAME": "contact.full_name",
-            "PHONE_NUMBER": "contact.phone",
-        }
-        out = _apply_mapping(
-            mapping,
+    def test_reads_snakecase_column_keys(self):
+        out = _answers_from_columns(
             {
                 "user_column_data": [
                     {"column_name": "FULL_NAME", "string_value": "Asha"},
                     {"column_name": "PHONE_NUMBER", "string_value": "+91"},
                 ]
-            },
+            }
         )
-        assert out["contact.full_name"] == "Asha"
-        assert out["contact.phone"] == "+91"
+        assert out == {"FULL_NAME": "Asha", "PHONE_NUMBER": "+91"}
 
-    def test_drops_unmapped_columns(self):
-        out = _apply_mapping(
-            {"FULL_NAME": "contact.full_name"},
+    def test_prefers_column_id_over_column_name(self):
+        out = _answers_from_columns(
             {
                 "user_column_data": [
-                    {"column_name": "FULL_NAME", "string_value": "Asha"},
-                    {"column_name": "VEHICLE_INTEREST", "string_value": "Sofa"},
+                    {"column_id": "FULL_NAME", "column_name": "Full Name", "string_value": "A"}
                 ]
-            },
+            }
         )
-        assert "contact.full_name" in out
-        assert "lead.something" not in out
-        # Unmapped column silently dropped.
-        assert "VEHICLE_INTEREST" not in out
+        assert out == {"FULL_NAME": "A"}
 
     def test_empty_when_no_user_column_data(self):
-        assert _apply_mapping({"X": "y"}, {}) == {}
+        assert _answers_from_columns({}) == {}
 
 
 # --- 3. attribution ------------------------------------------------------
@@ -580,7 +575,7 @@ async def test_process_async_creates_contact_and_lead(monkeypatch):
     async def _no_existing_contact(*_a, **_k):
         return None
 
-    monkeypatch.setattr(tasks_module, "find_existing_contact", _no_existing_contact)
+    monkeypatch.setattr(intake_module, "find_existing_contact", _no_existing_contact)
 
     new_contact_id = uuid.uuid4()
     new_lead_id = uuid.uuid4()
@@ -606,8 +601,8 @@ async def test_process_async_creates_contact_and_lead(monkeypatch):
             assignee_id=None,
         )
 
-    monkeypatch.setattr(tasks_module, "create_contact", _create_contact)
-    monkeypatch.setattr(tasks_module, "ingest_lead", _ingest_lead)
+    monkeypatch.setattr(intake_module, "create_contact", _create_contact)
+    monkeypatch.setattr(intake_module, "ingest_lead", _ingest_lead)
 
     async def _noop_audit(*_a, **_k):
         return None
@@ -663,7 +658,7 @@ async def test_process_async_idempotency_skips_existing_lead(monkeypatch):
         create_contact_called["called"] = True
         return MagicMock(id=uuid.uuid4())
 
-    monkeypatch.setattr(tasks_module, "create_contact", _create_contact)
+    monkeypatch.setattr(intake_module, "create_contact", _create_contact)
     monkeypatch.setattr(tasks_module, "async_session", lambda: _CapturingSession())
 
     result = await tasks_module.process_google_lead_async(
@@ -699,7 +694,7 @@ async def test_process_async_reuses_existing_contact_on_dedup(monkeypatch):
     monkeypatch.setattr(tasks_module, "_load_integration_unscoped", _load)
     monkeypatch.setattr(tasks_module, "find_subscription", _find_sub)
     monkeypatch.setattr(tasks_module, "_find_lead_by_external_id", _no_existing_lead)
-    monkeypatch.setattr(tasks_module, "find_existing_contact", _existing_contact)
+    monkeypatch.setattr(intake_module, "find_existing_contact", _existing_contact)
 
     contact_create_called = {"called": False}
 
@@ -725,8 +720,8 @@ async def test_process_async_reuses_existing_contact_on_dedup(monkeypatch):
     async def _noop_audit(*_a, **_k):
         return None
 
-    monkeypatch.setattr(tasks_module, "create_contact", _create_contact)
-    monkeypatch.setattr(tasks_module, "ingest_lead", _ingest_lead)
+    monkeypatch.setattr(intake_module, "create_contact", _create_contact)
+    monkeypatch.setattr(intake_module, "ingest_lead", _ingest_lead)
     monkeypatch.setattr(tasks_module.audit, "log", _noop_audit)
     monkeypatch.setattr(tasks_module, "async_session", lambda: _CapturingSession())
 

@@ -82,30 +82,19 @@ except ImportError:  # pragma: no cover - celery absent in dev
 
 
 from src.app.core import audit
-from src.app.core.contacts.schemas import ContactCreate
-from src.app.core.contacts.service import create_contact
 from src.app.core.integrations.google.dlq import record_dlq
+from src.app.core.integrations.lead_intake import describe_error, ingest_mapped_lead
 from src.app.core.integrations.models import (
     Integration,
     IntegrationStatus,
 )
 from src.app.core.integrations.service import find_subscription
 from src.app.core.integrations.utils import google_form_id, google_lead_id
-from src.app.core.leads.imports.dedup import find_existing_contact
-from src.app.core.leads.ingest import ingest as ingest_lead
 from src.app.core.leads.models import LeadSource
-from src.app.core.leads.schemas import LeadCreate
 from src.app.shared.context import RequestContext, reset_context, set_context
 from src.app.shared.db import async_session
 
 logger = logging.getLogger(__name__)
-
-
-# Field-mapping target keys reused from the bulk-import registry. The
-# webhook task understands the same `contact.*` / `lead.*` /
-# `custom_data.*` namespacing the CSV importer does, so the Settings
-# UI's mapping editor (Step 8) doesn't need a parallel vocabulary.
-_CONTACT_FIELDS = ("contact.full_name", "contact.phone", "contact.email")
 
 
 # --- Celery entrypoint ----------------------------------------------------
@@ -232,59 +221,34 @@ async def process_google_lead_async(
                         "lead_id": str(existing_lead_id),
                     }
 
-            mapped = _apply_mapping(subscription.field_mapping or {}, payload)
-            full_name = (mapped.get("contact.full_name") or "").strip()
-            phone = mapped.get("contact.phone")
-            email = mapped.get("contact.email")
-            if not full_name:
-                # Some Google Lead Form templates don't include a name
-                # field at all — fall back to the phone or email so we
-                # always have a contact label. The Owner can rename
-                # the contact from the lead detail screen later.
-                full_name = phone or email or "Google Ads lead"
-
-            existing_contact_id = await find_existing_contact(
-                session, org_id=org_id, phone=phone, email=email
-            )
-            if existing_contact_id is not None:
-                contact_id = existing_contact_id
-            else:
-                contact = await create_contact(
+            # Map the answers and create contact + lead. Anything that
+            # still fails (a custom value of the wrong type, a DB error)
+            # goes to the DLQ for replay rather than being dropped.
+            try:
+                result = await ingest_mapped_lead(
                     session,
                     org_id=org_id,
-                    payload=ContactCreate(
-                        full_name=full_name,
-                        phone=phone,
-                        email=email,
-                        source="google_ads",
-                        custom_data=_extract_custom(mapped),
-                    ),
-                    require_all_required=False,
-                )
-                contact_id = contact.id
-
-            # Route through the centralised ingest service so the
-            # open-lead dedup + round-robin assignment apply uniformly
-            # across all five channels.
-            #
-            # Per-form pipeline_stage override (Step 11 — parity with
-            # Meta's Step 10 wiring): pass the subscription's stage
-            # through when set; ingest's `_resolve_initial_stage`
-            # validates it against the org's leads pipeline. None
-            # falls back to the default first stage, unchanged.
-            result = await ingest_lead(
-                session,
-                org_id=org_id,
-                source=LeadSource.google_ads,
-                contact_id=contact_id,
-                lead_payload=LeadCreate(
-                    contact_id=contact_id,
-                    custom_data=_extract_custom(mapped, prefix="lead."),
+                    subscription=subscription,
+                    answers=_answers_from_columns(payload),
                     source=LeadSource.google_ads,
                     attribution=_build_attribution(payload),
-                    pipeline_stage=subscription.pipeline_stage,
-                ),
-            )
+                    fallback_label="Google Ads lead",
+                )
+            except (ConnectionError, TimeoutError):
+                raise
+            except Exception as exc:
+                logger.exception(
+                    "process_google_lead: lead create failed for lead %s", external_lead_id
+                )
+                async with async_session() as dlq_session:
+                    await record_dlq(
+                        dlq_session,
+                        org_id=org_id,
+                        integration_id=integration_id,
+                        payload=payload,
+                        error_message=f"lead create failed: {describe_error(exc)}",
+                    )
+                return {"status": "dlq", "reason": "create_failed"}
 
         await audit.log(
             "integration.webhook.received",
@@ -296,7 +260,7 @@ async def process_google_lead_async(
                 "external_form_id": external_form_id,
                 "external_lead_id": external_lead_id,
                 "lead_id": str(result.lead_id),
-                "contact_id": str(contact_id),
+                "contact_id": str(result.contact_id),
                 "ingest_action": result.action,
             },
         )
@@ -322,22 +286,17 @@ def _safe_org_from_payload(payload: dict[str, Any]) -> uuid.UUID | None:
         return None
 
 
-def _apply_mapping(field_mapping: dict[str, str], payload: dict[str, Any]) -> dict[str, Any]:
-    """Translate Google's `user_column_data: [{column_id, column_name,
-    string_value}, ...]` array through the subscription's field mapping.
+def _answers_from_columns(payload: dict[str, Any]) -> dict[str, str]:
+    """Flatten Google's `user_column_data: [{column_id, column_name,
+    string_value}, ...]` into `{column: value}`.
 
     Google's payload carries both `column_id` (the stable canonical key
     like "FULL_NAME") and `column_name` (the form's display label like
     "Full Name"). The Settings mapping editor stores subscriptions with
     `column_id`s as keys, so we read `column_id` first and only fall
-    back to `column_name` for payloads that omit the id field.
-
-    `field_mapping` maps `column_id → crm_field_key`, e.g.
-    `{"FULL_NAME": "contact.full_name", "PHONE_NUMBER": "contact.phone"}`.
-    Columns absent from the mapping are dropped — keep the surface small."""
-    rows = payload.get("user_column_data") or []
-    result: dict[str, Any] = {}
-    for entry in rows:
+    back to `column_name` for payloads that omit the id field."""
+    answers: dict[str, str] = {}
+    for entry in payload.get("user_column_data") or []:
         if not isinstance(entry, dict):
             continue
         column = (
@@ -347,25 +306,9 @@ def _apply_mapping(field_mapping: dict[str, str], payload: dict[str, Any]) -> di
             or entry.get("columnName")
         )
         value = entry.get("string_value") or entry.get("stringValue")
-        if not column:
-            continue
-        crm_key = field_mapping.get(column)
-        if not crm_key:
-            continue
-        result[crm_key] = value
-    return result
-
-
-def _extract_custom(mapped: dict[str, Any], *, prefix: str = "contact.") -> dict[str, Any]:
-    """Pull the `custom_data.*` entries from a mapped row. For Step-3
-    we route ALL `custom_data.*` keys to BOTH contact and lead — the
-    custom-fields layer will accept-or-reject them per definition.
-    Bulk-import's smarter routing-by-entity is a future small task."""
-    out: dict[str, Any] = {}
-    for k, v in mapped.items():
-        if k.startswith("custom_data.") and v not in (None, ""):
-            out[k[len("custom_data.") :]] = v
-    return out
+        if column and isinstance(value, str):
+            answers[str(column)] = value
+    return answers
 
 
 def _build_attribution(payload: dict[str, Any]) -> dict[str, Any]:

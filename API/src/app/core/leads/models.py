@@ -76,6 +76,8 @@ class LeadSource(str, enum.Enum):
     # enum value. Distinguishes hand-typed leads from converted-in-
     # store walk-ins so attribution reports read cleanly.
     walk_in = "walk_in"
+    # AI assistant lead capture. Migration 0207 added the PG enum value.
+    ai_assistant = "ai_assistant"
 
 
 lead_source_enum = ENUM(

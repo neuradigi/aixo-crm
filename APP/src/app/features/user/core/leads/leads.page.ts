@@ -466,6 +466,7 @@ export class LeadsPageComponent {
     { value: 'meta_ads', label: 'Meta Ads' },
     { value: 'whatsapp_flow', label: 'WhatsApp' },
     { value: 'bulk_import', label: 'Bulk import' },
+    { value: 'ai_assistant', label: 'AI assistant' },
   ]);
 
   /** Turn a raw source token like "google_ads" or "walk_in" into a

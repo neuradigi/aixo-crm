@@ -54,6 +54,7 @@ const STANDARD_FIELDS: StandardFieldDef[] = [
       { value: 'meta_ads', label: 'Meta Ads' },
       { value: 'whatsapp_flow', label: 'WhatsApp Flow' },
       { value: 'walk_in', label: 'Walk-in' },
+      { value: 'ai_assistant', label: 'AI assistant' },
     ],
   },
   { field: 'assigned_to_id', label: 'Owner', kind: 'uuid' },

@@ -76,6 +76,12 @@ from src.app.core.contacts.schemas import ContactCreate
 from src.app.core.contacts.service import create_contact
 from src.app.core.custom_fields.models import CustomFieldDefinition
 from src.app.core.leads.imports.dedup import ExistingContactMatch, resolve_existing_contact
+from src.app.core.leads.imports.mapping_utils import (
+    build_stage_lookup,
+    coerce_date,
+    coerce_decimal,
+    split_custom_data,
+)
 from src.app.core.leads.imports.models import LeadImport, LeadImportStatus
 from src.app.core.leads.imports.parser import HeaderInfo, ParsedRow, parse_rows
 from src.app.core.leads.ingest import ingest as ingest_lead
@@ -284,42 +290,11 @@ async def _load_leads_stage_registry() -> tuple[dict[str, str], str | None]:
         pipeline = await get_pipeline_by_key(session, key="leads")
     if pipeline is None or not pipeline.stages:
         return {}, None
-    stage_lookup: dict[str, str] = {}
-    for stage in pipeline.stages:
-        # Both the internal key AND the display name map back to the
-        # canonical key. On the (unlikely) collision where one stage's
-        # name matches another's key, the later insert wins — which is
-        # fine, both point to a real stage so the lead lands somewhere
-        # sensible either way.
-        stage_lookup[stage.key.strip().lower()] = stage.key
-        stage_lookup[stage.name.strip().lower()] = stage.key
+    # On the (unlikely) collision where one stage's name matches another's
+    # key, the later stage wins — both point to a real stage either way.
+    stage_lookup = build_stage_lookup(pipeline.stages)
     default_key = min(pipeline.stages, key=lambda s: s.display_order).key
     return stage_lookup, default_key
-
-
-def _split_custom_data(
-    mapped: dict[str, str | None],
-    contact_keys: set[str],
-    lead_keys: set[str],
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Pull `custom_data.<key>` entries out of the per-row mapped dict
-    and bucket them into contact_custom / lead_custom based on which
-    entity each field is defined for. Empty / null values are skipped
-    so we don't fight `_validate_custom_data` over None for
-    optional fields."""
-    contact_custom: dict[str, Any] = {}
-    lead_custom: dict[str, Any] = {}
-    for crm_key, value in mapped.items():
-        if not crm_key.startswith("custom_data."):
-            continue
-        if value is None or value == "":
-            continue
-        cf_key = crm_key[len("custom_data.") :]
-        if cf_key in contact_keys:
-            contact_custom[cf_key] = value
-        if cf_key in lead_keys:
-            lead_custom[cf_key] = value
-    return contact_custom, lead_custom
 
 
 async def _commit_rows(
@@ -409,7 +384,7 @@ async def _commit_rows(
             _bump(error_reasons, _bucket_error(shape_error["error"]))
             continue
 
-        contact_custom, lead_custom = _split_custom_data(mapped, contact_cf_keys, lead_cf_keys)
+        contact_custom, lead_custom = split_custom_data(mapped, contact_cf_keys, lead_cf_keys)
 
         # Resolve `pipeline_stage` against the case-insensitive
         # key+name lookup. Three outcomes:
@@ -480,8 +455,8 @@ async def _commit_rows(
                 lead_payload = LeadCreate(
                     contact_id=contact_id,
                     pipeline_stage=effective_stage,
-                    budget=_coerce_decimal(mapped.get("lead.budget")),
-                    expected_close_date=_coerce_date(mapped.get("lead.expected_close_date")),
+                    budget=coerce_decimal(mapped.get("lead.budget")),
+                    expected_close_date=coerce_date(mapped.get("lead.expected_close_date")),
                     custom_data=lead_custom,
                     source=LeadSource.bulk_import,
                 )
@@ -679,30 +654,6 @@ def _make_skipped_row(
         "matched_contact_id": matched_contact_id,
         "merged_into_lead_id": merged_into_lead_id,
     }
-
-
-def _coerce_decimal(value: str | None):
-    """Parse a money-ish string into a Decimal. Returns None on blank;
-    raises on parse failure so the row lands in the error CSV."""
-    if value is None or value == "":
-        return None
-    from decimal import Decimal
-
-    cleaned = value.replace(",", "").replace("₹", "").strip()
-    return Decimal(cleaned)
-
-
-def _coerce_date(value: str | None):
-    """Parse YYYY-MM-DD (or ISO with time) into a `date`. None if blank.
-    Raises on malformed input so the row goes to errors."""
-    if value is None or value == "":
-        return None
-    from datetime import date as _date
-
-    try:
-        return _date.fromisoformat(value[:10])
-    except ValueError as exc:
-        raise ValueError(f"invalid date {value!r} (expected YYYY-MM-DD)") from exc
 
 
 def _format_exc(exc: Exception) -> str:

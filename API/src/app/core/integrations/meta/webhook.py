@@ -222,7 +222,9 @@ def _enqueue_leadgen_changes(payload: Any) -> int:
                 "form_id": value.get("form_id"),
                 "page_id": value.get("page_id") or page_id,
                 "ad_id": value.get("ad_id"),
-                "campaign_id": value.get("adgroup_id") or value.get("campaign_id"),
+                # Meta's `adgroup_id` is the ad set, not the campaign.
+                "adset_id": value.get("adgroup_id"),
+                "campaign_id": value.get("campaign_id"),
                 "created_time": value.get("created_time"),
             }
             if HAS_CELERY:

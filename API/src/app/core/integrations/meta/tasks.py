@@ -23,12 +23,16 @@ Lifecycle:
   4. Idempotency: skip if `(org_id, attribution.external_lead_id)`
      already exists. The partial UNIQUE index from migration 0049
      enforces this at the DB level too.
-  5. Fetch `/{leadgen_id}` with the Page token. Translate
-     `field_data: [{name, values:[v]}, ...]` to the CRM shape via
-     the subscription's field mapping.
-  6. Find-or-create contact (Step 6's dedup), create lead with
-     `source=meta_ads` + attribution `{external_form_id,
-     external_lead_id, page_id, ad_id, campaign_id}`.
+  5. Fetch `/{leadgen_id}` with the Page token, asking for the ad /
+     ad set / campaign ids and names. Meta only returns ad fields to
+     tokens with ad-account permissions, so a permission error retries
+     once with the answers alone.
+  6. `lead_intake.ingest_mapped_lead` maps `field_data` through the
+     subscription's field mapping, finds or creates the contact and
+     creates the lead with `source=meta_ads` + attribution
+     `{external_form_id, external_lead_id, page_id, ad_id, ad_name,
+     adset_id, adset_name, campaign_id, campaign_name, is_organic}`.
+     Any failure there lands in the DLQ.
   7. Emit `integration.webhook.received` audit.
 
 Retry policy: same as the Google task — autoretry on
@@ -82,16 +86,12 @@ from datetime import UTC
 
 from config import META_GRAPH_API_VERSION
 from src.app.core import audit
-from src.app.core.contacts.schemas import ContactCreate
-from src.app.core.contacts.service import create_contact
 from src.app.core.integrations.crypto import decrypt
 from src.app.core.integrations.dlq import record_dlq as _record_dlq
+from src.app.core.integrations.lead_intake import describe_error, ingest_mapped_lead
 from src.app.core.integrations.models import IntegrationProvider
 from src.app.core.integrations.service import find_subscription
-from src.app.core.leads.imports.dedup import find_existing_contact
-from src.app.core.leads.ingest import ingest as ingest_lead
 from src.app.core.leads.models import LeadSource
-from src.app.core.leads.schemas import LeadCreate
 from src.app.shared.context import RequestContext, reset_context, set_context
 from src.app.shared.db import async_session
 
@@ -100,6 +100,24 @@ logger = logging.getLogger(__name__)
 
 _GRAPH_BASE = "https://graph.facebook.com"
 _HTTP_TIMEOUT = 15.0
+
+# Ad attribution fields on the Lead object. Meta returns them only to
+# tokens with ad-account permissions; without them the request fails,
+# so `_fetch_leadgen_details` retries with `_LEAD_FIELDS_BASE`.
+_AD_ATTRIBUTION_KEYS = (
+    "ad_id",
+    "ad_name",
+    "adset_id",
+    "adset_name",
+    "campaign_id",
+    "campaign_name",
+    "is_organic",
+)
+_LEAD_FIELDS_BASE = "id,created_time,field_data"
+_LEAD_FIELDS_FULL = ",".join((_LEAD_FIELDS_BASE, "form_id", *_AD_ATTRIBUTION_KEYS))
+# Graph error codes for a missing permission (10, 200) or a field the
+# token may not read (100).
+_RETRY_WITHOUT_AD_FIELDS_CODES = frozenset({10, 100, 200})
 
 
 # --- Celery entrypoint ---------------------------------------------------
@@ -254,61 +272,33 @@ async def process_meta_lead_async(
                 )
                 return {"status": "dlq", "reason": "fetch_failed"}
 
-            # 3. Translate Meta's field_data via the subscription mapping.
-            mapped = _apply_mapping(subscription.field_mapping or {}, details)
-            full_name = (mapped.get("contact.full_name") or "").strip()
-            phone = mapped.get("contact.phone")
-            email = mapped.get("contact.email")
-            if not full_name:
-                # Meta Lead Forms commonly have FULL_NAME — but the
-                # form template is per-form; fall back to phone/email
-                # so the contact always has a label.
-                full_name = phone or email or "Meta Ads lead"
-
-            existing_contact_id = await find_existing_contact(
-                session, org_id=org_id, phone=phone, email=email
-            )
-            if existing_contact_id is not None:
-                contact_id = existing_contact_id
-            else:
-                contact = await create_contact(
+            # 3. Map the answers and create contact + lead. Anything that
+            # still fails (a custom value of the wrong type, a DB error)
+            # goes to the DLQ for replay rather than being dropped.
+            try:
+                result = await ingest_mapped_lead(
                     session,
                     org_id=org_id,
-                    payload=ContactCreate(
-                        full_name=full_name,
-                        phone=phone,
-                        email=email,
-                        source="meta_ads",
-                        custom_data=_extract_custom(mapped),
-                    ),
-                    require_all_required=False,
-                )
-                contact_id = contact.id
-
-            # Route through the centralised ingest service so the
-            # open-lead dedup + round-robin assignment apply uniformly
-            # across all five channels.
-            #
-            # Per-form pipeline_stage override (Step 10): if the Owner
-            # set one on the subscription, pass it through. The shared
-            # `_resolve_initial_stage` in leads.service validates it
-            # against the org's leads pipeline (bad keys → 422 there
-            # too, defence-in-depth beyond the write-time check). When
-            # None, ingest falls back to the default first stage —
-            # unchanged pre-Step-10 behaviour.
-            result = await ingest_lead(
-                session,
-                org_id=org_id,
-                source=LeadSource.meta_ads,
-                contact_id=contact_id,
-                lead_payload=LeadCreate(
-                    contact_id=contact_id,
-                    custom_data=_extract_custom(mapped),
+                    subscription=subscription,
+                    answers=_answers_from_field_data(details),
                     source=LeadSource.meta_ads,
-                    attribution=_build_attribution(payload, leadgen_id),
-                    pipeline_stage=subscription.pipeline_stage,
-                ),
-            )
+                    attribution=_build_attribution(payload, leadgen_id, details),
+                    fallback_label="Meta Ads lead",
+                )
+            except (ConnectionError, TimeoutError):
+                raise
+            except Exception as exc:
+                logger.exception("process_meta_lead: lead create failed for leadgen %s", leadgen_id)
+                async with async_session() as dlq_session:
+                    await _record_dlq(
+                        dlq_session,
+                        provider=IntegrationProvider.meta_ads,
+                        org_id=org_id,
+                        integration_id=integration_id,
+                        payload=payload,
+                        error_message=f"lead create failed: {describe_error(exc)}",
+                    )
+                return {"status": "dlq", "reason": "create_failed"}
 
         await audit.log(
             "integration.webhook.received",
@@ -322,7 +312,7 @@ async def process_meta_lead_async(
                 "ingest_action": result.action,
                 "page_id": page_id,
                 "lead_id": str(result.lead_id),
-                "contact_id": str(contact_id),
+                "contact_id": str(result.contact_id),
             },
         )
         return {"status": "created", "lead_id": str(result.lead_id)}
@@ -356,60 +346,49 @@ def _fallback_org() -> uuid.UUID:
     return uuid.UUID("00000000-0000-0000-0000-000000000000")
 
 
-def _apply_mapping(field_mapping: dict[str, str], details: dict[str, Any]) -> dict[str, Any]:
-    """Translate Meta's `field_data: [{name, values:[v]}, ...]` shape
-    through the subscription's `{form_field_name: crm_key}` mapping.
+def _answers_from_field_data(details: dict[str, Any]) -> dict[str, str]:
+    """Flatten Meta's `field_data: [{name, values:[v]}, ...]` into
+    `{question_key: first_value}`.
 
-    Meta returns multi-value answers as `values: [...]` arrays even
-    for single-answer fields (a list with one element). We take the
-    first value; multi-value form types (checkboxes) are uncommon in
-    lead forms and a future small task can join them with a separator
-    when needed."""
-    field_data = details.get("field_data") or []
-    result: dict[str, Any] = {}
-    for entry in field_data:
+    Meta returns every answer as a `values` list, even single answers;
+    the first value is the answer for every field type a mapping
+    target accepts."""
+    answers: dict[str, str] = {}
+    for entry in details.get("field_data") or []:
         if not isinstance(entry, dict):
             continue
         name = entry.get("name")
         values = entry.get("values")
         if not name or not isinstance(values, list) or not values:
             continue
-        crm_key = field_mapping.get(name)
-        if not crm_key:
-            continue
         value = values[0]
         # Meta's Lead Ads Testing Tool returns synthetic submissions whose
         # field values are literally "<test lead: dummy data for {name}>" —
-        # not real user input. Those strings never pass downstream Pydantic
-        # validation (e.g. phone-format), so skip them and let the lead fall
-        # back to the existing email/phone/"Meta Ads lead" defaults.
-        if isinstance(value, str) and value.startswith("<test lead: dummy data"):
+        # not real user input. Skip them so the lead falls back to the
+        # phone / email / "Meta Ads lead" label.
+        if not isinstance(value, str) or value.startswith("<test lead: dummy data"):
             continue
-        result[crm_key] = value
-    return result
+        answers[str(name)] = value
+    return answers
 
 
-def _extract_custom(mapped: dict[str, Any]) -> dict[str, Any]:
-    """Pull `custom_data.*` entries from the mapped row."""
-    out: dict[str, Any] = {}
-    for k, v in mapped.items():
-        if k.startswith("custom_data.") and v not in (None, ""):
-            out[k[len("custom_data.") :]] = v
-    return out
-
-
-def _build_attribution(payload: dict[str, Any], leadgen_id: str) -> dict[str, Any]:
-    """Spec'd attribution shape:
-    `{external_form_id, external_lead_id, page_id, ad_id, campaign_id}`.
-    Step-6 reporting + the lead-detail UI both read these keys."""
+def _build_attribution(
+    payload: dict[str, Any], leadgen_id: str, details: dict[str, Any]
+) -> dict[str, Any]:
+    """`{external_form_id, external_lead_id, page_id}` plus whichever ad
+    fields are known. Graph values win; the webhook's `ad_id` /
+    `adset_id` (Meta's `adgroup_id`) fill in when Graph withheld them."""
     attr: dict[str, Any] = {
         "external_form_id": payload.get("form_id"),
         "external_lead_id": leadgen_id,
         "page_id": payload.get("page_id"),
     }
-    for opt in ("ad_id", "campaign_id"):
-        if payload.get(opt) is not None:
-            attr[opt] = payload[opt]
+    for key in _AD_ATTRIBUTION_KEYS:
+        value = details.get(key)
+        if value is None or value == "":
+            value = payload.get(key)
+        if value is not None and value != "":
+            attr[key] = value
     return attr
 
 
@@ -472,28 +451,21 @@ async def _fetch_leadgen_details(
     page_token: str,
     http_client: httpx.AsyncClient | None,
 ) -> dict[str, Any] | None:
-    """GET `/{leadgen_id}?fields=id,created_time,field_data,ad_id,
-    campaign_id`. Returns the response body on success, None on any
-    error — caller routes to DLQ on None.
+    """GET `/{leadgen_id}` with the answers plus the ad attribution
+    fields; on a permission error, once more with the answers alone.
+    Returns the response body on success, None on any other error —
+    caller routes to DLQ on None.
 
-    We don't raise on transient errors — Celery's retry only fires
-    for `(ConnectionError, TimeoutError)`. A 4xx/5xx response here
-    means the lead is unfetchable; DLQ is the right home."""
+    Transport errors re-raise as ConnectionError so Celery's autoretry
+    fires. A 4xx/5xx response means the lead is unfetchable; DLQ is
+    the right home."""
     url = f"{_GRAPH_BASE}/{META_GRAPH_API_VERSION}/{leadgen_id}"
-    params = {
-        "fields": "id,created_time,field_data,ad_id,campaign_id",
-        "access_token": page_token,
-    }
-    try:
-        if http_client is not None:
-            response = await http_client.get(url, params=params)
-        else:
-            async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
-                response = await client.get(url, params=params)
-    except (httpx.HTTPError, httpx.TimeoutException) as exc:
-        logger.warning("process_meta_lead: leadgen fetch failed (%s)", exc)
-        # Re-raise as ConnectionError so the Celery autoretry kicks in.
-        raise ConnectionError(str(exc)) from exc
+    response = await _graph_get(url, _LEAD_FIELDS_FULL, page_token, http_client)
+    if response.status_code != 200 and (
+        _graph_error_code(response) in _RETRY_WITHOUT_AD_FIELDS_CODES
+    ):
+        logger.info("process_meta_lead: leadgen %s retried without ad fields", leadgen_id)
+        response = await _graph_get(url, _LEAD_FIELDS_BASE, page_token, http_client)
 
     if response.status_code != 200:
         logger.warning(
@@ -506,6 +478,31 @@ async def _fetch_leadgen_details(
         return response.json()
     except ValueError:
         return None
+
+
+async def _graph_get(
+    url: str, fields: str, page_token: str, http_client: httpx.AsyncClient | None
+) -> httpx.Response:
+    params = {"fields": fields, "access_token": page_token}
+    try:
+        if http_client is not None:
+            return await http_client.get(url, params=params)
+        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+            return await client.get(url, params=params)
+    except (httpx.HTTPError, httpx.TimeoutException) as exc:
+        logger.warning("process_meta_lead: leadgen fetch failed (%s)", exc)
+        # Re-raise as ConnectionError so the Celery autoretry kicks in.
+        raise ConnectionError(str(exc)) from exc
+
+
+def _graph_error_code(response: httpx.Response) -> int | None:
+    """`error.code` from a Graph error body, or None when absent."""
+    try:
+        error = response.json().get("error")
+    except (ValueError, AttributeError):
+        return None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, int) else None
 
 
 # --- Step 4 (whatsapp-platform-upgrade): Meta data-deletion worker -------
@@ -795,7 +792,11 @@ async def process_meta_message_async(
     endpoint_id = payload.get("endpoint_id")
     event = payload.get("event")
 
-    if channel_name not in ("facebook", "instagram") or not endpoint_id or not isinstance(event, dict):
+    if (
+        channel_name not in ("facebook", "instagram")
+        or not endpoint_id
+        or not isinstance(event, dict)
+    ):
         logger.warning("process_meta_message: malformed payload %r", payload)
         return {"status": "dlq", "reason": "malformed_payload"}
 
