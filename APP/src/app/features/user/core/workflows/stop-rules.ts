@@ -89,6 +89,10 @@ export function stopRulesFor(eventType: string): StopRuleOption[] {
   );
 }
 
+/** Ticked for a new lead-triggered workflow: nurtures stop once the lead
+ *  is won or lost unless the user unticks them. */
+export const DEFAULT_LEAD_STOP_RULES: readonly string[] = ['lead_won', 'lead_lost'];
+
 /** `keys` without the ones that no longer fit the trigger (sent on save). */
 export function allowedStopRules(keys: readonly string[], eventType: string): string[] {
   const allowed = new Set(stopRulesFor(eventType).map((r) => r.key));
@@ -101,6 +105,7 @@ const END_REASONS: Record<string, string> = {
   lead_missing: 'Stopped: the lead was deleted',
   invoice_missing: 'Stopped: the invoice was deleted',
   invoice_void: 'Stopped: the invoice was voided',
+  tag_removed: 'Stopped: the tag was removed',
 };
 
 /** Run history text for a run's `end_reason`, or `null`. */

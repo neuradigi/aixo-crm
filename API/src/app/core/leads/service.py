@@ -34,7 +34,7 @@ from __future__ import annotations
 import base64
 import json
 import uuid
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import date, datetime
 from typing import Any, Literal
 
@@ -292,8 +292,20 @@ async def create_lead(
     # helper swallows any subscriber failure — the lead is already
     # committed; a misbehaving handler can't roll it back. Tag events
     # go first so the contact's tags are settled when it fires.
-    await _contacts_service.publish_tag_delta(session, org_id=org_id, diffs=tag_diffs)
+    await _contacts_service.publish_tag_delta(
+        session, org_id=org_id, diffs=tag_diffs, skip_lead_ids={lead.id}
+    )
     await _publish_lead_created(session, org_id=org_id, lead=lead, lead_tags=lead_tags)
+    # `lead.tagged` for every tag given with the lead — including ones the
+    # person already had — so tag-triggered nurtures start on this lead.
+    if lead_tags:
+        await _publish_lead_tag_events(
+            session,
+            org_id=org_id,
+            leads=[lead],
+            changes={lead.id: (lead_tags, [])},
+            batch="created",
+        )
 
     # `lead.assigned` fires when a lead lands with an owner already
     # set (manual create with assignee, or a channel that pre-picks
@@ -489,26 +501,10 @@ async def _publish_lead_created(
             "source": lead.source.value if lead.source else None,
             "created_at": (lead.created_at.isoformat() if lead.created_at else None),
             "lead_tags": lead_tags,
-            "lead": {
-                "id": str(lead.id),
-                "source": lead.source.value if lead.source else None,
-                "status": (
-                    lead.status.value if hasattr(lead.status, "value") else str(lead.status)
-                ),
-                "pipeline_stage": lead.pipeline_stage,
-                "assigned_to_id": (str(lead.assigned_to_id) if lead.assigned_to_id else None),
-                "budget": float(lead.budget) if lead.budget is not None else None,
-                "attribution": lead.attribution or {},
-            },
+            "lead": _lead_event_snapshot(lead),
         }
         if contact is not None:
-            payload["contact"] = {
-                "id": str(contact.id),
-                "full_name": contact.full_name,
-                "email": contact.email,
-                "phone": contact.phone,
-                "tags": list(contact.tags or []),
-            }
+            payload["contact"] = _contact_event_snapshot(contact)
         if org is not None:
             payload["org"] = {
                 "id": str(org.id),
@@ -529,6 +525,122 @@ async def _publish_lead_created(
             "leads.create publish_lead_created_failed org=%s lead=%s",
             org_id,
             lead.id,
+        )
+
+
+def _lead_event_snapshot(lead: Lead) -> dict[str, Any]:
+    """The ``lead`` block lead events carry."""
+    return {
+        "id": str(lead.id),
+        "source": lead.source.value if lead.source else None,
+        "status": lead.status.value if hasattr(lead.status, "value") else str(lead.status),
+        "pipeline_stage": lead.pipeline_stage,
+        "assigned_to_id": (str(lead.assigned_to_id) if lead.assigned_to_id else None),
+        "budget": float(lead.budget) if lead.budget is not None else None,
+        "attribution": lead.attribution or {},
+    }
+
+
+def _contact_event_snapshot(contact: Contact) -> dict[str, Any]:
+    """The ``contact`` block lead events carry."""
+    return {
+        "id": str(contact.id),
+        "full_name": contact.full_name,
+        "email": contact.email,
+        "phone": contact.phone,
+        "tags": list(contact.tags or []),
+    }
+
+
+async def publish_lead_tag_changes(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    diffs: list[_contacts_service.TagDiff],
+    skip_lead_ids: Collection[uuid.UUID] = (),
+) -> None:
+    """After the caller's commit: ``lead.tagged`` / ``lead.untagged`` for
+    each tag a person gained / lost, on every one of their open leads —
+    tags describe the person, so each open enquiry carries them. A lead
+    in ``skip_lead_ids`` (just created) publishes its own."""
+    changed = {d.contact_id: d for d in diffs if d.added or d.removed}
+    if not changed:
+        return
+    leads = [
+        lead
+        for lead in await _da.list_active_leads_for_contacts(
+            session, org_id=org_id, contact_ids=list(changed)
+        )
+        if lead.id not in skip_lead_ids
+    ]
+    await _publish_lead_tag_events(
+        session,
+        org_id=org_id,
+        leads=leads,
+        changes={
+            lead.id: (changed[lead.contact_id].added, changed[lead.contact_id].removed)
+            for lead in leads
+        },
+        batch=uuid.uuid4().hex,
+    )
+
+
+async def _publish_lead_tag_events(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    leads: list[Lead],
+    changes: dict[uuid.UUID, tuple[list[str], list[str]]],
+    batch: str,
+) -> None:
+    """One ``lead.tagged`` per added and one ``lead.untagged`` per removed
+    tag, per lead. ``batch`` keeps each change's event ids distinct, so
+    removing and re-adding a tag fires again. Subscriber failures are
+    logged — the tags are already committed."""
+    if not leads:
+        return
+    try:
+        from src.app.core.events.bus import publish as events_publish
+        from src.app.core.events.event_catalog import LEAD_TAGGED, LEAD_UNTAGGED
+        from src.app.core.tenants.service import get_organization_by_id
+
+        contacts = {
+            c.id: c
+            for c in await _contacts_da.reload_contacts(
+                session, contact_ids=list({lead.contact_id for lead in leads})
+            )
+        }
+        org = await get_organization_by_id(session, org_id)
+        org_payload = {"id": str(org.id), "name": org.name, "slug": org.slug} if org else None
+        for lead in leads:
+            added, removed = changes[lead.id]
+            contact = contacts.get(lead.contact_id)
+            for event_type, tags in ((LEAD_TAGGED, added), (LEAD_UNTAGGED, removed)):
+                for tag in tags:
+                    payload: dict[str, Any] = {
+                        "lead_id": str(lead.id),
+                        "contact_id": str(lead.contact_id),
+                        "tag": tag,
+                        "source": lead.source.value if lead.source else None,
+                        "lead": _lead_event_snapshot(lead),
+                    }
+                    if contact is not None:
+                        payload["contact"] = _contact_event_snapshot(contact)
+                    if org_payload is not None:
+                        payload["org"] = org_payload
+                    await events_publish(
+                        event_type,
+                        payload,
+                        org_id=org_id,
+                        event_id=f"{event_type}:{lead.id}:{tag}:{batch}",
+                    )
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "leads publish_lead_tag_events_failed org=%s leads=%s",
+            org_id,
+            [str(lead.id) for lead in leads],
         )
 
 

@@ -56,6 +56,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.events import bus as events_bus
 from src.app.core.events.conditions import evaluate_safe
+from src.app.core.events.event_catalog import LEAD_TAGGED, LEAD_UNTAGGED
 from src.app.core.workflows import data_access as _da
 from src.app.core.workflows import stop_rules
 from src.app.core.workflows.models import (
@@ -64,6 +65,11 @@ from src.app.core.workflows.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: ``end_reason`` of a "Lead tagged" run whose tag was removed. Not a stop
+#: rule (no ``stop:`` prefix), so the run doesn't count as enrolled and
+#: adding the tag back starts the nurture again.
+TAG_REMOVED_REASON = "tag_removed"
 
 
 async def _on_event(envelope: dict[str, Any]) -> None:
@@ -131,6 +137,8 @@ async def _on_event(envelope: dict[str, Any]) -> None:
                 contact_id=contact_id,
                 envelope=envelope,
             )
+            if event_type == LEAD_UNTAGGED:
+                await _end_runs_for_removed_tag(session, org_id=org_id, envelope=envelope)
             workflows = await _da.list_active_workflows_for_event(
                 session, org_id=org_id, event_type=event_type
             )
@@ -261,6 +269,46 @@ async def _maybe_start_run(
         trigger_payload=trigger_payload,
         entity=entity,
     )
+
+
+async def _end_runs_for_removed_tag(
+    session, *, org_id: uuid.UUID, envelope: dict[str, Any]
+) -> None:
+    """A tag left the person behind an open lead: end that lead's "Lead
+    tagged" runs whose trigger no longer matches any tag the person still
+    has. A run whose workflow also starts on another tag they kept goes
+    on. Commits."""
+    ref = stop_rules.entity_ref(LEAD_UNTAGGED, envelope)
+    if ref is None:
+        return
+    runs = await _da.list_active_lead_runs_for_trigger(
+        session, org_id=org_id, lead_id=ref[1], event_type=LEAD_TAGGED
+    )
+    if not runs:
+        return
+    remaining = (envelope.get("contact") or {}).get("tags") or []
+    payload = {k: v for k, v in envelope.items() if k not in ("event_type", "org_id")}
+    to_end = [
+        run_id
+        for run_id, workflow in runs
+        if not any(_trigger_conditions_match(workflow, {**payload, "tag": t}) for t in remaining)
+    ]
+    ended = await _da.end_runs_by_id(
+        session,
+        org_id=org_id,
+        run_ids=to_end,
+        end_reason=TAG_REMOVED_REASON,
+        now=datetime.now(UTC),
+    )
+    await session.commit()
+    if ended:
+        logger.info(
+            "workflows.tag_removed ended org=%s lead=%s tag=%s runs=%d",
+            org_id,
+            ref[1],
+            envelope.get("tag"),
+            len(ended),
+        )
 
 
 def _enrolment_lock_key(

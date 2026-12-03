@@ -235,6 +235,13 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     description: 'Lead moved to a lost pipeline stage.',
     waitable: false,
   },
+  {
+    type: 'lead.tagged',
+    label: 'Lead tagged',
+    description:
+      'An open lead was given a tag — picked when the lead was created, or added to the person later. Pick the tags under Conditions.',
+    waitable: false,
+  },
 
   // Contact lifecycle
   {

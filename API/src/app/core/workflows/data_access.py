@@ -34,7 +34,7 @@ from src.app.core.workflows.models import (
     WorkflowStepRunStatus,
     WorkflowVersion,
 )
-from src.app.core.workflows.stop_rules import STOP_REASON_PREFIX
+from src.app.core.workflows.stop_rules import ENTITY_LEAD, STOP_REASON_PREFIX
 
 # --- workflow reads ------------------------------------------------------
 
@@ -703,6 +703,57 @@ async def end_runs_for_stop_rule(
                 status=status,
                 outcome=outcome,
                 end_reason=f"{STOP_REASON_PREFIX}{rule_key}",
+                now=now,
+            )
+        )
+        .returning(WorkflowRun.id)
+        .execution_options(synchronize_session=False)
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def list_active_lead_runs_for_trigger(
+    session: AsyncSession, *, org_id: uuid.UUID, lead_id: uuid.UUID, event_type: str
+) -> list[tuple[uuid.UUID, Workflow]]:
+    """``(run id, workflow)`` for the lead's active and held runs of
+    workflows that start on ``event_type``. One query."""
+    stmt = select(WorkflowRun.id, Workflow).where(
+        WorkflowRun.org_id == org_id,
+        WorkflowRun.entity_type == ENTITY_LEAD,
+        WorkflowRun.entity_id == lead_id,
+        WorkflowRun.status.in_(ACTIVE_RUN_STATUSES),
+        WorkflowRun.workflow_id == Workflow.id,
+        Workflow.org_id == org_id,
+        Workflow.enabled_event_types.contains([event_type]),
+    )
+    return [(run_id, workflow) for run_id, workflow in (await session.execute(stmt)).all()]
+
+
+async def end_runs_by_id(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_ids: list[uuid.UUID],
+    end_reason: str,
+    now: datetime,
+) -> list[uuid.UUID]:
+    """Cancel these runs if they're still active or held (a run that
+    ended meanwhile is left alone). One statement; returns the ended
+    ids. Caller commits."""
+    if not run_ids:
+        return []
+    stmt = (
+        update(WorkflowRun)
+        .where(
+            WorkflowRun.org_id == org_id,
+            WorkflowRun.id.in_(run_ids),
+            WorkflowRun.status.in_(ACTIVE_RUN_STATUSES),
+        )
+        .values(
+            **_end_values(
+                status=WorkflowRunStatus.canceled,
+                outcome=WorkflowRunOutcome.canceled,
+                end_reason=end_reason,
                 now=now,
             )
         )

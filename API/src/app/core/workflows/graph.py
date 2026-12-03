@@ -21,7 +21,8 @@ Two tiers (``tasks/workflow-builder-contract`` D2), chosen by ``live``:
 Checks (per the Step-2 spec):
 
   1. Exactly one node of ``type='trigger'`` (the entry point).
-  2. Trigger node carries a non-empty ``config.event_type``.
+  2. Trigger node carries a non-empty ``config.event_type``; a live
+     "Lead tagged" trigger also names at least one tag.
   3. Every edge's ``source`` and ``target`` reference existing
      node ids.
   4. No cycles. Wait-for-event nodes are special-cased — their
@@ -62,6 +63,7 @@ from src.app.core.events.conditions import (
 from src.app.core.events.conditions import (
     validate as validate_conditions,
 )
+from src.app.core.events.event_catalog import LEAD_TAGGED
 from src.app.core.workflows import wait_timing
 from src.app.core.workflows.actions import get_spec
 from src.app.core.workflows.constants import (
@@ -123,6 +125,23 @@ def _check_wait_timing(node_id: str, config: dict[str, Any], key: str, *, live: 
 _GOAL_TYPE = "flow_control.goal"
 
 
+def _picks_tags(node: Any) -> bool:
+    """True when a trigger condition (at any depth) names at least one
+    tag — ``tag`` is / is any of a non-empty value."""
+    if not isinstance(node, dict):
+        return False
+    for key in ("all", "any"):
+        children = node.get(key)
+        if isinstance(children, list):
+            return any(_picks_tags(child) for child in children)
+    if node.get("path") != "tag":
+        return False
+    value = node.get("value")
+    if node.get("op") == "in":
+        return isinstance(value, list) and any(isinstance(v, str) and v for v in value)
+    return node.get("op") == "eq" and isinstance(value, str) and bool(value)
+
+
 def goal_node_id(graph: WorkflowGraph) -> str | None:
     """The id of the graph's Goal step, or ``None`` without one
     (``tasks/workflow-builder-contract`` D10: the server derives the
@@ -164,6 +183,14 @@ def validate_graph(graph: WorkflowGraph, *, live: bool = False) -> None:
     event_type = (trigger.config or {}).get("event_type")
     if not isinstance(event_type, str) or not event_type.strip():
         raise InvalidGraph(f"trigger node '{trigger.id}' missing non-empty config.event_type")
+
+    # --- 2b. "Lead tagged" names the tags it starts on (live tier) ----
+    if (
+        live
+        and event_type == LEAD_TAGGED
+        and not _picks_tags((trigger.config or {}).get("conditions"))
+    ):
+        raise InvalidGraph("'Lead tagged' needs at least one tag — add a Tag condition")
 
     # --- 3. Edges reference existing node ids ------------------------
     # (Pydantic already enforced this for source + target; we keep

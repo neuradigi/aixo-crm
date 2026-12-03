@@ -24,13 +24,15 @@ import {
   WorkflowReEnrollment,
   WorkflowsApiService,
 } from '../../workflows-api.service';
-import { StopRuleOption, stopRulesFor } from '../../stop-rules';
+import { DEFAULT_LEAD_STOP_RULES, StopRuleOption, stopRulesFor } from '../../stop-rules';
 import { CanvasNode, CanvasStateService } from '../canvas-state.service';
 import { conditionFieldsFor } from './condition-fields';
 import { EVENT_TYPES } from './editor-contract';
 
 /** Custom events publish on the bus as `custom.<event_key>`. */
 const CUSTOM_EVENT_PREFIX = 'custom.';
+
+const LEAD_TAGGED = 'lead.tagged';
 
 const RE_ENROLLMENT_OPTIONS: Array<{
   value: WorkflowReEnrollment;
@@ -209,8 +211,28 @@ export class TriggerEditorComponent {
       });
   }
 
+  /** "Lead tagged" starts on the tags the user picks. */
+  readonly isLeadTagged = computed(() => this.eventType() === LEAD_TAGGED);
+
   onEventTypeChange(value: string): void {
-    this.configChange.emit({ event_type: value });
+    const patch: Record<string, unknown> = { event_type: value };
+    // Start "Lead tagged" with an empty "Tag is any of" rule to fill in —
+    // it can't go live until it names a tag.
+    const current = this.conditions();
+    if (value === LEAD_TAGGED && (!current || Object.keys(current).length === 0)) {
+      patch['conditions'] = { all: [{ path: 'tag', op: 'in', value: [] }] };
+    }
+    this.configChange.emit(patch);
+    this.preTickLeadStopRules(value);
+  }
+
+  /** A lead trigger with no stop rules yet gets Won / Lost ticked (minus
+   *  any that equal the trigger). Only on picking the trigger, so an
+   *  untick sticks. */
+  private preTickLeadStopRules(eventType: string): void {
+    if (!eventType.startsWith('lead.') || this.state.stopRules().length > 0) return;
+    const allowed = new Set(stopRulesFor(eventType).map((rule) => rule.key));
+    this.state.setStopRules(DEFAULT_LEAD_STOP_RULES.filter((key) => allowed.has(key)));
   }
 
   onReEnrollmentChange(value: WorkflowReEnrollment): void {

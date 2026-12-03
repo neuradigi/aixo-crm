@@ -9,6 +9,15 @@
     />
     @if (eventType()) {
       <p class="text-[10px] text-muted mt-1">{{ selectedEventDescription() }}</p>
+      @if (isLeadTagged()) {
+        <p
+          class="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[10px] text-amber-700 dark:text-amber-300"
+        >
+          A tagged lead also enters any active workflow that starts on “Lead created”. To keep one
+          nurture per lead, add the condition <b>Tags given with this lead · is empty</b> to that
+          workflow.
+        </p>
+      }
     } @else {
       <p class="text-[10px] text-red-500 mt-1">Event type is required.</p>
     }

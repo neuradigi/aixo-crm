@@ -19,8 +19,9 @@ from tests.test_leads_log_update_tags import _contact_tags
 
 @pytest.fixture
 def published(monkeypatch):
-    """Capture tag events and `lead.created` payloads instead of publishing."""
-    events: dict[str, list[Any]] = {"tags": [], "lead_created": []}
+    """Capture tag events, `lead.created` payloads and lead tag events
+    instead of publishing."""
+    events: dict[str, list[Any]] = {"tags": [], "lead_created": [], "lead_tag": []}
 
     async def _tag(*, session, org_id, contact, event_type, tag, org_payload=None):
         events["tags"].append((event_type, tag))
@@ -31,6 +32,8 @@ def published(monkeypatch):
     async def _publish(event_type, payload, **_kwargs):
         if event_type == "lead.created":
             events["lead_created"].append(payload)
+        if event_type in ("lead.tagged", "lead.untagged"):
+            events["lead_tag"].append((event_type, payload["lead_id"], payload["tag"]))
 
     monkeypatch.setattr(contacts_service, "_publish_contact_tag_event", _tag)
     monkeypatch.setattr(contacts_service, "_publish_contact_updated", _updated)
@@ -135,3 +138,50 @@ async def test_more_than_32_tags_is_422_and_writes_nothing(layered_client, seede
     assert resp.status_code == 422, resp.text
     assert await _contact_tags(seeded_admin["org"].id, contact_id) == []
     assert published["lead_created"] == []
+
+
+# --- lead.tagged / lead.untagged (Step 5) ---------------------------------
+
+
+@pytest.mark.asyncio
+async def test_each_tag_given_with_a_new_lead_fires_lead_tagged_once(
+    layered_client, seeded_admin, published
+):
+    contact_id, headers = await _setup(layered_client, seeded_admin, "contacts.write")
+    resp = await _create(layered_client, headers, contact_id, ["Website Development", "VIP"])
+    lead_id = resp.json()["id"]
+    assert published["lead_tag"] == [
+        ("lead.tagged", lead_id, "Website Development"),
+        ("lead.tagged", lead_id, "VIP"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_tagging_the_person_tags_their_open_lead_only(
+    layered_client, seeded_admin, published
+):
+    contact_id, headers = await _setup(layered_client, seeded_admin, "contacts.write")
+    lead_id = (await _create(layered_client, headers, contact_id, None)).json()["id"]
+
+    added = await layered_client.post(
+        f"/api/v1/contacts/{contact_id}/tags", json={"add": ["SEO Services"]}, headers=headers
+    )
+    assert added.status_code == 200, added.text
+    removed = await layered_client.post(
+        f"/api/v1/contacts/{contact_id}/tags", json={"remove": ["SEO Services"]}, headers=headers
+    )
+    assert removed.status_code == 200, removed.text
+    assert published["lead_tag"] == [
+        ("lead.tagged", lead_id, "SEO Services"),
+        ("lead.untagged", lead_id, "SEO Services"),
+    ]
+
+    won = await layered_client.post(
+        f"/api/v1/leads/{lead_id}/move-stage", json={"to_stage": "won"}, headers=headers
+    )
+    assert won.status_code == 200, won.text
+    published["lead_tag"].clear()
+    await layered_client.post(
+        f"/api/v1/contacts/{contact_id}/tags", json={"add": ["Upsell"]}, headers=headers
+    )
+    assert published["lead_tag"] == []

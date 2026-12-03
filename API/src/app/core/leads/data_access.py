@@ -225,6 +225,20 @@ async def delete_scoring_rule_row(session: AsyncSession, rule: LeadScoringRule) 
 # --- Cross-module verifiers ---------------------------------------------
 
 
+async def list_active_leads_for_contacts(
+    session: AsyncSession, *, org_id: uuid.UUID, contact_ids: list[uuid.UUID]
+) -> list[Lead]:
+    """The org's open (``active``) leads of these contacts, one query."""
+    if not contact_ids:
+        return []
+    stmt = select(Lead).where(
+        Lead.org_id == org_id,
+        Lead.contact_id.in_(contact_ids),
+        Lead.status == LeadStatus.active,
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
 async def contact_exists_in_org(session: AsyncSession, contact_id: uuid.UUID) -> bool:
     """Narrow-column existence check used by the lead-create validator
     to reject out-of-org contact ids. The tenant ORM filter ensures

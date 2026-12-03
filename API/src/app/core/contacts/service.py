@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -1563,10 +1563,13 @@ async def publish_tag_delta(
     org_id: uuid.UUID,
     diffs: list[TagDiff],
     bulk_audit: dict[str, Any] | None = None,
+    skip_lead_ids: Collection[uuid.UUID] = (),
 ) -> None:
     """After the caller's commit: audit, then publish ``contact.updated``
     plus one ``contact.tag_added`` / ``contact.tag_removed`` per real
-    change, for every contact whose tags changed.
+    change, for every contact whose tags changed — then the matching
+    ``lead.tagged`` / ``lead.untagged`` on each of their open leads
+    (except ``skip_lead_ids``).
 
     Audit is one ``contacts.updated`` row per contact, or — when
     ``bulk_audit`` (a summary dict) is given — a single
@@ -1621,6 +1624,13 @@ async def publish_tag_delta(
                     tag=tag,
                     org_payload=org_payload,
                 )
+
+    # Leads import this module, so import them here.
+    from src.app.core.leads import service as leads_service
+
+    await leads_service.publish_lead_tag_changes(
+        session, org_id=org_id, diffs=changed, skip_lead_ids=skip_lead_ids
+    )
 
 
 async def apply_contact_tag_delta(

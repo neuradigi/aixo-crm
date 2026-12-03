@@ -52,6 +52,10 @@ LEAD_LOST = "lead.lost"
 LEAD_STALE_7D = "lead.stale_7d"
 LEAD_STALE_30D = "lead.stale_30d"
 LEAD_STALE_90D = "lead.stale_90d"
+# A tag given to an open lead — with the lead when it's created, or added
+# to the person later (one event per open lead). Tags live on the contact.
+LEAD_TAGGED = "lead.tagged"
+LEAD_UNTAGGED = "lead.untagged"
 
 CONTACT_CREATED = "contact.created"
 CONTACT_UPDATED = "contact.updated"
@@ -168,6 +172,8 @@ ALL_EVENTS: tuple[str, ...] = (
     LEAD_STALE_7D,
     LEAD_STALE_30D,
     LEAD_STALE_90D,
+    LEAD_TAGGED,
+    LEAD_UNTAGGED,
     CONTACT_CREATED,
     CONTACT_UPDATED,
     CONTACT_TAG_ADDED,
@@ -248,6 +254,11 @@ EVENT_DESCRIPTIONS: dict[str, str] = {
     LEAD_STALE_7D: "Lead has had no activity in 7 days.",
     LEAD_STALE_30D: "Lead has had no activity in 30 days.",
     LEAD_STALE_90D: "Lead has had no activity in 90 days.",
+    LEAD_TAGGED: (
+        "An open lead is given a tag — picked when the lead is created, or added "
+        "to the person later. Starts tag-specific nurtures."
+    ),
+    LEAD_UNTAGGED: "A tag is removed from the person behind an open lead.",
     CONTACT_CREATED: "A new contact is added to the CRM.",
     CONTACT_UPDATED: "Any editable contact field changes (name, phone, email, custom fields).",
     CONTACT_TAG_ADDED: "A tag was applied to a contact.",
@@ -272,8 +283,7 @@ EVENT_DESCRIPTIONS: dict[str, str] = {
     EMAIL_CLICKED: "Recipient clicked a tracked link in the email.",
     EMAIL_REPLIED: "Recipient replied to the conversation thread.",
     EMAIL_BOUNCED: (
-        "Hard/soft bounce report received (mailbox unknown, over-quota, "
-        "policy reject, etc.)."
+        "Hard/soft bounce report received (mailbox unknown, over-quota, policy reject, etc.)."
     ),
     WHATSAPP_MESSAGE_RECEIVED: "Inbound WhatsApp message from a contact.",
     WHATSAPP_MESSAGE_READ: (
@@ -363,6 +373,8 @@ __all__ = [
     "LEAD_STALE_7D",
     "LEAD_STALE_90D",
     "LEAD_STATUS_CHANGED",
+    "LEAD_TAGGED",
+    "LEAD_UNTAGGED",
     "LEAD_UPDATED",
     "MEETING_BOOKED",
     "NOTE_ADDED",

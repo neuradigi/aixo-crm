@@ -316,6 +316,82 @@ _register(
 )
 _register(
     CatalogEntry(
+        event_type="lead.tagged",
+        label="Lead tagged",
+        description=(
+            "An open lead is given a tag — picked when the lead is created "
+            "(form, Meta / Google / website form rules) or added to the person "
+            "later. One event per tag per open lead; the run is about that lead, "
+            "so lead stop rules apply."
+        ),
+        sample_payload={
+            "lead_id": "00000000-0000-0000-0000-000000000000",
+            "contact_id": "00000000-0000-0000-0000-000000000000",
+            "tag": "Website Development",
+            "source": "meta_ads",
+            "lead": {
+                "id": "00000000-0000-0000-0000-000000000000",
+                "source": "meta_ads",
+                "status": "active",
+                "pipeline_stage": "new",
+                "assigned_to_id": None,
+                "budget": None,
+                "attribution": {},
+            },
+            "contact": {
+                "id": "00000000-0000-0000-0000-000000000000",
+                "full_name": "Rahul Sharma",
+                "email": "rahul@example.com",
+                "phone": "+919876543210",
+                "tags": ["Website Development"],
+            },
+            "org": {
+                "id": "00000000-0000-0000-0000-000000000000",
+                "name": "Demo Workspace",
+                "slug": "demo-workspace",
+            },
+        },
+        condition_fields=(
+            FieldSpec(
+                path="tag",
+                label="Tag",
+                type=FieldType.enum,
+                group=GROUP_LEAD,
+                enum_resolver="contact_tags",
+                help_text="The tag that was given. Pick one or more with 'is any of'.",
+            ),
+            FieldSpec(
+                path="source",
+                label="Source",
+                type=FieldType.enum,
+                group=GROUP_LEAD,
+                enum_resolver="lead_sources",
+            ),
+            FieldSpec(
+                path="lead.pipeline_stage",
+                label="Stage",
+                type=FieldType.enum,
+                group=GROUP_LEAD,
+                enum_resolver="pipeline_stages",
+            ),
+            FieldSpec(
+                path="lead.assigned_to_id",
+                label="Assigned to",
+                type=FieldType.enum,
+                group=GROUP_LEAD,
+                enum_resolver="users",
+            ),
+            FieldSpec(
+                path="lead.budget",
+                label="Budget",
+                type=FieldType.currency,
+                group=GROUP_LEAD,
+            ),
+        ),
+    )
+)
+_register(
+    CatalogEntry(
         event_type="lead.assigned",
         label="Lead assigned",
         description=(
