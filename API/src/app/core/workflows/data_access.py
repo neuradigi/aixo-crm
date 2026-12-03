@@ -83,6 +83,18 @@ async def lock_org_enroll_links(session: AsyncSession, *, org_id: uuid.UUID) -> 
     )
 
 
+async def lock_enrolment(session: AsyncSession, *, workflow_id: uuid.UUID, key: str) -> None:
+    """Transaction-scoped advisory lock on one workflow's enrolment of
+    one record (``key`` is ``lead:<id>`` / ``contact:<id>`` /
+    ``event:<id>``). Two events for the same record then run the
+    re-enrolment check one after the other, so the second sees the
+    first's run. Released when the caller commits or rolls back."""
+    await session.execute(
+        sql_text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+        {"lock_key": f"workflow_enrolment:{workflow_id}:{key}"},
+    )
+
+
 async def list_active_workflow_graphs(
     session: AsyncSession, *, org_id: uuid.UUID
 ) -> list[tuple[uuid.UUID, str, dict]]:

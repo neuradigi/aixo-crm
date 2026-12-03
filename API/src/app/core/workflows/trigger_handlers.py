@@ -216,7 +216,11 @@ async def _maybe_start_run(
     A run started by a core ``lead.*`` / ``invoice.*`` event records
     that record (workflow-sequences Step 7); a lead-triggered
     workflow's "once" / "daily" rule then counts per lead, so a
-    person's second lead gets its own sequence (owner decision O1)."""
+    person's second lead gets its own sequence (owner decision O1).
+
+    The check and ``start_run``'s insert share one transaction under an
+    advisory lock on (workflow, record), so two events for the same
+    record arriving together enrol it once."""
     from src.app.core.workflows import engine
 
     entity = await _resolve_entity(
@@ -224,6 +228,67 @@ async def _maybe_start_run(
     )
     dedupe_entity = entity if entity and entity[0] == stop_rules.ENTITY_LEAD else None
 
+    lock_key = _enrolment_lock_key(dedupe_entity, contact_id, trigger_event_id)
+    if lock_key is not None:
+        await _da.lock_enrolment(session, workflow_id=workflow.id, key=lock_key)
+
+    refusal = await _enrolment_refusal(
+        session,
+        workflow=workflow,
+        contact_id=contact_id,
+        trigger_event_id=trigger_event_id,
+        dedupe_entity=dedupe_entity,
+    )
+    if refusal is not None:
+        logger.info(
+            "workflows._maybe_start_run %s workflow=%s contact=%s event_id=%s",
+            refusal,
+            workflow.id,
+            contact_id,
+            trigger_event_id,
+        )
+        # Release the lock now — the gate only read. Workflows match in
+        # no fixed order, so holding it while taking the next workflow's
+        # lock could deadlock with a concurrent event for the same record.
+        await session.commit()
+        return
+
+    await engine.start_run(
+        session,
+        workflow=workflow,
+        contact_id=contact_id,
+        trigger_event_id=trigger_event_id,
+        trigger_payload=trigger_payload,
+        entity=entity,
+    )
+
+
+def _enrolment_lock_key(
+    dedupe_entity: tuple[str, uuid.UUID] | None,
+    contact_id: uuid.UUID | None,
+    trigger_event_id: str | None,
+) -> str | None:
+    """The record the re-enrolment rule counts by — the lead for
+    lead-triggered workflows, else the contact; the event itself when
+    the run has neither (replay dedupe only)."""
+    if dedupe_entity is not None:
+        return f"{dedupe_entity[0]}:{dedupe_entity[1]}"
+    if contact_id is not None:
+        return f"contact:{contact_id}"
+    if trigger_event_id is not None:
+        return f"event:{trigger_event_id}"
+    return None
+
+
+async def _enrolment_refusal(
+    session,
+    *,
+    workflow: Workflow,
+    contact_id: uuid.UUID | None,
+    trigger_event_id: str | None,
+    dedupe_entity: tuple[str, uuid.UUID] | None,
+) -> str | None:
+    """Why this enrolment is refused, or None to start the run."""
     # 1) Idempotency on (workflow_id, trigger_event_id) — replays
     # of the same publish drop here. Wins over re-enrollment
     # because publishers usually re-publish on retries.
@@ -235,60 +300,33 @@ async def _maybe_start_run(
             trigger_event_id=trigger_event_id,
         )
         if existing is not None:
-            logger.info(
-                "workflows._maybe_start_run dedupe_replay workflow=%s event_id=%s",
-                workflow.id,
-                trigger_event_id,
-            )
-            return
+            return "dedupe_replay"
 
     # 2) Re-enrollment rule. Skipped entirely when contact_id is
     # None — workflows with no contact dimension (time.daily_tick)
-    # always create a fresh run.
-    if contact_id is not None:
-        rule = workflow.re_enrollment_rule
-        if rule == WorkflowReEnrollmentRule.once:
-            existing = await _da.find_existing_run(
-                session,
-                workflow_id=workflow.id,
-                contact_id=contact_id,
-                entity=dedupe_entity,
-            )
-            if existing is not None:
-                logger.info(
-                    "workflows._maybe_start_run dedupe_once workflow=%s contact=%s",
-                    workflow.id,
-                    contact_id,
-                )
-                return
-        elif rule == WorkflowReEnrollmentRule.daily:
-            today_utc_midnight = datetime.now(UTC).replace(
-                hour=0, minute=0, second=0, microsecond=0
-            )
-            existing = await _da.find_existing_run(
-                session,
-                workflow_id=workflow.id,
-                contact_id=contact_id,
-                since_started_at=today_utc_midnight,
-                entity=dedupe_entity,
-            )
-            if existing is not None:
-                logger.info(
-                    "workflows._maybe_start_run dedupe_daily workflow=%s contact=%s",
-                    workflow.id,
-                    contact_id,
-                )
-                return
-        # WorkflowReEnrollmentRule.never falls through to start_run.
-
-    await engine.start_run(
-        session,
-        workflow=workflow,
-        contact_id=contact_id,
-        trigger_event_id=trigger_event_id,
-        trigger_payload=trigger_payload,
-        entity=entity,
-    )
+    # always create a fresh run. `never` always enrols.
+    if contact_id is None:
+        return None
+    rule = workflow.re_enrollment_rule
+    if rule == WorkflowReEnrollmentRule.once:
+        existing = await _da.find_existing_run(
+            session,
+            workflow_id=workflow.id,
+            contact_id=contact_id,
+            entity=dedupe_entity,
+        )
+        return "dedupe_once" if existing is not None else None
+    if rule == WorkflowReEnrollmentRule.daily:
+        today_utc_midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        existing = await _da.find_existing_run(
+            session,
+            workflow_id=workflow.id,
+            contact_id=contact_id,
+            since_started_at=today_utc_midnight,
+            entity=dedupe_entity,
+        )
+        return "dedupe_daily" if existing is not None else None
+    return None
 
 
 async def _end_runs_for_stop_event(

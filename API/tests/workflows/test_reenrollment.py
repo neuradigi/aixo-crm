@@ -12,10 +12,13 @@ Plus:
 
   * Canceled prior runs never block re-enrollment (operator can
     re-enrol after cancellation).
+  * Two events for the same record arriving together enrol it once
+    (lead-tag-nurture Step 2 — advisory lock around check + insert).
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -41,6 +44,16 @@ from src.app.core.workflows.models import (
 )
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def _event_sessions_on_test_db(monkeypatch):
+    """``_on_event`` opens its own sessions; point them at the test DB
+    the fixtures seed, not the app database."""
+    from src.app.shared import db as shared_db
+    from tests.conftest import TestSession
+
+    monkeypatch.setattr(shared_db, "async_session", TestSession)
 
 
 @pytest_asyncio.fixture
@@ -327,3 +340,69 @@ async def test_find_existing_run_by_trigger_event_id_match(test_db, org_id):
     )
     assert hit is not None
     assert miss is None
+
+
+# ---------------------------------------------------------------------------
+# Concurrent events — the check + insert run under one advisory lock
+# ---------------------------------------------------------------------------
+
+
+async def _fire_together(org_id, contact_ids: list[uuid.UUID]) -> None:
+    """Publish one event per contact concurrently, with the re-enrolment
+    check slowed so every event would pass it before any run is inserted
+    if nothing serialised them."""
+    from src.app.core.workflows import engine as workflows_engine
+
+    real_find = workflows_da.find_existing_run
+
+    async def _slow_find(*args, **kwargs):
+        found = await real_find(*args, **kwargs)
+        await asyncio.sleep(0.2)
+        return found
+
+    with (
+        patch.object(workflows_engine, "_schedule_process_step"),
+        patch.object(workflows_da, "find_existing_run", _slow_find),
+    ):
+        await asyncio.gather(
+            *(
+                trigger_handlers._on_event(
+                    {
+                        "event_type": LEAD_CREATED,
+                        "org_id": org_id,
+                        "event_id": f"ev-{i}",
+                        "contact_id": str(contact_id),
+                    }
+                )
+                for i, contact_id in enumerate(contact_ids)
+            )
+        )
+
+
+async def test_concurrent_events_for_same_contact_enrol_once(test_db, org_id):
+    wf = await _seed_workflow(test_db, org_id=org_id, re_enroll=WorkflowReEnrollmentRule.once)
+    contact_id = await _make_contact(test_db, org_id=org_id)
+
+    await _fire_together(org_id, [contact_id, contact_id])
+
+    rows = (
+        (await test_db.execute(select(WorkflowRun).where(WorkflowRun.workflow_id == wf.id)))
+        .scalars()
+        .all()
+    )
+    assert len(rows) == 1
+
+
+async def test_concurrent_events_for_different_contacts_both_enrol(test_db, org_id):
+    wf = await _seed_workflow(test_db, org_id=org_id, re_enroll=WorkflowReEnrollmentRule.once)
+    first = await _make_contact(test_db, org_id=org_id)
+    second = await _make_contact(test_db, org_id=org_id)
+
+    await _fire_together(org_id, [first, second])
+
+    rows = (
+        (await test_db.execute(select(WorkflowRun).where(WorkflowRun.workflow_id == wf.id)))
+        .scalars()
+        .all()
+    )
+    assert {r.contact_id for r in rows} == {first, second}
