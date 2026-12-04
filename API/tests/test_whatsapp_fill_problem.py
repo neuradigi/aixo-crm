@@ -10,7 +10,10 @@ from __future__ import annotations
 import pytest
 
 from src.app.core.conversations.service import is_whatsapp_fillable
-from src.app.core.integrations.whatsapp.meta_variables import whatsapp_fill_problem
+from src.app.core.integrations.whatsapp.meta_variables import (
+    numbered_slots,
+    whatsapp_fill_problem,
+)
 
 
 def _problem(
@@ -112,3 +115,28 @@ def test_static_buttons_and_footer_fill():
         },
     ]
     assert _problem(components=components) is None
+
+
+# --- a workflow step maps numbered slots itself --------------------------------
+
+
+def test_numbered_slots_fill_when_the_sender_maps_them():
+    def problem(named_body, meta_slots=None):
+        return whatsapp_fill_problem(
+            named_body=named_body,
+            components=None,
+            header_type=None,
+            header_text=None,
+            meta_body_slots=meta_slots,
+            is_fillable=is_whatsapp_fillable,
+            numbered_ok=True,
+        )
+
+    assert problem("Hello {{1}}, welcome to {{2}}", meta_slots=2) is None
+    assert problem("Hello {{1}} and {{1}} again", meta_slots=1) is None
+    assert problem("Hello {{1}}", meta_slots=2) is not None
+
+
+def test_numbered_slots_are_listed_once_in_number_order():
+    assert numbered_slots("{{10}} {{ 2 }} {{1}} {{2}} {{contact.full_name}}") == ["1", "2", "10"]
+    assert numbered_slots(None) == []

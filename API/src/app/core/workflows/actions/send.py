@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, model_validator
 
@@ -98,6 +98,18 @@ class SendPhoneConfig(_SendConfig):
     recipient: Literal["contact.phone", "custom"]
 
 
+_SlotNumber = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,2}$")]
+_SlotValue = Annotated[str, Field(max_length=1024)]
+
+
+class SendWhatsAppConfig(SendPhoneConfig):
+    """WhatsApp also maps each numbered slot of its template (``{{1}}``)
+    to a value: text, ``{{contact.first_name}}``-style variables from
+    the run, or both."""
+
+    variables: dict[_SlotNumber, _SlotValue] = Field(default_factory=dict)
+
+
 #: The send steps with a template picker -> the channel they send on.
 SEND_STEP_CHANNELS: dict[str, str] = {
     "send.email": "email",
@@ -106,25 +118,34 @@ SEND_STEP_CHANNELS: dict[str, str] = {
 }
 
 
-def send_blocker(template, wa_row, channel: str) -> str | None:
+def send_blocker(template, wa_row, channel: str, variables: Any = None) -> str | None:
     """Why ``template`` can't go out on a ``channel`` send step, or
     ``None`` (D13). Like Update Status, the template must be of that
-    channel, published, turned on and — WhatsApp — Meta-approved; a
-    WhatsApp one also needs every parameter fillable, since the step
-    fills contact and company values only. Email and SMS steps also fill
-    the run's event values (task, invoice, appointment …), which Update
-    Status's email fill rule doesn't know, so that rule isn't applied.
+    channel, published, turned on and — WhatsApp — Meta-approved. A
+    WhatsApp one also needs every parameter filled: the step fills named
+    variables from the run's data and each numbered slot from
+    ``variables`` (the step's slot → value map), so a slot with no
+    value (``template_slot_unmapped``), a media header or a button that
+    takes a value blocks it. Email and SMS steps also fill the run's
+    event values (task, invoice, appointment …), which Update Status's
+    email fill rule doesn't know, so that rule isn't applied.
     ``wa_row`` is the WhatsApp template's extension row."""
     from src.app.core.conversations.models import ConversationChannel
     from src.app.core.conversations.template_send_service import (
         auto_send_blocker_for,
         template_unavailable_reason,
     )
+    from src.app.core.integrations.whatsapp.meta_variables import numbered_slots
 
     target = ConversationChannel(channel)
     reason = template_unavailable_reason(template, channels=(target,))
     if reason is None and target == ConversationChannel.whatsapp:
-        reason = auto_send_blocker_for(template, wa_row)
+        reason = auto_send_blocker_for(template, wa_row, step_fills=True)
+        mapped = variables if isinstance(variables, dict) else {}
+        if reason is None and any(
+            not str(mapped.get(slot) or "").strip() for slot in numbered_slots(template.body_text)
+        ):
+            reason = "template_slot_unmapped"
     return reason
 
 
@@ -372,7 +393,7 @@ async def _sendable_template(session, *, run, node: dict[str, Any], channel: str
         from src.app.core.integrations.whatsapp import data_access as wa_da
 
         wa_row = await wa_da.get_by_message_template_id(session, template.id, org_id=run.org_id)
-    blocker = send_blocker(template, wa_row, channel)
+    blocker = send_blocker(template, wa_row, channel, cfg.get("variables"))
     return (None, blocker) if blocker is not None else (template, None)
 
 
@@ -565,12 +586,11 @@ async def _send_whatsapp(session, *, run, step_run, node, context):
     if gated is not None:
         return gated
 
+    values = await _whatsapp_values(session, run=run, template=template, node=node, context=context)
     if _is_contact_number(run, context, recipient):
         return await _send_whatsapp_to_contact(
-            session, run=run, step_run=step_run, template=template
+            session, run=run, step_run=step_run, template=template, values=values
         )
-
-    rendered_body, _ = _render_template(template, context)
 
     try:
         adapter = await resolve_whatsapp_adapter(session)
@@ -579,14 +599,14 @@ async def _send_whatsapp(session, *, run, step_run, node, context):
 
     try:
         # Cloud API only delivers business-initiated messages as
-        # approved templates, so send the Meta template with the
-        # CRM named variables resolved into positional params.
+        # approved templates, so send the Meta template with its
+        # values as positional params.
         ref, rendered_body = await _send_whatsapp_cloud_template(
             session,
             adapter=adapter,
             run=run,
             template=template,
-            context=context,
+            values=values,
             recipient=recipient,
         )
     except Exception as exc:
@@ -601,11 +621,41 @@ async def _send_whatsapp(session, *, run, step_run, node, context):
     return _result_sent(getattr(ref, "channel_message_id", None), None, rendered_body)
 
 
-async def _send_whatsapp_to_contact(session, *, run, step_run, template):
+async def _whatsapp_values(session, *, run, template, node, context) -> dict[int, str]:
+    """One value per body slot of ``template``: named variables from the
+    run's data (contact, company, and the trigger's lead / appointment /
+    …), and each numbered slot from the step's map, rendered against the
+    same data. A blank value becomes the usual fallback, since Meta
+    refuses empty ones."""
+    from src.app.core.integrations.whatsapp.meta_variables import (
+        BLANK_VALUE_FALLBACK,
+        resolve_named_body_to_positional_params,
+    )
+    from src.app.core.templates.variables import resolve as render
+    from src.app.core.tenants import data_access as tenants_da
+
+    org = await tenants_da.get_organization_by_id(session, run.org_id)
+    org_data = (
+        {"name": org.name or "", "support_email": getattr(org, "support_email", "") or ""}
+        if org is not None
+        else {}
+    )
+    values = resolve_named_body_to_positional_params(
+        template.body_text, context.get("contact"), org_data, extra=context
+    )
+    scope = {**context, "org": org_data}
+    for slot, text in ((node.get("config") or {}).get("variables") or {}).items():
+        value = render(str(text), scope, autoescape=False).strip()
+        values[int(slot)] = value or BLANK_VALUE_FALLBACK
+    return values
+
+
+async def _send_whatsapp_to_contact(session, *, run, step_run, template, values):
     """Send through the contact's WhatsApp conversation, the way the
     inbox and the follow-up auto-send do: block list, approval, variables,
     a message row (so Meta's delivered / read / failed statuses land on
-    it), audit. The step records the message id for the run history."""
+    it), audit. ``values`` are the step's (:func:`_whatsapp_values`).
+    The step records the message id for the run history."""
     from src.app.core.conversations import service as conversations_service
     from src.app.core.conversations.adapters.whatsapp import WhatsAppNotConnected
     from src.app.core.conversations.exceptions import TemplateSendRejected
@@ -620,7 +670,7 @@ async def _send_whatsapp_to_contact(session, *, run, step_run, template):
             conversation_id=conversation.id,
             user_id=None,
             template_id=template.id,
-            variables={},
+            variables={str(slot): value for slot, value in values.items()},
             extra_payload={
                 "author": "workflow",
                 "workflow_id": str(run.workflow_id),
@@ -645,37 +695,25 @@ async def _send_whatsapp_to_contact(session, *, run, step_run, template):
     return result
 
 
-async def _send_whatsapp_cloud_template(session, *, adapter, run, template, context, recipient):
-    """Send an approved central WA template through the Cloud API.
-    Returns ``(ref, preview)`` where ``preview`` is the Meta body with
-    the positional params substituted."""
-    from src.app.core.integrations.whatsapp.meta_variables import (
-        resolve_named_body_to_positional_params,
-    )
+async def _send_whatsapp_cloud_template(session, *, adapter, run, template, values, recipient):
+    """Send an approved central WA template through the Cloud API with
+    the step's ``values`` (:func:`_whatsapp_values`). Returns
+    ``(ref, preview)`` where ``preview`` is the Meta body with the
+    positional params substituted."""
     from src.app.core.templates.service import ensure_wa_extension_row
-    from src.app.core.tenants import data_access as tenants_da
 
     wa_template = await ensure_wa_extension_row(session, template=template)
-    org = await tenants_da.get_organization_by_id(session, run.org_id)
-    org_data = (
-        {"name": org.name or "", "support_email": getattr(org, "support_email", "") or ""}
-        if org is not None
-        else None
-    )
-    variables = resolve_named_body_to_positional_params(
-        template.body_text, context.get("contact"), org_data
-    )
     ref = await adapter.send_template(
         org_id=run.org_id,
         external_id=recipient,
         template_name=wa_template.name,
         language=wa_template.language,
-        variables=variables,
+        variables=values,
         header_type=wa_template.header_type,
         header_text=wa_template.header_text,
     )
     preview = wa_template.body or f"[template: {wa_template.name}]"
-    for idx, val in variables.items():
+    for idx, val in values.items():
         preview = preview.replace("{{" + str(idx) + "}}", val)
     return ref, preview
 
@@ -811,7 +849,7 @@ def register() -> None:
     from src.app.core.conversations.models import ConversationChannel
 
     register_action("send.email", lambda: _send_email, config_model=SendEmailConfig)
-    register_action("send.whatsapp", lambda: _send_whatsapp, config_model=SendPhoneConfig)
+    register_action("send.whatsapp", lambda: _send_whatsapp, config_model=SendWhatsAppConfig)
     register_action(
         "send.sms",
         lambda: _make_adapter_send("sms", ConversationChannel.sms),

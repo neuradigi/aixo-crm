@@ -108,6 +108,9 @@ export interface TemplateRead {
    *  "ready". `auto_send_blocker` is the reason code when not ready. */
   auto_send_ready?: boolean | null;
   auto_send_blocker?: string | null;
+  /** Why a workflow WhatsApp step can't send it (a media header or a
+   *  button value) — the step maps `{{n}}` slots itself. WhatsApp only. */
+  workflow_send_blocker?: string | null;
   external_provider_id: string | null;
   current_version: number;
   created_by_user_id: string | null;

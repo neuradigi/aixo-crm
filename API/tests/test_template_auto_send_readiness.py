@@ -52,6 +52,8 @@ def _wa_row(**overrides):
         category="MARKETING",
         variable_count=0,
         rejection_reason=None,
+        quality_score=None,
+        quality_updated_at=None,
     )
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -117,6 +119,10 @@ async def test_list_attaches_readiness_from_the_joined_row_with_no_extra_query(m
     assert media_wa.auto_send_ready is False
     assert invoice_email.auto_send_blocker == "template_needs_values"
     assert (sms.auto_send_ready, sms.auto_send_blocker) == (None, None)
+    # A workflow step maps numbered slots itself; a media header still blocks it.
+    assert numbered_wa.workflow_send_blocker is None
+    assert media_wa.workflow_send_blocker == "template_needs_values"
+    assert (invoice_email.workflow_send_blocker, sms.workflow_send_blocker) == (None, None)
 
 
 # --- single read -------------------------------------------------------------
@@ -155,6 +161,7 @@ async def test_single_read_of_an_email_template_needs_no_query():
 
 
 def test_readiness_is_output_only():
-    assert {"auto_send_ready", "auto_send_blocker"} <= set(TemplateRead.model_fields)
+    fields = {"auto_send_ready", "auto_send_blocker", "workflow_send_blocker"}
+    assert fields <= set(TemplateRead.model_fields)
     for schema in (TemplateCreate, TemplateUpdate):
-        assert not {"auto_send_ready", "auto_send_blocker"} & set(schema.model_fields)
+        assert not fields & set(schema.model_fields)

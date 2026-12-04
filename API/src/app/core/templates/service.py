@@ -371,9 +371,16 @@ async def _upsert_wa_extension(
 def _attach_auto_send(template: MessageTemplate, wa_row: WhatsAppTemplate | None) -> None:
     """Set the transient ``auto_send_ready`` / ``auto_send_blocker`` read
     fields: can this template go out with no typed-in values (follow-up
-    auto-send)? Both stay None on channels auto-send doesn't use."""
+    auto-send)? Both stay None on channels auto-send doesn't use. Also
+    ``workflow_send_blocker``: what stops a workflow WhatsApp step,
+    which fills more (WhatsApp only)."""
     from src.app.core.conversations.template_send_service import auto_send_blocker_for
 
+    template.workflow_send_blocker = (
+        auto_send_blocker_for(template, wa_row, step_fills=True)
+        if template.channel == ConversationChannel.whatsapp
+        else None
+    )
     if template.channel not in (ConversationChannel.whatsapp, ConversationChannel.email):
         template.auto_send_ready = None
         template.auto_send_blocker = None

@@ -68,7 +68,12 @@ def step(monkeypatch):
         "src.app.core.conversations.adapters.whatsapp.resolve_whatsapp_adapter",
         AsyncMock(return_value=object()),
     )
+    monkeypatch.setattr(
+        "src.app.core.tenants.data_access.get_organization_by_id",
+        AsyncMock(return_value=SimpleNamespace(name="Neuradigi", support_email="")),
+    )
     seen["direct"] = direct
+    seen["template"] = template
     return seen
 
 
@@ -79,12 +84,13 @@ def _recipient(monkeypatch, value: str) -> None:
     monkeypatch.setattr(send_module, "_resolve_recipient_or_skip", _resolve)
 
 
-async def _run_step(contact_phone: str = _PHONE):
+async def _run_step(contact_phone: str = _PHONE, *, variables=None, context=None):
     run = SimpleNamespace(id=uuid.uuid4(), org_id=uuid.uuid4(), workflow_id=uuid.uuid4())
     run.contact_id = uuid.uuid4()
     step_run = SimpleNamespace(id=uuid.uuid4(), payload={"template_id": "t"})
-    node = {"id": "wa1", "type": "send.whatsapp", "config": {"recipient": "contact.phone"}}
-    context = {"contact": {"phone": contact_phone}}
+    config = {"recipient": "contact.phone", "variables": variables or {}}
+    node = {"id": "wa1", "type": "send.whatsapp", "config": config}
+    context = {**(context or {}), "contact": {"phone": contact_phone, "first_name": "Ravi"}}
     result = await send_module._send_whatsapp(
         object(), run=run, step_run=step_run, node=node, context=context
     )
@@ -118,6 +124,25 @@ async def test_send_to_another_number_keeps_the_direct_path(step, monkeypatch):
     assert result.output["channel_message_id"] == "wamid.2"
     assert "template_send" not in step
     assert "message_id" not in step_run.payload
+
+
+async def test_numbered_slots_are_filled_from_the_steps_map(step, monkeypatch):
+    _recipient(monkeypatch, "+919876543210")
+    step["template"].body_text = "Hi {{1}}, see you {{2}} ({{3}})"
+    variables = {
+        "1": "{{contact.first_name}}",
+        "2": "on {{appointment.scheduled_at}}",
+        "3": "{{appointment.location}}",
+    }
+    await _run_step(variables=variables, context={"appointment": {"scheduled_at": "5 Dec"}})
+    assert step["template_send"]["variables"] == {"1": "Ravi", "2": "on 5 Dec", "3": "Customer"}
+
+
+async def test_named_variables_are_filled_from_the_runs_data(step, monkeypatch):
+    _recipient(monkeypatch, "+14155550123")  # the direct path fills the same way
+    step["template"].body_text = "Your lead is {{lead.status}} with {{org.name}}"
+    await _run_step(context={"lead": {"status": "new"}})
+    assert step["direct"].await_args.kwargs["values"] == {1: "new", 2: "Neuradigi"}
 
 
 async def test_template_send_refusal_is_a_skip(step, monkeypatch):

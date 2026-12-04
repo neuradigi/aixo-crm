@@ -196,7 +196,9 @@ _SEND_BLOCKERS = {
     "template_unavailable": "the template isn't published or is turned off",
     "template_wrong_channel": "that template is for another channel",
     "template_not_approved": "that WhatsApp template isn't approved by Meta",
-    "template_needs_values": "that template has values only a person can fill in",
+    "template_needs_values": (
+        "that template has a media header or a button value a workflow can't fill"
+    ),
 }
 
 
@@ -222,7 +224,9 @@ async def _check_send_templates(
     by_id = {template.id: (template, wa_row) for template, wa_row in rows}
     for node, channel, template_id in picks:
         template, wa_row = by_id.get(template_id, (None, None))
-        blocker = send_blocker(template, wa_row, channel)
+        blocker = send_blocker(template, wa_row, channel, node.config.get("variables"))
+        if blocker == "template_slot_unmapped":
+            raise _bad_setting(node, "variables", "give every {{n}} in the template a value")
         if blocker is not None:
             raise _bad_setting(node, "template_id", _SEND_BLOCKERS.get(blocker, blocker))
 

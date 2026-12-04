@@ -245,6 +245,10 @@ class TemplateRead(ORMModel):
     # reason code when not ready (e.g. ``template_needs_values``).
     auto_send_ready: bool | None = None
     auto_send_blocker: str | None = None
+    # Why a workflow WhatsApp step can't send it — the step maps numbered
+    # slots and fills named variables from the run, so only a media
+    # header or a button value blocks. None on other channels.
+    workflow_send_blocker: str | None = None
     external_provider_id: str | None
     current_version: int
     created_by_user_id: uuid.UUID | None

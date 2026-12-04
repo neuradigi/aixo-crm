@@ -56,12 +56,13 @@ async def _template(
     status: TemplateInternalStatus = TemplateInternalStatus.published,
     active: bool = True,
     external: TemplateExternalStatus = TemplateExternalStatus.n_a,
+    body: str = "Hi {{contact.full_name}}",
 ) -> uuid.UUID:
     template = MessageTemplate(
         org_id=org_id,
         channel=channel,
         name=f"tpl-{uuid.uuid4().hex[:6]}",
-        body_text="Hi {{contact.full_name}}",
+        body_text=body,
         internal_status=status,
         is_active=active,
         external_status=external,
@@ -85,6 +86,9 @@ _ID = str(uuid.uuid4())
         ("send.email", {"template_id": _ID, "recipient": "contact.email", "track_opens": True}),
         ("send.sms", {"template_id": _ID, "recipient": "contact.email"}),
         ("send.whatsapp", {"template_id": "{{trigger_payload.template}}"}),
+        ("send.whatsapp", {"template_id": _ID, "variables": {"name": "{{contact.full_name}}"}}),
+        ("send.whatsapp", {"template_id": _ID, "variables": {"0": "x"}}),
+        ("send.sms", {"template_id": _ID, "variables": {"1": "x"}}),
     ],
 )
 async def test_send_settings_the_engine_doesnt_read_are_refused(node_type, config):
@@ -132,6 +136,31 @@ async def test_going_live_needs_a_template_the_step_can_send(test_db):
         with pytest.raises(InvalidGraph) as exc:
             await go_live(node_type, template_id)
         assert problem in exc.value.reason
+
+
+async def test_a_whatsapp_template_with_numbered_slots_goes_live_once_each_has_a_value(test_db):
+    org_id, _ = await _make_org()
+    approved = TemplateExternalStatus.approved
+    numbered = await _template(
+        test_db, org_id, ConversationChannel.whatsapp, external=approved, body="Hi {{1}}, {{2}}"
+    )
+    lead_var = await _template(
+        test_db, org_id, ConversationChannel.whatsapp, external=approved, body="{{lead.status}}"
+    )
+
+    async def go_live(template_id: uuid.UUID, variables: dict | None = None) -> None:
+        config = {"template_id": str(template_id), "recipient": "contact.phone"}
+        if variables is not None:
+            config["variables"] = variables
+        graph = _graph("send.whatsapp", config)
+        await validate_graph_with_db(test_db, org_id=org_id, graph=graph, live=True)
+
+    await go_live(numbered, {"1": "{{contact.first_name}}", "2": "see you soon"})
+    await go_live(lead_var)
+    for variables in (None, {"1": "{{contact.first_name}}"}, {"1": "x", "2": "  "}):
+        with pytest.raises(InvalidGraph) as exc:
+            await go_live(numbered, variables)
+        assert "variables: give every {{n}} in the template a value" in exc.value.reason
 
 
 # --- sending: re-checked every time ------------------------------------------------

@@ -51,7 +51,11 @@ _VAR_RE = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_.]*)\s*\}\}")
 
 # A numbered slot (``{{1}}``) in a body. No nested quantifiers, so a
 # crafted body can't make it backtrack.
-_NUMBERED_SLOT_RE = re.compile(r"\{\{\s*\d+\s*\}\}")
+_NUMBERED_SLOT_RE = re.compile(r"\{\{\s*(\d+)\s*\}\}")
+
+# What a send puts in a slot whose value comes out blank — Meta refuses
+# an empty parameter.
+BLANK_VALUE_FALLBACK = "Customer"
 
 # Template parts a send can fill with no one typing a value: anything
 # else (carousel, limited-time offer…) carries its own parameters.
@@ -255,14 +259,16 @@ def resolve_named_body_to_positional_params(
     contact_data: dict[str, Any] | None,
     org_data: dict[str, Any] | None,
     *,
-    fallback: str = "Customer",
+    fallback: str = BLANK_VALUE_FALLBACK,
+    extra: dict[str, Any] | None = None,
 ) -> dict[int, str]:
     """Convert a CRM named body into Meta positional params.
 
     Given the operator-authored body (with ``{{contact.full_name}}``
     style variables), a flat contact dict, and a flat org dict, return
     ``{1: "Ajay", 2: "..."}`` — one entry per positional slot in the
-    order the variables first appear.
+    order the variables first appear. ``extra`` adds more namespaces
+    (a workflow run's ``lead``, ``appointment``…).
 
     Blank resolutions fall back to ``fallback`` because Meta rejects
     empty positional params outright.
@@ -274,6 +280,7 @@ def resolve_named_body_to_positional_params(
     if not param_names:
         return {}
     context: dict[str, Any] = {
+        **(extra or {}),
         "contact": contact_data or {},
         "org": org_data or {},
     }
@@ -285,6 +292,13 @@ def resolve_named_body_to_positional_params(
     return resolved
 
 
+def numbered_slots(body: str | None) -> list[str]:
+    """The numbered slots (``{{1}}``, ``{{2}}``) in ``body``, unique and
+    in number order: ``["1", "2"]``."""
+    found = {match.group(1) for match in _NUMBERED_SLOT_RE.finditer(body or "")}
+    return sorted(found, key=int)
+
+
 def whatsapp_fill_problem(
     *,
     named_body: str,
@@ -293,6 +307,7 @@ def whatsapp_fill_problem(
     header_text: str | None,
     meta_body_slots: int | None,
     is_fillable: Callable[[str], bool],
+    numbered_ok: bool = False,
 ) -> str | None:
     """Why a WhatsApp template can't be sent with every parameter filled
     automatically, or None when it can.
@@ -303,18 +318,21 @@ def whatsapp_fill_problem(
     variable ``is_fillable`` rejects, a media header, a header variable,
     a button that takes a parameter, or any component beyond header /
     body / footer / buttons each leave Meta short of a value.
+    ``numbered_ok`` — the sender maps each numbered slot to a value
+    itself (a workflow send step), so those don't count.
 
     ``components`` is Meta's stored copy when known, else the authored
     one; ``meta_body_slots`` is the number of body slots Meta's copy has
     (None when Meta's copy isn't known) and must match the named body.
     """
-    if _NUMBERED_SLOT_RE.search(named_body):
+    numbered = numbered_slots(named_body)
+    if numbered and not numbered_ok:
         return "numbered body slot"
     _, names = convert_to_positional(named_body)
     for name in names:
         if not is_fillable(name):
             return f"variable {name!r} is not filled automatically"
-    if meta_body_slots is not None and meta_body_slots != len(names):
+    if meta_body_slots is not None and meta_body_slots != len(names) + len(numbered):
         return "Meta's copy expects a different number of body values"
     if header_type and header_type.upper() != "TEXT":
         return "media header"
@@ -344,9 +362,11 @@ def whatsapp_fill_problem(
 
 
 __all__ = [
+    "BLANK_VALUE_FALLBACK",
     "convert_all_components",
     "convert_to_positional",
     "extract_named_body",
+    "numbered_slots",
     "resolve_named_body_to_positional_params",
     "sample_examples",
     "whatsapp_fill_problem",

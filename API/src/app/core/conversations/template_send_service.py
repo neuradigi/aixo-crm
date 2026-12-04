@@ -121,11 +121,21 @@ def template_unavailable_reason(
     return None
 
 
-def _fill_reason(template: MessageTemplate, wa_row: WhatsAppTemplate | None) -> str | None:
+def _any_variable(_path: str) -> bool:
+    return True
+
+
+def _fill_reason(
+    template: MessageTemplate, wa_row: WhatsAppTemplate | None, *, step_fills: bool = False
+) -> str | None:
     """``template_needs_values`` when a send with no typed-in values
     can't fill every parameter of ``template``, else None. ``wa_row`` is
     its WhatsApp extension (None for email, or when it has none);
-    WhatsApp reads Meta's stored copy on it once a sync has one."""
+    WhatsApp reads Meta's stored copy on it once a sync has one.
+    ``step_fills`` — a workflow send step: it maps each numbered slot
+    itself and fills named variables from the run's data, so only a
+    media header, a header variable or a button that takes a value
+    still needs one."""
     if template.channel == ConversationChannel.email:
         unfillable = templates_render.unfillable_email_paths(template)
         return TEMPLATE_NEEDS_VALUES if unfillable else None
@@ -140,7 +150,8 @@ def _fill_reason(template: MessageTemplate, wa_row: WhatsAppTemplate | None) -> 
         header_type=wa_row.header_type if wa_row else None,
         header_text=wa_row.header_text if wa_row else None,
         meta_body_slots=wa_row.variable_count if meta_known else None,
-        is_fillable=conversations_service.is_whatsapp_fillable,
+        is_fillable=_any_variable if step_fills else conversations_service.is_whatsapp_fillable,
+        numbered_ok=step_fills,
     )
     return TEMPLATE_NEEDS_VALUES if problem is not None else None
 
@@ -160,15 +171,19 @@ async def template_fill_reason(
 
 
 def auto_send_blocker_for(
-    template: MessageTemplate | None, wa_row: WhatsAppTemplate | None
+    template: MessageTemplate | None,
+    wa_row: WhatsAppTemplate | None,
+    *,
+    step_fills: bool = False,
 ) -> str | None:
     """Why ``template`` can't be sent with no typed-in values right now,
     or None — :func:`template_unavailable_reason` plus the fill rule,
-    for a caller that already holds the WhatsApp extension row."""
+    for a caller that already holds the WhatsApp extension row.
+    ``step_fills`` as in :func:`_fill_reason`."""
     unavailable = template_unavailable_reason(template)
     if unavailable is not None or template is None:
         return unavailable or "template_unavailable"
-    return _fill_reason(template, wa_row)
+    return _fill_reason(template, wa_row, step_fills=step_fills)
 
 
 async def auto_send_blocker(

@@ -32,10 +32,12 @@ const TEMPLATE_PAGE = 200;
 /**
  * Template picker for a send step — the templates the engine's
  * `send_blocker` lets through (D13): the step's channel, published and
- * turned on, and for WhatsApp Meta-approved with every value fillable
- * (one that needs typed-in values is listed but can't be picked). A
+ * turned on, and for WhatsApp Meta-approved with no media header or
+ * button value the step can't fill (listed but can't be picked). A
  * saved template that's no longer among them is named, and
- * `unusableChange` tells the editor so the step can't go live.
+ * `unusableChange` tells the editor so the step can't go live;
+ * `pickedChange` hands the editor the picked template (its `{{n}}`
+ * slots get values there).
  */
 @Component({
   selector: 'app-send-template-picker',
@@ -65,7 +67,7 @@ const TEMPLATE_PAGE = 200;
       @if (unusable()) {
         <p class="mt-1 text-[10px] text-amber-600 dark:text-amber-400">
           The picked template can't be sent any more — it was archived, turned off, lost its
-          approval or needs typed-in values. Pick another.
+          approval or has a header or button a workflow can't fill. Pick another.
         </p>
       }
     } @else {
@@ -80,6 +82,7 @@ export class SendTemplatePickerComponent {
   readonly value = input<string>('');
   readonly valueChange = output<string>();
   readonly unusableChange = output<boolean>();
+  readonly pickedChange = output<TemplateRead | null>();
 
   readonly channelLabel = computed(() => CHANNEL_LABELS[this.channel()]);
 
@@ -114,7 +117,7 @@ export class SendTemplatePickerComponent {
           value: t.id,
           label: whatsapp ? `${t.name} · ${t.language}` : t.name,
           description: needsValues
-            ? 'Has values only a person can fill in'
+            ? "Has a header or button a workflow can't fill"
             : (t.subject ?? undefined),
           disabled: needsValues,
         };
@@ -129,11 +132,19 @@ export class SendTemplatePickerComponent {
     return !!id && !!options && !options.some((o) => o.value === id && !o.disabled);
   });
 
+  /** The saved template while it's one the step can send, else `null`. */
+  private readonly picked = computed<TemplateRead | null>(() => {
+    const id = this.value();
+    if (!id || this.unusable()) return null;
+    return this.templates()?.find((t) => t.id === id) ?? null;
+  });
+
   constructor() {
     effect(() => this.unusableChange.emit(this.unusable()));
+    effect(() => this.pickedChange.emit(this.picked()));
   }
 
   private needsValues(template: TemplateRead): boolean {
-    return template.auto_send_blocker === 'template_needs_values';
+    return template.workflow_send_blocker === 'template_needs_values';
   }
 }

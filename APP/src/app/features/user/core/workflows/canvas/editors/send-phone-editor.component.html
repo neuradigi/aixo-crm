@@ -6,6 +6,7 @@
       [value]="state().templateId"
       (valueChange)="onTemplateChange($event)"
       (unusableChange)="templateUnusable.set($event)"
+      (pickedChange)="pickedTemplate.set($event)"
     />
     @if (!state().templateId) {
       <p class="mt-1 text-[10px] text-red-500">Template is required.</p>
@@ -16,6 +17,46 @@
       </p>
     }
   </div>
+
+  @if (slots().length > 0) {
+    <div>
+      <span class="mb-1 block text-[11px] font-medium text-muted">Template values</span>
+      <p class="mb-1.5 text-[10px] text-muted">
+        What each numbered value in the template says — text, a variable, or both.
+      </p>
+      <div class="space-y-1.5">
+        @for (slot of slots(); track slot) {
+          <div>
+            <div class="flex items-center gap-1.5">
+              <span class="w-10 flex-shrink-0 font-mono text-[11px] text-muted">{{
+                slotLabel(slot)
+              }}</span>
+              <input
+                #slotInput
+                type="text"
+                maxlength="1024"
+                [value]="slotValue(slot)"
+                (input)="onSlotChange(slot, $any($event.target).value)"
+                (focus)="onSlotFocus(slot, slotInput)"
+                [placeholder]="slotPlaceholder"
+                [attr.aria-label]="'Value for ' + slotLabel(slot)"
+                class="min-w-0 flex-1 rounded border px-2 py-1.5 text-xs focus:outline-none"
+                [class.border-accent]="activeSlot() === slot"
+                [class.border-subtle]="activeSlot() !== slot"
+              />
+            </div>
+            @if (!slotValue(slot).trim()) {
+              <p class="ml-11 mt-0.5 text-[10px] text-red-500">Value is required.</p>
+            }
+          </div>
+        }
+      </div>
+      <p class="mb-1 mt-2 text-[10px] text-muted">
+        Click a variable to add it to {{ slotLabel(activeSlot() || slots()[0]) }}.
+      </p>
+      <app-variable-picker [eventType]="eventType()" (insert)="insertVariable($event)" />
+    </div>
+  }
 
   <div>
     <span class="mb-1 block text-[11px] font-medium text-muted">Recipient phone</span>
