@@ -70,7 +70,11 @@ def step(monkeypatch):
     )
     monkeypatch.setattr(
         "src.app.core.tenants.data_access.get_organization_by_id",
-        AsyncMock(return_value=SimpleNamespace(name="Neuradigi", support_email="")),
+        AsyncMock(
+            return_value=SimpleNamespace(
+                name="Neuradigi", support_email="", timezone="Asia/Kolkata"
+            )
+        ),
     )
     seen["direct"] = direct
     seen["template"] = template
@@ -84,11 +88,15 @@ def _recipient(monkeypatch, value: str) -> None:
     monkeypatch.setattr(send_module, "_resolve_recipient_or_skip", _resolve)
 
 
-async def _run_step(contact_phone: str = _PHONE, *, variables=None, context=None):
+async def _run_step(contact_phone: str = _PHONE, *, variables=None, fallbacks=None, context=None):
     run = SimpleNamespace(id=uuid.uuid4(), org_id=uuid.uuid4(), workflow_id=uuid.uuid4())
     run.contact_id = uuid.uuid4()
     step_run = SimpleNamespace(id=uuid.uuid4(), payload={"template_id": "t"})
-    config = {"recipient": "contact.phone", "variables": variables or {}}
+    config = {
+        "recipient": "contact.phone",
+        "variables": variables or {},
+        "fallbacks": fallbacks or {},
+    }
     node = {"id": "wa1", "type": "send.whatsapp", "config": config}
     context = {**(context or {}), "contact": {"phone": contact_phone, "first_name": "Ravi"}}
     result = await send_module._send_whatsapp(
@@ -128,14 +136,40 @@ async def test_send_to_another_number_keeps_the_direct_path(step, monkeypatch):
 
 async def test_numbered_slots_are_filled_from_the_steps_map(step, monkeypatch):
     _recipient(monkeypatch, "+919876543210")
-    step["template"].body_text = "Hi {{1}}, see you {{2}} ({{3}})"
+    step["template"].body_text = "Hi {{1}}, see you {{2}} at {{3}} ({{4}}, {{5}})"
     variables = {
         "1": "{{contact.first_name}}",
-        "2": "on {{appointment.scheduled_at}}",
-        "3": "{{appointment.location}}",
+        "2": "on {{appointment.date}}",
+        "3": "{{appointment.time}}",
+        "4": "{{appointment.location}}",
+        "5": "{{appointment.title}}",
     }
-    await _run_step(variables=variables, context={"appointment": {"scheduled_at": "5 Dec"}})
-    assert step["template_send"]["variables"] == {"1": "Ravi", "2": "on 5 Dec", "3": "Customer"}
+    appointment = {"scheduled_at": "2026-12-05T05:00:00+00:00"}  # 10:30 in Kolkata
+    await _run_step(
+        variables=variables, fallbacks={"4": "our showroom"}, context={"appointment": appointment}
+    )
+    assert step["template_send"]["variables"] == {
+        "1": "Ravi",
+        "2": "on Sat, 5 Dec 2026",
+        "3": "10:30 AM",
+        "4": "our showroom",
+        "5": "Customer",
+    }
+
+
+async def test_the_lead_owner_is_looked_up_when_a_value_uses_them(step, monkeypatch):
+    _recipient(monkeypatch, "+919876543210")
+    step["template"].body_text = "{{1}} will call you"
+    owner = SimpleNamespace(full_name="Priya Sharma", phone="+919000000001")
+    lookup = AsyncMock(return_value=owner)
+    monkeypatch.setattr("src.app.core.users.service.get_user_by_uuid", lookup)
+    lead = {"assigned_to_id": str(uuid.uuid4())}
+    await _run_step(
+        variables={"1": "{{lead.owner_name}} ({{lead.owner_phone}})"}, context={"lead": lead}
+    )
+    assert step["template_send"]["variables"] == {"1": "Priya Sharma (+919000000001)"}
+    await _run_step(variables={"1": "{{contact.first_name}}"}, context={"lead": lead})
+    lookup.assert_awaited_once()
 
 
 async def test_named_variables_are_filled_from_the_runs_data(step, monkeypatch):

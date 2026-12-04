@@ -100,14 +100,17 @@ class SendPhoneConfig(_SendConfig):
 
 _SlotNumber = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,2}$")]
 _SlotValue = Annotated[str, Field(max_length=1024)]
+_SlotFallback = Annotated[str, Field(max_length=255)]
 
 
 class SendWhatsAppConfig(SendPhoneConfig):
     """WhatsApp also maps each numbered slot of its template (``{{1}}``)
     to a value: text, ``{{contact.first_name}}``-style variables from
-    the run, or both."""
+    the run, or both — and optionally what to send when it comes out
+    empty (``fallbacks``)."""
 
     variables: dict[_SlotNumber, _SlotValue] = Field(default_factory=dict)
+    fallbacks: dict[_SlotNumber, _SlotFallback] = Field(default_factory=dict)
 
 
 #: The send steps with a template picker -> the channel they send on.
@@ -621,32 +624,89 @@ async def _send_whatsapp(session, *, run, step_run, node, context):
     return _result_sent(getattr(ref, "channel_message_id", None), None, rendered_body)
 
 
+def _appointment_when(appointment: dict[str, Any], tz) -> dict[str, str]:
+    """``date`` ("Fri, 5 Dec 2026") and ``time`` ("10:30 AM") of the
+    appointment's ``scheduled_at`` in the company's timezone, or ``{}``
+    when it has no readable time."""
+    from datetime import datetime
+
+    raw = appointment.get("scheduled_at")
+    try:
+        when = datetime.fromisoformat(str(raw)).astimezone(tz)
+    except (TypeError, ValueError):
+        return {}
+    return {
+        "date": f"{when:%a}, {when.day} {when:%b %Y}",
+        "time": f"{when.hour % 12 or 12}:{when:%M %p}",
+    }
+
+
+async def _message_scope(session, *, run, context, texts: list[str]) -> dict[str, Any]:
+    """What a WhatsApp step's values are filled from: the run's data plus
+    the company (name, support email), the lead owner's name and phone
+    (looked up only when one of ``texts`` uses them) and the
+    appointment's date and time in the company's timezone."""
+    from src.app.core.tenants import data_access as tenants_da
+    from src.app.core.workflows.local_time import zone
+
+    org = await tenants_da.get_organization_by_id(session, run.org_id)
+    scope: dict[str, Any] = {
+        **context,
+        "org": (
+            {"name": org.name or "", "support_email": getattr(org, "support_email", "") or ""}
+            if org is not None
+            else {}
+        ),
+    }
+    lead = context.get("lead")
+    owner_id = lead.get("assigned_to_id") if isinstance(lead, dict) else None
+    if owner_id and any("lead.owner_" in text for text in texts):
+        from src.app.core.users import service as users_service
+
+        try:
+            owner = await users_service.get_user_by_uuid(session, uuid.UUID(str(owner_id)))
+        except ValueError:
+            owner = None
+        if owner is not None:
+            scope["lead"] = {
+                **lead,
+                "owner_name": owner.full_name or "",
+                "owner_phone": owner.phone or "",
+            }
+    appointment = context.get("appointment")
+    if isinstance(appointment, dict):
+        tz = zone(org.timezone if org is not None else None)
+        scope["appointment"] = {**appointment, **_appointment_when(appointment, tz)}
+    return scope
+
+
 async def _whatsapp_values(session, *, run, template, node, context) -> dict[int, str]:
     """One value per body slot of ``template``: named variables from the
-    run's data (contact, company, and the trigger's lead / appointment /
-    …), and each numbered slot from the step's map, rendered against the
-    same data. A blank value becomes the usual fallback, since Meta
-    refuses empty ones."""
+    run's data (:func:`_message_scope`), and each numbered slot from the
+    step's map, rendered against the same data. A blank value becomes
+    the step's fallback for that slot, else the usual one — Meta refuses
+    empty values."""
     from src.app.core.integrations.whatsapp.meta_variables import (
         BLANK_VALUE_FALLBACK,
         resolve_named_body_to_positional_params,
     )
     from src.app.core.templates.variables import resolve as render
-    from src.app.core.tenants import data_access as tenants_da
 
-    org = await tenants_da.get_organization_by_id(session, run.org_id)
-    org_data = (
-        {"name": org.name or "", "support_email": getattr(org, "support_email", "") or ""}
-        if org is not None
-        else {}
+    cfg = node.get("config") or {}
+    mapped: dict[str, str] = cfg.get("variables") or {}
+    fallbacks: dict[str, str] = cfg.get("fallbacks") or {}
+    scope = await _message_scope(
+        session,
+        run=run,
+        context=context,
+        texts=[template.body_text or "", *map(str, mapped.values())],
     )
     values = resolve_named_body_to_positional_params(
-        template.body_text, context.get("contact"), org_data, extra=context
+        template.body_text, scope.get("contact"), scope["org"], extra=scope
     )
-    scope = {**context, "org": org_data}
-    for slot, text in ((node.get("config") or {}).get("variables") or {}).items():
+    for slot, text in mapped.items():
         value = render(str(text), scope, autoescape=False).strip()
-        values[int(slot)] = value or BLANK_VALUE_FALLBACK
+        values[int(slot)] = value or str(fallbacks.get(slot) or "").strip() or BLANK_VALUE_FALLBACK
     return values
 
 

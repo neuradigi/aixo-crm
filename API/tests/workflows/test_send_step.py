@@ -88,6 +88,7 @@ _ID = str(uuid.uuid4())
         ("send.whatsapp", {"template_id": "{{trigger_payload.template}}"}),
         ("send.whatsapp", {"template_id": _ID, "variables": {"name": "{{contact.full_name}}"}}),
         ("send.whatsapp", {"template_id": _ID, "variables": {"0": "x"}}),
+        ("send.whatsapp", {"template_id": _ID, "fallbacks": {"first": "there"}}),
         ("send.sms", {"template_id": _ID, "variables": {"1": "x"}}),
     ],
 )
