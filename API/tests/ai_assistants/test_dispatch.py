@@ -15,7 +15,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-
 # --- Handover keyword matcher (pure function) -------------------------
 
 
@@ -51,6 +50,36 @@ def test_handover_none_or_empty_returns_false() -> None:
 
     assert matches(None) is False
     assert matches("") is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Verbatim from the AIXO WhatsApp chat that looped for an hour.
+        "Ek kaam kro call kro aap",
+        "Mujhe call karo",
+        "Krwao connect human agent se",
+        "Call pe baat karwao apni human agent se",
+        "wahi to bol raha hu kbhi se ki human se connect karwao ya fir call karo",
+        "meko bass tumse call pe baat krna hai",
+        "Please call me back",
+        "मुझे कॉल करो",
+    ],
+)
+def test_handover_matches_hinglish_and_hindi_requests(text: str) -> None:
+    from src.app.core.ai_assistants.handover import matches
+
+    assert matches(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Pest control ka business hai mujhe digital marketing chahiye", "Mumbai", "Yes", "Meta ad"],
+)
+def test_handover_ignores_ordinary_hinglish(text: str) -> None:
+    from src.app.core.ai_assistants.handover import matches
+
+    assert matches(text) is False
 
 
 # --- Dispatch shim (gate order) ---------------------------------------
@@ -92,9 +121,12 @@ async def test_dispatch_skips_when_paused(fake_conv) -> None:  # type: ignore[no
         bound_mock.assert_not_called()
 
 
-async def test_dispatch_auto_pauses_on_handover_keyword(fake_conv) -> None:  # type: ignore[no-untyped-def]
+async def test_dispatch_auto_pauses_on_handover_keyword_without_bound(fake_conv) -> None:  # type: ignore[no-untyped-def]
+    """No bound assistant → a handover phrase pauses silently (legacy
+    orgs keep their behaviour) and the legacy reply path never runs."""
     from src.app.core.ai_assistants import dispatch
 
+    fake_conv.ai_handling = True
     fake_session = AsyncMock()
     fake_session.refresh = AsyncMock(return_value=None)
     fake_session.commit = AsyncMock(return_value=None)
@@ -105,21 +137,31 @@ async def test_dispatch_auto_pauses_on_handover_keyword(fake_conv) -> None:  # t
             new=AsyncMock(return_value=True),
         ) as pause_mock,
         patch(
-            "src.app.core.ai_assistants.data_access.find_active_assistant_bound_to_channel"
-        ) as bound_mock,
+            "src.app.core.ai_assistants.data_access.find_active_assistant_bound_to_channel",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "src.app.core.integrations.whatsapp.connect.get_active_config",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "src.app.core.integrations.whatsapp.ai_handler.dispatch_ai_response",
+            new=AsyncMock(),
+        ) as legacy_mock,
     ):
         await dispatch.route_whatsapp_inbound(
             fake_session,
             conversation=fake_conv,
             inbound_text="please talk to a human",
         )
-        pause_mock.assert_awaited_once()
-        # Handover fires BEFORE the binding lookup, and definitely
-        # before the reply pipeline delegates.
-        bound_mock.assert_not_called()
+    pause_mock.assert_awaited_once()
+    assert pause_mock.call_args.kwargs["reason"] == "handover_keyword"
+    legacy_mock.assert_not_called()
 
 
-async def test_dispatch_delegates_when_bound_assistant_exists(fake_conv) -> None:  # type: ignore[no-untyped-def]
+async def test_dispatch_runs_ai_turn_when_bound_assistant_exists(fake_conv) -> None:  # type: ignore[no-untyped-def]
+    """Bound assistant → the shared WhatsApp AI turn answers (and owns
+    any handover); the legacy org-level handler is not used."""
     from src.app.core.ai_assistants import dispatch
 
     fake_session = AsyncMock()
@@ -132,6 +174,7 @@ async def test_dispatch_delegates_when_bound_assistant_exists(fake_conv) -> None
             "src.app.core.ai_assistants.data_access.find_active_assistant_bound_to_channel",
             new=AsyncMock(return_value=fake_bound_assistant),
         ),
+        patch.object(dispatch, "run_whatsapp_ai_turn", new=AsyncMock(return_value=False)) as turn,
         patch(
             "src.app.core.integrations.whatsapp.ai_handler.dispatch_ai_response",
             new=AsyncMock(return_value=None),
@@ -140,9 +183,111 @@ async def test_dispatch_delegates_when_bound_assistant_exists(fake_conv) -> None
         await dispatch.route_whatsapp_inbound(
             fake_session,
             conversation=fake_conv,
-            inbound_text="Do you have leather sofas?",
+            inbound_text="Mujhe call karo",
         )
-        legacy_mock.assert_awaited_once()
+    turn.assert_awaited_once()
+    kwargs = turn.call_args.kwargs
+    assert kwargs["assistant_id"] == fake_bound_assistant.id
+    assert kwargs["inbound_text"] == "Mujhe call karo"
+    assert kwargs["is_public"] is True
+    legacy_mock.assert_not_called()
+
+
+# --- run_whatsapp_ai_turn (shared by dispatch + chatbot AI node) -------
+
+
+class _FakeRuntime:
+    """Stand-in for ``ChatRuntime``: records its kwargs, streams a fixed
+    acknowledgement, and reports a handover the way the real one does
+    (``requested`` mode, or the model appended the marker)."""
+
+    model_hands_over = False
+    last: _FakeRuntime | None = None
+
+    def __init__(self, **kwargs) -> None:  # type: ignore[no-untyped-def]
+        self.kwargs = kwargs
+        self.assistant_message_id = uuid.uuid4()
+        _FakeRuntime.last = self
+
+    async def stream_reply(self):  # type: ignore[no-untyped-def]
+        from src.app.core.ai_assistants.runtime import RuntimeChunk
+
+        yield RuntimeChunk(type="token", delta="Hamari team aapko jaldi call karegi.")
+        yield RuntimeChunk(type="done")
+
+    @property
+    def handover_requested(self) -> bool:
+        return self.kwargs["handover"] == "requested" or _FakeRuntime.model_hands_over
+
+
+async def _run_turn(fake_conv, *, text: str, model_hands_over: bool = False, org_keywords=None):  # type: ignore[no-untyped-def]
+    from src.app.core.ai_assistants import dispatch
+
+    _FakeRuntime.model_hands_over = model_hands_over
+    config_bundle = (
+        (SimpleNamespace(), SimpleNamespace(ai_handover_keywords=org_keywords))
+        if org_keywords is not None
+        else None
+    )
+    with (
+        patch("src.app.core.ai_assistants.runtime.ChatRuntime", new=_FakeRuntime),
+        patch(
+            "src.app.core.integrations.whatsapp.connect.get_active_config",
+            new=AsyncMock(return_value=config_bundle),
+        ),
+        patch.object(dispatch, "_send_whatsapp_ai_reply", new=AsyncMock()) as send_mock,
+        patch(
+            "src.app.core.conversations.service.hand_over_to_team",
+            new=AsyncMock(return_value=True),
+        ) as handover_mock,
+    ):
+        handed = await dispatch.run_whatsapp_ai_turn(
+            AsyncMock(),
+            conversation=fake_conv,
+            assistant_id=uuid.uuid4(),
+            inbound_text=text,
+            is_public=True,
+            source="byok_whatsapp",
+        )
+    return handed, send_mock, handover_mock
+
+
+async def test_ai_turn_uses_live_conversation_for_history(fake_conv) -> None:  # type: ignore[no-untyped-def]
+    handed, send_mock, handover_mock = await _run_turn(fake_conv, text="Mumbai")
+    runtime_kwargs = _FakeRuntime.last.kwargs  # type: ignore[union-attr]
+    assert runtime_kwargs["existing_conversation_id"] == fake_conv.id
+    assert runtime_kwargs["handover"] == "allowed"
+    send_mock.assert_awaited_once()
+    assert send_mock.call_args.kwargs["source"] == "byok_whatsapp"
+    assert handed is False
+    handover_mock.assert_not_called()
+
+
+async def test_ai_turn_keyword_acknowledges_then_hands_over(fake_conv) -> None:  # type: ignore[no-untyped-def]
+    """ "Mujhe call karo" → the model only writes the acknowledgement,
+    it is sent, THEN the thread is handed to the team."""
+    handed, send_mock, handover_mock = await _run_turn(fake_conv, text="Mujhe call karo")
+    assert _FakeRuntime.last.kwargs["handover"] == "requested"  # type: ignore[union-attr]
+    send_mock.assert_awaited_once()
+    handover_mock.assert_awaited_once()
+    assert handover_mock.call_args.kwargs["reason"] == "handover_keyword"
+    assert handover_mock.call_args.kwargs["customer_text"] == "Mujhe call karo"
+    assert handed is True
+
+
+async def test_ai_turn_model_marker_hands_over(fake_conv) -> None:  # type: ignore[no-untyped-def]
+    """No keyword, but the model decided to hand over (marker)."""
+    handed, _send, handover_mock = await _run_turn(
+        fake_conv, text="Aap samajh hi nahi rahe ho", model_hands_over=True
+    )
+    handover_mock.assert_awaited_once()
+    assert handover_mock.call_args.kwargs["reason"] == "ai_handover"
+    assert handed is True
+
+
+async def test_ai_turn_honours_org_extra_keywords(fake_conv) -> None:  # type: ignore[no-untyped-def]
+    await _run_turn(fake_conv, text="mujhe sales wale se milao", org_keywords=["sales wale"])
+    assert _FakeRuntime.last.kwargs["handover"] == "requested"  # type: ignore[union-attr]
 
 
 async def test_dispatch_skips_when_no_bound_and_ai_handling_false(fake_conv) -> None:  # type: ignore[no-untyped-def]
@@ -154,6 +299,10 @@ async def test_dispatch_skips_when_no_bound_and_ai_handling_false(fake_conv) -> 
     with (
         patch(
             "src.app.core.ai_assistants.data_access.find_active_assistant_bound_to_channel",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "src.app.core.integrations.whatsapp.connect.get_active_config",
             new=AsyncMock(return_value=None),
         ),
         patch(
@@ -179,6 +328,10 @@ async def test_dispatch_delegates_legacy_when_ai_handling_true(fake_conv) -> Non
     with (
         patch(
             "src.app.core.ai_assistants.data_access.find_active_assistant_bound_to_channel",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "src.app.core.integrations.whatsapp.connect.get_active_config",
             new=AsyncMock(return_value=None),
         ),
         patch(

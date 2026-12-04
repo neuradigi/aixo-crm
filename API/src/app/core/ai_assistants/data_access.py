@@ -311,6 +311,64 @@ async def retrieve_chunks_for_assistant(
     return [dict(r) for r in result.mappings().all()]
 
 
+async def find_ai_widget_conversation_id(
+    db: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    external_id: str,
+) -> uuid.UUID | None:
+    """Newest ``channel='ai_widget'`` conversation for one session key
+    (``widget:<token>`` / ``preview:<token>`` / ``email:<uuid>`` …), or
+    ``None``. Lets every turn of the same chat session land on one
+    conversation so the runtime can replay its history."""
+    from src.app.core.conversations.models import Conversation, ConversationChannel
+
+    stmt = (
+        select(Conversation.id)
+        .where(
+            Conversation.org_id == org_id,
+            Conversation.channel == ConversationChannel.ai_widget,
+            Conversation.external_id == external_id,
+        )
+        .order_by(Conversation.created_at.desc())
+        .limit(1)
+    )
+    result = await db.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+async def list_recent_conversation_turns(
+    db: AsyncSession,
+    *,
+    conversation_id: uuid.UUID,
+    limit: int,
+) -> list[tuple[str, str]]:
+    """The newest ``limit`` customer-visible text messages of a
+    conversation as ``(direction, text)`` pairs, oldest first.
+
+    Skips operator-only internal notes, system markers ("— Alice took
+    over from AI —") and rows without text (media-only, or the empty
+    assistant row the runtime pre-inserts before the LLM call)."""
+    from src.app.core.conversations.models import Message
+
+    stmt = (
+        select(Message.direction, Message.text)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.is_internal.is_(False),
+            Message.text.is_not(None),
+            Message.text != "",
+            func.coalesce(Message.payload["author"].astext, "") != "system",
+        )
+        .order_by(Message.created_at.desc())
+        .limit(limit)
+    )
+    result = await db.execute(stmt)
+    rows = [(getattr(d, "value", d), t) for d, t in result.all()]
+    rows.reverse()
+    return rows
+
+
 async def create_ai_widget_conversation(
     db: AsyncSession,
     *,
@@ -785,6 +843,7 @@ __all__ = [
     "delete_assistant",
     "delete_knowledge_row",
     "find_active_assistant_bound_to_channel",
+    "find_ai_widget_conversation_id",
     "get_assistant_by_id",
     "get_assistant_row_no_org_filter",
     "get_knowledge_by_hash",
@@ -801,6 +860,7 @@ __all__ = [
     "list_active_bound_channels",
     "list_assistants",
     "list_knowledge_by_assistant",
+    "list_recent_conversation_turns",
     "reassign_assistant_key_ids",
     "retrieve_chunks_for_assistant",
     "set_assistant_status",

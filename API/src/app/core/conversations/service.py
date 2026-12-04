@@ -786,30 +786,40 @@ async def send_outbound(
     # message it inserts has ``chatbot_run_id IS NULL``. When a human
     # jumps in on a conversation with a parked bot run, cancel the
     # run so the bot doesn't step over the human's reply.
-    # Best-effort: any failure inside cancel is logged + swallowed
-    # so the outbound message itself is never rolled back.
+    await _cancel_parked_bot_runs(session, conversation_id=conv.id, reason="human_took_over")
+    return msg
+
+
+async def _cancel_parked_bot_runs(
+    session: AsyncSession,
+    *,
+    conversation_id: uuid.UUID,
+    reason: str,
+) -> None:
+    """Cancel every chatbot run parked on the conversation so a bot
+    node — above all *Assign AI Assistant*, which answers each inbound
+    while parked — can't keep talking once a human owns the thread.
+    Called on a human reply, on Take over, and on every auto-pause.
+
+    Best-effort: a failure is logged + swallowed so the human's
+    message / the pause itself is never rolled back."""
     try:
         from src.app.core.chatbots import engine as _chatbot_engine
 
         canceled = await _chatbot_engine.cancel_parked_runs_for_conversation(
             session,
-            conversation_id=conv.id,
-            reason="human_took_over",
+            conversation_id=conversation_id,
+            reason=reason,
         )
         if canceled:
-            import logging
-
-            logging.getLogger(__name__).info(
-                "chatbots.human_takeover canceled=%d conv=%s user=%s",
+            logger.info(
+                "chatbots.parked_runs_canceled canceled=%d conv=%s reason=%s",
                 canceled,
-                conv.id,
-                user_id,
+                conversation_id,
+                reason,
             )
     except Exception:  # noqa: BLE001
-        import logging
-
-        logging.getLogger(__name__).exception("chatbots.human_takeover_failed conv=%s", conv.id)
-    return msg
+        logger.exception("chatbots.parked_runs_cancel_failed conv=%s", conversation_id)
 
 
 # The named variables `named_variable_data` provides — what a WhatsApp
@@ -2557,7 +2567,8 @@ async def pause_ai(
     ``"Alice just took this over."`` toast.
 
     Also inserts a system marker message ("— Alice took over from
-    AI —") into the thread so the transcript records the handoff.
+    AI —") into the thread so the transcript records the handoff, and
+    cancels any parked chatbot run so a bot's AI node stops answering.
     """
     conv = await get_conversation(session, conversation_id)
     before = _snapshot(conv)
@@ -2600,6 +2611,7 @@ async def pause_ai(
         now=now,
     )
     await session.commit()
+    await _cancel_parked_bot_runs(session, conversation_id=conv.id, reason="human_took_over")
     await session.refresh(conv)
     await audit.log(
         "conversations.ai_paused",
@@ -2621,10 +2633,12 @@ async def apply_auto_pause(
     """System-authored pause used by the omnichannel dispatch
     (``ai_assistants/dispatch.py``) and the human-outbound auto-pause
     path. ``actor_user_id`` is the human whose action triggered the
-    pause (None for keyword-driven handover — the customer is not a
-    user). ``reason`` is one of ``handover_keyword`` / ``human_reply``
-    / a future extension; it's stored on the marker message's payload
-    so analytics can attribute later.
+    pause (None for an AI → team handover — the customer is not a
+    user). ``reason`` is one of ``handover_keyword`` (customer typed a
+    handover phrase) / ``ai_handover`` (the assistant handed over) /
+    ``human_reply``; it's stored on the marker message's payload so
+    analytics can attribute later. A won pause also cancels parked
+    chatbot runs (see :func:`_cancel_parked_bot_runs`).
 
     Returns True iff the CAS won (conversation was actually flipped).
     Silent no-op when the conversation is already paused; safer than
@@ -2645,6 +2659,8 @@ async def apply_auto_pause(
     holder_name = await _display_name_for(session, actor_user_id) if actor_user_id else None
     if reason == "handover_keyword":
         body = "— Customer requested a human; AI is paused. —"
+    elif reason == "ai_handover":
+        body = "— AI handed this conversation to the team; AI is paused. —"
     elif reason == "human_reply":
         who = holder_name or "A team member"
         body = f"— {who} replied; AI is paused. —"
@@ -2662,6 +2678,82 @@ async def apply_auto_pause(
     )
     _da.insert_message(session, msg)
     conversation.last_message_at = now
+    await _cancel_parked_bot_runs(
+        session,
+        conversation_id=conversation.id,
+        reason="human_took_over" if actor_user_id else "handed_to_human",
+    )
+    return True
+
+
+async def hand_over_to_team(
+    session: AsyncSession,
+    *,
+    conversation: Conversation,
+    reason: str,
+    customer_text: str | None,
+) -> bool:
+    """AI → human handover on a live conversation: pause the AI, route
+    the thread to someone, and tell them.
+
+    ``reason`` is ``handover_keyword`` (the customer typed a handover
+    phrase) or ``ai_handover`` (the assistant decided). A still-
+    unassigned WhatsApp thread goes through the org's assignment rules
+    first; then the assignee is notified — or, when nobody is assigned,
+    everyone holding ``conversations.assign_others`` — so the request
+    never sits unseen in the inbox.
+
+    Returns False when AI was already paused (a human already holds
+    the thread — nothing new to announce)."""
+    paused = await apply_auto_pause(
+        session,
+        conversation=conversation,
+        actor_user_id=None,
+        reason=reason,
+    )
+    if not paused:
+        return False
+    if conversation.assigned_to_id is None and conversation.channel == ConversationChannel.whatsapp:
+        from src.app.core.integrations.whatsapp.assignment_engine import dispatch_assignment
+
+        await dispatch_assignment(session, conversation=conversation)
+    await session.commit()
+    await session.refresh(conversation)
+
+    if conversation.assigned_to_id is not None:
+        recipient_ids = [conversation.assigned_to_id]
+    else:
+        from src.app.core.permissions import data_access as _perms_da
+
+        recipient_ids = await _perms_da.list_user_ids_with_permission(
+            session,
+            org_id=conversation.org_id,
+            permission_key="conversations.assign_others",
+        )
+    for recipient_id in recipient_ids:
+        await notify(
+            org_id=conversation.org_id,
+            user_id=recipient_id,
+            type="conversation.message",
+            title="Customer wants to talk to the team",
+            body=(customer_text or "")[:160] or None,
+            payload={
+                "conversation_id": str(conversation.id),
+                "channel": conversation.channel.value,
+                "event": "ai_handover",
+            },
+        )
+    await audit.log(
+        "conversations.ai_handover",
+        entity_type="conversation",
+        entity_id=conversation.id,
+        after={
+            "reason": reason,
+            "assigned_to_id": (
+                str(conversation.assigned_to_id) if conversation.assigned_to_id else None
+            ),
+        },
+    )
     return True
 
 

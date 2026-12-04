@@ -7,9 +7,12 @@ subsequent inbound message on the parent conversation is answered
 by the same assistant until ``max_turns`` is reached, at which
 point the bot flow advances via the ``handed_off`` port to the
 next node (typically ``End Bot`` or a follow-up scripted step).
-Human takeover also ends the loop — the engine already cancels
-parked bot runs when ``pause_ai`` / ``apply_auto_pause`` fires in
-``conversations/service.py``.
+Human takeover also ends the loop — ``pause_ai`` / ``apply_auto_pause``
+/ a human reply in ``conversations/service.py`` cancel parked bot
+runs, and the node itself ends the run when it wakes on a
+conversation whose AI is paused. When the AI hands the chat to the
+team (customer asked for a person / a call, or the model decided),
+the run ends too — the team owns the thread from there.
 
 Execution flow:
 
@@ -47,18 +50,17 @@ Output ports:
                      failure. Advance to a fallback branch (e.g.
                      "Sorry, I couldn't reach the AI").
 
-Reply-send parity: uses the same pattern as
-``ai_assistants/dispatch::_run_byok_whatsapp_reply`` — resolve the
-WhatsApp adapter, ``adapter.send()``, persist an ``out`` ``Message``
-row with ``payload.author='ai'`` + ``source='chatbot_ai_assistant_node'``,
-and push a ``notify()`` event so any operator watching the inbox
-sees the reply live.
+Reply-send parity: WhatsApp turns run through
+``ai_assistants/dispatch::run_whatsapp_ai_turn`` — the same path a
+bound assistant uses — so the AI sees the whole thread (including
+the bot's own scripted messages), the outbound row carries
+``payload.author='ai'`` + ``source='chatbot_ai_assistant_node'``,
+and handover behaves identically.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
 
 from sqlalchemy import select
 
@@ -109,35 +111,39 @@ async def _run_ai_turn_and_send(
     conversation,
     assistant_id: uuid.UUID,
     user_text: str,
-) -> str | None:
-    """One end-to-end AI turn on the parent conversation:
+) -> bool:
+    """One end-to-end AI turn on the parent conversation.
 
-      1. Call ``reply_once`` (streaming runtime, drained to string).
-      2. Send the reply on the conversation's channel. WhatsApp: the
-         adapter — returns None if WhatsApp isn't connected on this
-         org (silent skip, next inbound will retry) — then persist an
-         ``out`` ``Message`` row so the reply shows up in the inbox.
-         Email: :func:`channel_bridge.send_bot_email`, authored by the
-         assistant (``send_email`` persists the row itself).
-      4. Push a WS ``notify`` so the operator's open thread refreshes
-         live without a tab switch — mirrors the fix on
-         ``dispatch::_run_byok_whatsapp_reply``.
+      * WhatsApp — :func:`ai_assistants.dispatch.run_whatsapp_ai_turn`
+        answers against the live conversation (full thread history),
+        sends via the adapter (silent skip when WhatsApp isn't
+        connected), pushes the live-refresh notify, and hands the
+        thread to the team when the customer asks for a person or the
+        model decides to.
+      * Email — ``reply_once`` (its session token keeps one runtime
+        conversation per thread, so history carries across emails),
+        then :func:`channel_bridge.send_bot_email` authored by the
+        assistant (``send_email`` persists the row itself), then the
+        live-refresh notify.
 
-    Returns the reply text on success, ``None`` when nothing was
-    sent (empty reply / no adapter). Never raises into the caller —
-    handler catches upstream so the bot flow doesn't die on a
+    Returns True when the conversation was handed to the team — the
+    caller ends the run. Exceptions propagate; the handler maps them
+    to the ``error`` port so the bot flow doesn't die silently on a
     transient OpenAI outage.
     """
-    from src.app.core.conversations.adapters.whatsapp import (
-        WhatsAppNotConnected,
-        resolve_whatsapp_adapter,
-    )
-    from src.app.core.conversations.models import (
-        ConversationChannel,
-        Message,
-        MessageDirection,
-    )
+    from src.app.core.ai_assistants.dispatch import run_whatsapp_ai_turn
+    from src.app.core.conversations.models import ConversationChannel
     from src.app.core.notifications.service import notify
+
+    if conversation.channel != ConversationChannel.email:
+        return await run_whatsapp_ai_turn(
+            session,
+            conversation=conversation,
+            assistant_id=assistant_id,
+            inbound_text=user_text or "",
+            is_public=False,
+            source="chatbot_ai_assistant_node",
+        )
 
     reply_text = await reply_once(
         db=session,
@@ -148,49 +154,13 @@ async def _run_ai_turn_and_send(
         is_public=False,
     )
     if not reply_text:
-        return None
-
-    if conversation.channel == ConversationChannel.email:
-        await channel_bridge.send_bot_email(
-            session,
-            conversation=conversation,
-            body=reply_text,
-            ai_assistant_id=assistant_id,
-        )
-    else:
-        try:
-            adapter = await resolve_whatsapp_adapter(session)
-        except WhatsAppNotConnected:
-            return None
-
-        ref = await adapter.send(
-            org_id=conversation.org_id,
-            external_id=conversation.external_id,
-            text=reply_text,
-            attachments=[],
-        )
-        now = datetime.now(UTC)
-        sent_at = ref.sent_at or now
-        outbound = Message(
-            org_id=conversation.org_id,
-            conversation_id=conversation.id,
-            direction=MessageDirection.out,
-            sender_user_id=None,
-            text=reply_text,
-            attachments=[],
-            channel_message_id=ref.channel_message_id,
-            payload={
-                "author": "ai",
-                "assistant_id": str(assistant_id),
-                "adapter_ref": ref.channel_message_id,
-                "source": "chatbot_ai_assistant_node",
-            },
-            sent_at=sent_at,
-        )
-        session.add(outbound)
-        conversation.last_message_at = sent_at
-        await session.commit()
-
+        return False
+    await channel_bridge.send_bot_email(
+        session,
+        conversation=conversation,
+        body=reply_text,
+        ai_assistant_id=assistant_id,
+    )
     if conversation.assigned_to_id is not None:
         await notify(
             org_id=conversation.org_id,
@@ -204,7 +174,18 @@ async def _run_ai_turn_and_send(
                 "author": "ai",
             },
         )
-    return reply_text
+    return False
+
+
+def _end_run(*, reason: str, context_patch: dict) -> NodeResult:
+    """Stop the bot: a human holds the thread (AI paused) or the AI
+    just handed it to the team. Clears the assistant from context so a
+    later run on this conversation starts fresh."""
+    return NodeResult(
+        end_run=True,
+        context_patch={**context_patch, "ai_assistant_id": None},
+        output={"reason": reason},
+    )
 
 
 def _park_or_exit(
@@ -275,8 +256,10 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
                 ctx.session, conversation_id=ctx.run.conversation_id
             )
             if conversation is not None:
+                if conversation.ai_paused:
+                    return _end_run(reason="ai_paused", context_patch=_shared.clear_resume_flag())
                 try:
-                    await _run_ai_turn_and_send(
+                    handed_over = await _run_ai_turn_and_send(
                         ctx.session,
                         conversation=conversation,
                         assistant_id=assistant_id,
@@ -290,6 +273,10 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
                             "ai_assistant_id": None,
                         },
                         output={"reason": f"ai_runtime_error: {exc}"},
+                    )
+                if handed_over:
+                    return _end_run(
+                        reason="handed_to_human", context_patch=_shared.clear_resume_flag()
                     )
 
         # Only decrement in "limited turns" mode. In unlimited mode we
@@ -358,8 +345,10 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
             ctx.session, conversation_id=ctx.run.conversation_id
         )
         if conversation is not None:
+            if conversation.ai_paused:
+                return _end_run(reason="ai_paused", context_patch=context_patch)
             try:
-                await _run_ai_turn_and_send(
+                handed_over = await _run_ai_turn_and_send(
                     ctx.session,
                     conversation=conversation,
                     assistant_id=assistant_id,
@@ -374,6 +363,8 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
                     context_patch={**context_patch, "ai_assistant_id": None},
                     output={"reason": f"ai_runtime_error: {exc}"},
                 )
+            if handed_over:
+                return _end_run(reason="handed_to_human", context_patch=context_patch)
 
     return _park_or_exit(
         max_turns=max_turns,

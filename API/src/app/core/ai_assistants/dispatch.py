@@ -58,14 +58,14 @@ async def route_whatsapp_inbound(
 
       1. ``conversation.ai_paused=true`` → return silently. Human is
          already handling the thread; do not send an AI reply.
-      2. Handover keyword match on the inbound text → auto-pause the
+      2. Assistant bound to the ``whatsapp`` channel for this org →
+         :func:`run_whatsapp_ai_turn` answers via the shared
+         ``ChatRuntime`` and owns the handover (keyword match or the
+         model's own decision → acknowledgement + pause + assign +
+         notify).
+      3. No bound assistant + handover keyword match → auto-pause the
          conversation + return silently. The system marker message
          records the reason.
-      3. Assistant bound to the ``whatsapp`` channel for this org →
-         (currently) delegate to the legacy
-         ``integrations.whatsapp.ai_handler.dispatch_ai_response``
-         which handles LLM invocation + reply send. Step 5b will
-         replace this with the unified ``ChatRuntime`` path.
       4. No bound assistant BUT the org still has the legacy
          ``ai_handling=true`` flag on the conversation → fall through
          to the legacy path for backward-compat until the flag is
@@ -85,24 +85,6 @@ async def route_whatsapp_inbound(
 
     if conversation.ai_paused:
         logger.warning("ai_dispatch.whatsapp skipped conv=%s reason=paused", conversation.id)
-        return
-
-    if handover.matches(inbound_text):
-        try:
-            from src.app.core.conversations.service import apply_auto_pause
-
-            await apply_auto_pause(
-                session,
-                conversation=conversation,
-                actor_user_id=None,
-                reason="handover_keyword",
-            )
-            await session.commit()
-        except Exception:  # pragma: no cover — defensive
-            logger.exception(
-                "ai_dispatch.handover_pause failed conv=%s",
-                conversation.id,
-            )
         return
 
     bound = await _da.find_active_assistant_bound_to_channel(
@@ -125,11 +107,13 @@ async def route_whatsapp_inbound(
                 conversation.id,
                 bound.id,
             )
-            await _run_byok_whatsapp_reply(
+            await run_whatsapp_ai_turn(
                 session,
                 conversation=conversation,
                 assistant_id=bound.id,
                 inbound_text=inbound_text or "",
+                is_public=True,
+                source="byok_whatsapp",
             )
             logger.warning(
                 "ai_dispatch.whatsapp byok completed conv=%s assistant=%s",
@@ -141,6 +125,24 @@ async def route_whatsapp_inbound(
                 "ai_dispatch.whatsapp byok failed conv=%s assistant=%s",
                 conversation.id,
                 bound.id,
+            )
+        return
+
+    if handover.matches(inbound_text, extra_keywords=await _org_handover_keywords(session)):
+        try:
+            from src.app.core.conversations.service import apply_auto_pause
+
+            await apply_auto_pause(
+                session,
+                conversation=conversation,
+                actor_user_id=None,
+                reason="handover_keyword",
+            )
+            await session.commit()
+        except Exception:  # pragma: no cover — defensive
+            logger.exception(
+                "ai_dispatch.handover_pause failed conv=%s",
+                conversation.id,
             )
         return
 
@@ -169,39 +171,65 @@ async def route_whatsapp_inbound(
         )
 
 
-async def _run_byok_whatsapp_reply(
-    session,  # AsyncSession — type import lives at module top
+async def _org_handover_keywords(session: AsyncSession) -> list[str]:
+    """The operator's extra handover phrases (WhatsApp automation
+    settings → ``ai_handover_keywords``), merged with the defaults by
+    :func:`handover.matches`. Empty when WhatsApp isn't connected or
+    the lookup fails — the defaults still apply."""
+    from src.app.core.integrations.whatsapp.connect import get_active_config
+
+    try:
+        bundle = await get_active_config(session)
+    except Exception:  # pragma: no cover — defensive
+        logger.exception("ai_dispatch.handover_keywords lookup failed")
+        return []
+    if bundle is None:
+        return []
+    return list(bundle[1].ai_handover_keywords or [])
+
+
+async def run_whatsapp_ai_turn(
+    session: AsyncSession,
     *,
     conversation: Conversation,
-    assistant_id,  # uuid.UUID
+    assistant_id: uuid.UUID,
     inbound_text: str,
-) -> None:
-    """Run the BYOK ``ChatRuntime`` against the given assistant + the
-    live WhatsApp conversation, drain the streamed reply, and send it
-    via the existing WhatsApp adapter. Step 5b.
+    is_public: bool,
+    source: str,
+) -> bool:
+    """One AI turn on a live WhatsApp conversation: run ``ChatRuntime``
+    against the conversation (so it sees the full thread history),
+    send the reply via the WhatsApp adapter, and hand the thread to the
+    team when needed. Shared by the bound-assistant dispatch (Step 5b)
+    and the chatbot *Assign AI Assistant* node.
+
+    Handover fires when the inbound matches a handover keyword (the
+    model then only writes the acknowledgement) or when the model ends
+    its reply with the handover marker. Either way the acknowledgement
+    goes out first, then :func:`conversations.service.hand_over_to_team`
+    pauses AI, assigns and notifies.
+
+    ``source`` lands on the outbound row's payload for attribution.
+    Returns True when the conversation was handed to the team.
 
     Keeps the runtime's transport-agnostic contract: the runtime just
     yields token chunks; this function collects them and hands the
-    full text to the WhatsApp adapter. Same pattern will apply to
-    Email in a follow-up (email's outbound adapter takes a full body
-    string, not a stream)."""
-    from datetime import UTC, datetime
-
+    full text to the WhatsApp adapter."""
     from src.app.core.ai_assistants.runtime import ChatRuntime
-    from src.app.core.conversations.adapters.whatsapp import (
-        WhatsAppNotConnected,
-        resolve_whatsapp_adapter,
-    )
-    from src.app.core.conversations.models import Message, MessageDirection
+    from src.app.core.conversations.service import hand_over_to_team
 
+    keyword_hit = handover.matches(
+        inbound_text, extra_keywords=await _org_handover_keywords(session)
+    )
     runtime = ChatRuntime(
         db=session,
         org_id=conversation.org_id,
         assistant_id=assistant_id,
         user_message=inbound_text,
         session_token=f"wa:{conversation.id}",
-        is_public=True,
+        is_public=is_public,
         existing_conversation_id=conversation.id,
+        handover="requested" if keyword_hit else "allowed",
     )
 
     full_reply: list[str] = []
@@ -209,16 +237,51 @@ async def _run_byok_whatsapp_reply(
         if chunk.type == "token" and chunk.delta:
             full_reply.append(chunk.delta)
     text = "".join(full_reply).strip()
-    if not text:
-        # Runtime already persisted a fallback message + committed —
-        # nothing left to send. Silent.
-        return
+    if text:
+        await _send_whatsapp_ai_reply(
+            session,
+            conversation=conversation,
+            assistant_id=assistant_id,
+            assistant_message_id=runtime.assistant_message_id,
+            text=text,
+            source=source,
+        )
+
+    if not runtime.handover_requested:
+        return False
+    return await hand_over_to_team(
+        session,
+        conversation=conversation,
+        reason="handover_keyword" if keyword_hit else "ai_handover",
+        customer_text=inbound_text,
+    )
+
+
+async def _send_whatsapp_ai_reply(
+    session: AsyncSession,
+    *,
+    conversation: Conversation,
+    assistant_id: uuid.UUID,
+    assistant_message_id: uuid.UUID | None,
+    text: str,
+    source: str,
+) -> None:
+    """Send an AI reply over WhatsApp and attach the transport receipt
+    to the runtime's assistant-message row. Silent skip when WhatsApp
+    isn't connected for the org."""
+    from datetime import UTC, datetime
+
+    from src.app.core.conversations.adapters.whatsapp import (
+        WhatsAppNotConnected,
+        resolve_whatsapp_adapter,
+    )
+    from src.app.core.conversations.models import Message, MessageDirection
 
     try:
         adapter = await resolve_whatsapp_adapter(session)
     except WhatsAppNotConnected:
         logger.info(
-            "ai_dispatch.whatsapp byok skipped conv=%s reason=wa_not_connected",
+            "ai_dispatch.whatsapp skipped send conv=%s reason=wa_not_connected",
             conversation.id,
         )
         return
@@ -241,8 +304,7 @@ async def _run_byok_whatsapp_reply(
     # transport receipt.
     from sqlalchemy import update as _update
 
-    assistant_msg_id = runtime.assistant_message_id
-    if assistant_msg_id is None:
+    if assistant_message_id is None:
         # Defensive — the runtime always populates this after a
         # successful stream. If ever None, fall back to inserting the
         # row so we don't lose the outbound bubble.
@@ -259,7 +321,7 @@ async def _run_byok_whatsapp_reply(
                     "author": "ai",
                     "assistant_id": str(assistant_id),
                     "adapter_ref": ref.channel_message_id,
-                    "source": "byok_whatsapp",
+                    "source": source,
                 },
                 sent_at=sent_at,
             )
@@ -267,14 +329,14 @@ async def _run_byok_whatsapp_reply(
     else:
         await session.execute(
             _update(Message)
-            .where(Message.id == assistant_msg_id)
+            .where(Message.id == assistant_message_id)
             .values(
                 channel_message_id=ref.channel_message_id,
                 payload={
                     "author": "ai",
                     "assistant_id": str(assistant_id),
                     "adapter_ref": ref.channel_message_id,
-                    "source": "byok_whatsapp",
+                    "source": source,
                 },
                 sent_at=sent_at,
             )
@@ -414,7 +476,7 @@ async def _run_ai_email_reply(
 ) -> None:
     """Generate + send an AI reply on an inbound email conversation.
 
-    Mirrors the shape of :func:`_run_byok_whatsapp_reply` but routes
+    Mirrors the shape of :func:`run_whatsapp_ai_turn` but routes
     the outbound through
     :func:`core.conversations.adapters.email.send_email` (which owns
     the SMTP / OAuth dispatch fork + compliance + tracking machinery)
@@ -566,4 +628,4 @@ async def _run_ai_email_reply(
     )
 
 
-__all__ = ["route_email_inbound", "route_whatsapp_inbound"]
+__all__ = ["route_email_inbound", "route_whatsapp_inbound", "run_whatsapp_ai_turn"]
