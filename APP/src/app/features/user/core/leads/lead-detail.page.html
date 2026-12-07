@@ -455,13 +455,39 @@
 @if (deleteOpen() && lead(); as l) {
   <app-confirm-dialog
     [title]="'Delete this lead?'"
-    [body]="'This cannot be undone. The linked contact and its activity history remain. Tasks and appointments scoped to this lead will be unscoped.'"
+    [body]="
+      canDeleteContact()
+        ? 'This cannot be undone. Tasks and appointments scoped to this lead will be unscoped.'
+        : 'This cannot be undone. The linked contact and its activity history remain. Tasks and appointments scoped to this lead will be unscoped.'
+    "
     [confirmLabel]="'Delete'"
     [danger]="true"
     [submitting]="deleteSubmitting()"
+    [error]="deleteError()"
     (confirm)="confirmDelete()"
     (cancel)="closeDelete()"
-  />
+  >
+    @if (canDeleteContact()) {
+      <label class="flex cursor-pointer items-start gap-2.5 px-5 pb-4 text-[13px] text-default">
+        <input
+          type="checkbox"
+          class="checkbox mt-0.5 shrink-0"
+          [checked]="deleteContactToo()"
+          [disabled]="deleteSubmitting()"
+          (change)="deleteContactToo.set($any($event.target).checked)"
+        />
+        <span>
+          Also delete the linked contact
+          @if (contact()?.full_name; as name) {
+            <span class="font-semibold">{{ name }}</span>
+          }
+          <span class="mt-0.5 block text-[12px] text-muted">
+            Kept anyway if it still has other leads, appointments or walk-ins.
+          </span>
+        </span>
+      </label>
+    }
+  </app-confirm-dialog>
 }
 
 <!-- Lost-reason modal: opens when the Edit-lead modal reports a

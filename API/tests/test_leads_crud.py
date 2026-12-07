@@ -170,7 +170,8 @@ async def test_create_list_get_patch_delete(layered_client, seeded_admin):
 
     # DELETE
     delete = await layered_client.delete(f"/api/v1/leads/{lead_id}", headers=headers)
-    assert delete.status_code == 204
+    assert delete.status_code == 200, delete.text
+    assert delete.json() == {"contact_deleted": False}
 
     after = await layered_client.get(f"/api/v1/leads/{lead_id}", headers=headers)
     assert after.status_code == 404

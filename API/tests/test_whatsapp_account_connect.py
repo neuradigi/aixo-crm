@@ -172,6 +172,25 @@ def _meta_401_factory():
     return lambda: _Client()
 
 
+def _meta_outage_factory():
+    """Meta-side failure that says nothing about the token."""
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return None
+
+        async def get(self, _url, headers=None):
+            return httpx.Response(
+                503,
+                json={"error": {"message": "Service temporarily unavailable", "code": 2}},
+            )
+
+    return lambda: _Client()
+
+
 # --- audit silencer ------------------------------------------------------
 
 
@@ -529,6 +548,32 @@ class TestTestConnection:
             await wa_connect.test_connection(session, http_client_factory=_meta_401_factory())
         assert integration.status == IntegrationStatus.error
         assert "Invalid OAuth" in (integration.last_error or "")
+
+    @pytest.mark.asyncio
+    async def test_meta_outage_keeps_connected(self):
+        session = _CapturingSession()
+        integration, config = _existing_connected_pair()
+        session.rows[Integration] = [integration]
+        session.rows[WhatsAppAccountConfig] = [config]
+
+        with pytest.raises(wa_connect.MetaValidationError, match="temporarily unavailable"):
+            await wa_connect.test_connection(session, http_client_factory=_meta_outage_factory())
+        assert integration.status == IntegrationStatus.connected
+        assert integration.last_error is None
+
+    @pytest.mark.asyncio
+    async def test_error_row_recovers_when_token_works_again(self):
+        session = _CapturingSession()
+        integration, config = _existing_connected_pair()
+        integration.status = IntegrationStatus.error
+        integration.last_error = "Meta API rejected the credentials: expired"
+        session.rows[Integration] = [integration]
+        session.rows[WhatsAppAccountConfig] = [config]
+
+        result = await wa_connect.test_connection(session, http_client_factory=_meta_ok_factory())
+        assert result["status"] == "connected"
+        assert integration.status == IntegrationStatus.connected
+        assert integration.last_error is None
 
     @pytest.mark.asyncio
     async def test_raises_when_never_connected(self):

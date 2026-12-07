@@ -190,7 +190,15 @@ async def get_status(session: AsyncSession) -> dict[str, Any]:
 class MetaValidationError(Exception):
     """Raised when Meta rejects the supplied credentials. Message text
     is taken verbatim from Meta's error response so the operator can
-    diagnose ("(#190) Invalid OAuth access token", etc.)."""
+    diagnose ("(#190) Invalid OAuth access token", etc.).
+
+    ``credentials_rejected`` is False when the failure says nothing
+    about the token — a Meta outage or rate limit — so a health check
+    can report it without marking the connection broken."""
+
+    def __init__(self, message: str, *, credentials_rejected: bool = True) -> None:
+        super().__init__(message)
+        self.credentials_rejected = credentials_rejected
 
 
 class WabaPhoneMismatch(Exception):
@@ -236,8 +244,10 @@ async def _validate_with_meta(
     async with http_client_factory() as client:
         response = await client.get(url, headers=headers)
     if response.status_code >= 400:
-        message = _extract_meta_error(response)
-        raise MetaValidationError(message)
+        raise MetaValidationError(
+            _extract_meta_error(response),
+            credentials_rejected=_is_credential_rejection(response),
+        )
     body = response.json()
     if not isinstance(body, dict):
         raise MetaValidationError(f"unexpected meta response shape: {body!r}")
@@ -297,6 +307,36 @@ def _extract_meta_error(response: httpx.Response) -> str:
         if isinstance(err, dict) and isinstance(err.get("message"), str):
             return f"Meta API rejected the credentials: {err['message']}"
     return f"HTTP {response.status_code}: {response.text[:200]}"
+
+
+# Meta error codes that condemn the token itself: 190 expired / revoked,
+# 102 session invalid, 10 and 200-299 permission lost. Code 100 subcode
+# 33 is the phone object no longer visible to the token (asset unassigned).
+# Everything else — 5xx, rate limits (4, 17, 32, 613, 80007), "temporary"
+# codes 1/2 — is Meta-side and leaves the stored token presumed good.
+_CREDENTIAL_ERROR_CODES = frozenset({10, 102, 190})
+
+
+def _is_credential_rejection(response: httpx.Response) -> bool:
+    """True when Meta's error means the stored token or its permissions
+    are no good, as opposed to an outage or throttle."""
+    if response.status_code in (401, 403):
+        return True
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    err = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(err, dict):
+        return False
+    code = err.get("code")
+    if not isinstance(code, int):
+        return False
+    return (
+        code in _CREDENTIAL_ERROR_CODES
+        or 200 <= code <= 299
+        or (code == 100 and err.get("error_subcode") == 33)
+    )
 
 
 # --- writes --------------------------------------------------------------
@@ -577,36 +617,39 @@ async def test_connection(
     *,
     http_client_factory: HttpClientFactory = _default_http_client_factory,
 ) -> dict[str, Any]:
-    """Ping Meta with stored credentials. Updates status + last_error
-    based on the response.
+    """Ping Meta with stored credentials and record the verdict.
 
-    Used by the Settings UI's "Test" button (Step 3.5.2) and any
-    pre-dispatch health check we add later."""
-    bundle = await get_active_config(session)
-    if bundle is None:
-        # Try to be helpful — distinguish "never connected" from
-        # "disconnected" by re-reading the integration row.
-        integration = await _get_integration_row(session)
-        if integration is None:
-            raise MetaValidationError("WhatsApp is not connected for this org.")
+    Used by the Settings UI's "Test" button, the dashboard badge's live
+    check, and the hourly health sweep. A row already in `error` that
+    still holds a token is re-verified too, so a token that works again
+    flips back to `connected` without a reconnect.
+
+    Only a credential rejection (expired / revoked token, lost
+    permission) flips the row to `error`. An outage or rate limit is
+    re-raised without touching the status — `error` stops every send,
+    and a Meta blip says nothing about the token."""
+    integration = await _get_integration_row(session)
+    if integration is None:
+        raise MetaValidationError("WhatsApp is not connected for this org.")
+    if integration.access_token_enc is None:
         # Disconnected (token nulled) — surface the dedicated message.
         raise MetaValidationError(f"WhatsApp is {integration.status.value}; reconnect first.")
-    integration, config = bundle
-    if integration.access_token_enc is None:
+    config = await _get_config_row(session, integration_id=integration.id)
+    if config is None:
         raise MetaValidationError("Stored credentials are missing; reconnect required.")
-    plaintext_token = decrypt(integration.access_token_enc)
     try:
         await _validate_with_meta(
             phone_id=config.phone_id,
-            access_token=plaintext_token,
+            access_token=decrypt(integration.access_token_enc),
             api_version=config.api_version,
             http_client_factory=http_client_factory,
         )
     except MetaValidationError as exc:
-        integration.status = IntegrationStatus.error
-        integration.last_error = str(exc)[:1024]
-        await session.commit()
-        await session.refresh(integration)
+        if exc.credentials_rejected:
+            integration.status = IntegrationStatus.error
+            integration.last_error = str(exc)[:1024]
+            await session.commit()
+            await session.refresh(integration)
         raise
 
     # Success → clear any previous error if present.

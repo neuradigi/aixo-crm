@@ -356,6 +356,21 @@ export interface LeadListQuery {
   filter?: FilterDsl | null;
 }
 
+/** `DELETE /leads/{id}` result. `contact_deleted` is false when the
+ *  option was off, or the contact was kept because another lead, an
+ *  appointment or a walk-in still references it. */
+export interface LeadDeleteResult {
+  contact_deleted: boolean;
+}
+
+/** `POST /leads/bulk-delete` result. Contact counts stay 0 unless
+ *  `delete_contacts` was sent; kept ones are still linked elsewhere. */
+export interface LeadBulkDeleteResult {
+  deleted: number;
+  contacts_deleted: number;
+  contacts_kept: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class LeadsApiService extends BaseCrudApiService<Lead, LeadCreate, LeadUpdate> {
   protected readonly base = `${environment.apiBaseUrl}/leads`;
@@ -514,9 +529,20 @@ export class LeadsApiService extends BaseCrudApiService<Lead, LeadCreate, LeadUp
     });
   }
 
-  bulkDelete(ids: string[]): Observable<{ deleted: number }> {
-    return this.http.post<{ deleted: number }>(`${this.base}/bulk-delete`, {
+  /** `deleteContacts` also deletes the leads' contacts (needs
+   *  `contacts.write`); ones still linked elsewhere are kept. */
+  bulkDelete(ids: string[], deleteContacts = false): Observable<LeadBulkDeleteResult> {
+    return this.http.post<LeadBulkDeleteResult>(`${this.base}/bulk-delete`, {
       ids,
+      delete_contacts: deleteContacts,
+    });
+  }
+
+  /** Delete one lead. `deleteContact` also deletes its contact (needs
+   *  `contacts.write`) unless it is still linked elsewhere. */
+  deleteLead(id: string, deleteContact: boolean): Observable<LeadDeleteResult> {
+    return this.http.delete<LeadDeleteResult>(`${this.base}/${id}`, {
+      params: { delete_contact: deleteContact },
     });
   }
 

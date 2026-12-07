@@ -46,9 +46,13 @@ const CTA: Record<Exclude<BadgeStatus, 'checking'>, { label: string; classes: st
  * plus a button that opens the WhatsApp panel on the Integrations page
  * (`?connector=whatsapp`).
  *
- * Gated on `settings.integrations.manage`: `GET /whatsapp/status`
- * requires it server-side, and it is the same key that gates the
- * WhatsApp card the button lands on. Roles without it see nothing.
+ * The status is checked live with Meta on load (`POST /whatsapp/test`),
+ * so an expired token shows "Reconnect required" instead of the stale
+ * stored "Connected".
+ *
+ * Gated on `settings.integrations.manage`: the WhatsApp status and test
+ * endpoints require it server-side, and it is the same key that gates
+ * the WhatsApp card the button lands on. Roles without it see nothing.
  */
 @Component({
   selector: 'app-whatsapp-status-badge',
@@ -130,7 +134,7 @@ export class WhatsAppStatusBadgeComponent {
   constructor() {
     if (!this.canManage()) return;
     this.api
-      .getWhatsAppStatus()
+      .checkWhatsAppStatus()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (s) => this.status.set(s),

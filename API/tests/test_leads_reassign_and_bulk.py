@@ -1,13 +1,15 @@
 """HTTP-level coverage for leads reassign + bulk endpoints.
 
-Five cases — mirrors `test_contacts_reassign_and_bulk.py` for the leads
+Mirrors `test_contacts_reassign_and_bulk.py` for the leads
 entity:
 
   1. `POST /leads/{id}/reassign` writes new owner + audit activity +
      bumps `last_activity_at`.
   2. `POST /leads/bulk-reassign` updates N rows + writes N audit
      activities.
-  3. `POST /leads/bulk-delete` removes N rows.
+  3. `POST /leads/bulk-delete` removes N rows; with `delete_contacts`
+     it also deletes contacts nothing else references and keeps the
+     rest; asking to delete the contact needs `contacts.write`.
   4. Cross-tenant target user → 422.
   5. Caller without `leads.reassign` → 403.
 """
@@ -275,6 +277,73 @@ async def test_bulk_delete_removes_rows(layered_client, seeded_admin):
             assert remaining == []
     finally:
         reset_context(ctx)
+
+
+@pytest.mark.asyncio
+async def test_bulk_delete_with_contacts_keeps_still_linked_ones(layered_client, seeded_admin):
+    from tests.conftest import TestSession
+
+    org = seeded_admin["org"]
+    user = seeded_admin["user"]
+    await _grant(seeded_admin["role"].id, "leads.read", "leads.write", "contacts.write")
+    await _seed_leads_pipeline(org.id)
+    lone_contact = await _seed_contact(org.id)
+    shared_contact = await _seed_contact(org.id)
+    lone_lead = await _seed_lead(org.id, lone_contact)
+    shared_lead = await _seed_lead(org.id, shared_contact)
+    await _seed_lead(org.id, shared_contact)
+
+    token = await _login(
+        layered_client,
+        org_slug=org.slug,
+        email=user.email,
+        password=seeded_admin["password"],
+    )
+    resp = await layered_client.post(
+        "/api/v1/leads/bulk-delete",
+        json={"ids": [str(lone_lead), str(shared_lead)], "delete_contacts": True},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"deleted": 2, "contacts_deleted": 1, "contacts_kept": 1}
+
+    ctx = set_context(RequestContext(org_id=org.id))
+    try:
+        async with TestSession() as session:
+            left = (
+                (
+                    await session.execute(
+                        select(Contact.id).where(Contact.id.in_([lone_contact, shared_contact]))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert left == [shared_contact]
+    finally:
+        reset_context(ctx)
+
+
+@pytest.mark.asyncio
+async def test_delete_with_contact_requires_contacts_write(layered_client, seeded_admin):
+    org = seeded_admin["org"]
+    user = seeded_admin["user"]
+    await _grant(seeded_admin["role"].id, "leads.read", "leads.write")
+    await _seed_leads_pipeline(org.id)
+    lead_id = await _seed_lead(org.id, await _seed_contact(org.id))
+
+    token = await _login(
+        layered_client,
+        org_slug=org.slug,
+        email=user.email,
+        password=seeded_admin["password"],
+    )
+    resp = await layered_client.delete(
+        f"/api/v1/leads/{lead_id}",
+        params={"delete_contact": "true"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 403, resp.text
 
 
 @pytest.mark.asyncio

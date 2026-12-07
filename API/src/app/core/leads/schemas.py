@@ -434,10 +434,29 @@ class LeadReassign(BaseModel):
 
 
 LeadBulkReassign = BulkReassign
-LeadBulkDelete = BulkDelete
 
 LeadBulkReassignResult = BulkReassignResult
-LeadBulkDeleteResult = BulkDeleteResult
+
+
+class LeadBulkDelete(BulkDelete):
+    """Bulk delete. ``delete_contacts`` also deletes the leads' contacts
+    that nothing else (another lead, an appointment, a walk-in) still
+    references; the rest are kept. Needs ``contacts.write``."""
+
+    delete_contacts: bool = False
+
+
+class LeadBulkDeleteResult(BulkDeleteResult):
+    contacts_deleted: int = 0
+    contacts_kept: int = 0
+
+
+class LeadDeleteResult(BaseModel):
+    """Single delete outcome. ``contact_deleted`` is False when the
+    option was off, or when the contact is still referenced elsewhere
+    and was kept."""
+
+    contact_deleted: bool
 
 
 class LeadBulkMoveStageRequest(BulkIds, MoveStageRequest):

@@ -1041,13 +1041,35 @@
     [title]="
       'Delete ' + state.selectedCount() + ' lead' + (state.selectedCount() === 1 ? '' : 's') + '?'
     "
-    [body]="'This cannot be undone. Contacts and activities linked to these leads remain in their respective timelines.'"
+    [body]="
+      canDeleteContacts()
+        ? 'This cannot be undone.'
+        : 'This cannot be undone. Contacts and activities linked to these leads remain in their respective timelines.'
+    "
     [confirmLabel]="'Delete'"
     [danger]="true"
     [submitting]="state.bulkSubmitting()"
     (confirm)="onBulkDelete()"
     (cancel)="closeBulkModal()"
-  />
+  >
+    @if (canDeleteContacts()) {
+      <label class="flex cursor-pointer items-start gap-2.5 px-5 pb-4 text-[13px] text-default">
+        <input
+          type="checkbox"
+          class="checkbox mt-0.5 shrink-0"
+          [checked]="bulkDeleteContacts()"
+          [disabled]="state.bulkSubmitting()"
+          (change)="bulkDeleteContacts.set($any($event.target).checked)"
+        />
+        <span>
+          Also delete the linked contacts
+          <span class="mt-0.5 block text-[12px] text-muted">
+            Contacts that still have other leads, appointments or walk-ins are kept.
+          </span>
+        </span>
+      </label>
+    }
+  </app-confirm-dialog>
 }
 
 <!-- Single-lead update / reassign (sir's Update Status modal). The

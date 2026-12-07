@@ -477,6 +477,29 @@ async def count_delete_blockers_for_contacts(
     }
 
 
+_REFERENCED_CONTACT_IDS_SQL = text(
+    "SELECT c.id FROM tbl_contacts c "
+    "WHERE c.id = ANY(:ids) AND c.org_id = :org AND ("
+    "  EXISTS (SELECT 1 FROM tbl_leads l WHERE l.contact_id = c.id) "
+    "  OR EXISTS (SELECT 1 FROM tbl_appointments a WHERE a.contact_id = c.id) "
+    "  OR EXISTS (SELECT 1 FROM tbl_walk_ins w WHERE w.contact_id = c.id))"
+)
+
+
+async def list_referenced_contact_ids(
+    session: AsyncSession, *, ids: list[uuid.UUID], org_id: uuid.UUID
+) -> set[uuid.UUID]:
+    """The subset of ``ids`` a lead, appointment or walk-in still points
+    at — the RESTRICT FKs that block deleting those contacts."""
+    if not ids:
+        return set()
+    rows = await session.execute(
+        _REFERENCED_CONTACT_IDS_SQL,
+        {"ids": [str(i) for i in ids], "org": str(org_id)},
+    )
+    return {row.id for row in rows}
+
+
 async def find_duplicate_candidates(
     session: AsyncSession,
     *,

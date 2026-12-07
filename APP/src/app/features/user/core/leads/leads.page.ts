@@ -70,6 +70,7 @@ import { extractApiError } from '@core/services/api-error.util';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import {
   Lead,
+  LeadBulkDeleteResult,
   LeadCreate,
   LeadListQuery,
   LeadSortKey,
@@ -202,6 +203,11 @@ export class LeadsPageComponent {
   protected readonly canFilterByOwner = computed(() =>
     this.auth.currentPermissions().includes('users.read'),
   );
+  protected readonly canDeleteContacts = computed(() =>
+    this.auth.currentPermissions().includes('contacts.write'),
+  );
+  /** "Also delete the linked contacts" checkbox in the bulk-delete dialog. */
+  protected readonly bulkDeleteContacts = signal(false);
 
   readonly view = signal<View>('pipeline');
   readonly searchControl = new FormControl('', { nonNullable: true });
@@ -2197,6 +2203,7 @@ export class LeadsPageComponent {
     this.state.bulkModal.set(null);
     this.state.bulkSubmitting.set(false);
     this.state.bulkError.set(null);
+    this.bulkDeleteContacts.set(false);
   }
 
   protected onBulkReassign(payload: ReassignConfirm): void {
@@ -2226,19 +2233,23 @@ export class LeadsPageComponent {
   protected onBulkDelete(): void {
     const ids = [...this.state.selectedIds()];
     if (ids.length === 0) return;
+    const deleteContacts = this.canDeleteContacts() && this.bulkDeleteContacts();
     this.state.bulkSubmitting.set(true);
     this.state.bulkError.set(null);
     this.api
-      .bulkDelete(ids)
+      .bulkDelete(ids, deleteContacts)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (res) => {
           this.state.bulkSubmitting.set(false);
           this.clearSelection();
           this.closeBulkModal();
           this.reload();
           this.reloadRollup();
-          this.toast.success(`${this.leadCountLabel(ids.length)} deleted`);
+          this.toast.success(
+            `${this.leadCountLabel(ids.length)} deleted`,
+            deleteContacts ? { subtitle: this.contactsDeletedLabel(res) } : undefined,
+          );
         },
         error: (err: HttpErrorResponse) => {
           this.state.bulkSubmitting.set(false);
@@ -2252,6 +2263,13 @@ export class LeadsPageComponent {
 
   private leadCountLabel(n: number): string {
     return `${n} lead${n === 1 ? '' : 's'}`;
+  }
+
+  private contactsDeletedLabel(res: LeadBulkDeleteResult): string {
+    const n = res.contacts_deleted;
+    const deleted = `${n} contact${n === 1 ? '' : 's'} deleted`;
+    if (res.contacts_kept === 0) return deleted;
+    return `${deleted}, ${res.contacts_kept} kept — still linked to other leads, appointments or walk-ins.`;
   }
 
   /** Ids currently being hydrated. Prevents the reactive effect from

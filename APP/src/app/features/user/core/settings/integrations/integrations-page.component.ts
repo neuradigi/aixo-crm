@@ -538,7 +538,9 @@ export class IntegrationsPageComponent {
       integrations: this.api.list(),
       subscriptions: this.api.listSubscriptions(),
       dlq: this.api.listDlq({ page: 1, size: 1, include_replayed: false }),
-      whatsapp: this.api.getWhatsAppStatus(),
+      // Live Meta check on first open; refetches follow a card action
+      // that already wrote the fresh status, so they read the row.
+      whatsapp: this.hasLoaded ? this.api.getWhatsAppStatus() : this.api.checkWhatsAppStatus(),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

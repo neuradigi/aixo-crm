@@ -121,6 +121,9 @@ export class LeadDetailPageComponent implements OnInit {
   readonly deleteOpen = signal(false);
   readonly deleteSubmitting = signal(false);
   readonly deleteError = signal<string | null>(null);
+  /** "Also delete the linked contact" checkbox in the delete dialog. */
+  readonly deleteContactToo = signal(false);
+  readonly canDeleteContact = computed(() => this.auth.hasPermission('contacts.write'));
 
   /** Update-Status quick-action modal (sir's screenshot). Additive
    *  alongside Edit / Delete — the full authoring modal keeps its
@@ -490,6 +493,7 @@ export class LeadDetailPageComponent implements OnInit {
 
   protected onDelete(): void {
     this.deleteError.set(null);
+    this.deleteContactToo.set(false);
     this.deleteOpen.set(true);
   }
 
@@ -502,15 +506,25 @@ export class LeadDetailPageComponent implements OnInit {
   protected confirmDelete(): void {
     const l = this.lead();
     if (!l) return;
+    const deleteContact = this.canDeleteContact() && this.deleteContactToo();
     this.deleteSubmitting.set(true);
     this.deleteError.set(null);
     this.api
-      .delete(l.id)
+      .deleteLead(l.id, deleteContact)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: ({ contact_deleted }) => {
           this.deleteSubmitting.set(false);
           this.closeDelete();
+          if (contact_deleted) {
+            this.toast.success('Lead and contact deleted.');
+          } else if (deleteContact) {
+            this.toast.info('Lead deleted. Contact kept.', {
+              subtitle: 'It is still linked to another lead, an appointment or a walk-in.',
+            });
+          } else {
+            this.toast.success('Lead deleted.');
+          }
           this.router.navigate(['/user/leads']);
         },
         error: (err: HttpErrorResponse) => {

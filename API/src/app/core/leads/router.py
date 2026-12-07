@@ -47,6 +47,7 @@ from src.app.core.leads.schemas import (
     LeadBulkReassign,
     LeadBulkReassignResult,
     LeadCreate,
+    LeadDeleteResult,
     LeadIngestOut,
     LeadListResponse,
     LeadOut,
@@ -101,6 +102,16 @@ from src.app.shared.db import get_db
 router = APIRouter(prefix="/leads", tags=["Leads"])
 
 _CUSTOM_PREFIX = "custom."
+
+
+async def _ensure_contacts_write(db: AsyncSession, user: User) -> None:
+    """403 unless the caller may change contacts — for lead actions
+    that also write the linked contact."""
+    if not await role_has_permission(db, user.role_id, "contacts.write"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Missing permission(s): contacts.write",
+        )
 
 
 def _extract_custom_filters(request: Request) -> list[tuple[str, str]]:
@@ -266,11 +277,8 @@ async def create_lead_endpoint(
     Non-empty ``contact_tags`` change the contact, so they additionally
     need ``contacts.write`` (same rule as the Update Status modal).
     """
-    if payload.contact_tags and not await role_has_permission(db, user.role_id, "contacts.write"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing permission(s): contacts.write",
-        )
+    if payload.contact_tags:
+        await _ensure_contacts_write(db, user)
     result = await ingest_lead(
         db,
         org_id=user.org_id,
@@ -515,14 +523,21 @@ async def update_lead_endpoint(
     return LeadOut.model_validate(lead)
 
 
-@router.delete("/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{lead_id}", response_model=LeadDeleteResult)
 async def delete_lead_endpoint(
     lead_id: uuid.UUID,
+    delete_contact: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
     caller: User = Depends(require_permissions("leads.write")),
-) -> Response:
-    await delete_lead(db, lead_id=lead_id, caller=caller)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+) -> LeadDeleteResult:
+    """Delete a lead. ``delete_contact=true`` (needs ``contacts.write``)
+    also deletes its contact unless something else still references it."""
+    if delete_contact:
+        await _ensure_contacts_write(db, caller)
+    contact_deleted = await delete_lead(
+        db, lead_id=lead_id, caller=caller, delete_contact=delete_contact
+    )
+    return LeadDeleteResult(contact_deleted=contact_deleted)
 
 
 @router.post("/{lead_id}/move-stage", response_model=LeadOut)
@@ -682,8 +697,11 @@ async def bulk_delete_leads_endpoint(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permissions("leads.write")),
 ) -> LeadBulkDeleteResult:
-    n = await bulk_delete_leads(db, ids=payload.ids, org_id=user.org_id)
-    return LeadBulkDeleteResult(deleted=n)
+    if payload.delete_contacts:
+        await _ensure_contacts_write(db, user)
+    return await bulk_delete_leads(
+        db, ids=payload.ids, org_id=user.org_id, delete_contacts=payload.delete_contacts
+    )
 
 
 # --- Bulk move-stage (F4) ---------------------------------------------------

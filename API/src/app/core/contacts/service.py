@@ -1421,6 +1421,34 @@ async def bulk_delete_contacts(
     return deleted
 
 
+async def delete_unreferenced_contacts(
+    session: AsyncSession,
+    *,
+    ids: list[uuid.UUID],
+    org_id: uuid.UUID,
+) -> int:
+    """Delete the contacts among ``ids`` that no lead, appointment or
+    walk-in references any more; keep the rest. Returns how many went.
+
+    Backs the lead delete's "also delete the linked contact" option. It
+    runs after the leads are gone, so a contact only those leads pointed
+    at is now free, while one with other leads or bookings is kept
+    instead of failing the delete. A lone contact takes the full
+    single-delete path (workflow-schedule cascade + audit); a batch
+    takes the same bulk path as the contacts list."""
+    unique_ids = list(dict.fromkeys(ids))
+    referenced = await data_access.list_referenced_contact_ids(
+        session, ids=unique_ids, org_id=org_id
+    )
+    free = [cid for cid in unique_ids if cid not in referenced]
+    if not free:
+        return 0
+    if len(free) == 1:
+        await delete_contact(session, contact_id=free[0])
+        return 1
+    return await bulk_delete_contacts(session, ids=free, org_id=org_id)
+
+
 # --- Duplicate check + CSV export -------------------------------------------
 
 

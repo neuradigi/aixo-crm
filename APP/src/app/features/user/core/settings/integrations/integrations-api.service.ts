@@ -22,7 +22,7 @@
  */
 import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable } from 'rxjs';
+import { Observable, catchError } from 'rxjs';
 
 import { environment } from '../../../../../../environments/environment';
 import { buildHttpParams } from '../../shared/services/query-builder';
@@ -571,6 +571,15 @@ export class IntegrationsApiService {
    *  case. Also 400 when the org has never connected. */
   testWhatsApp(): Observable<WhatsAppStatus> {
     return this.http.post<WhatsAppStatus>(`${this.base}/whatsapp/test`, {});
+  }
+
+  /** Live connection status: asks Meta now instead of trusting the
+   *  stored row, so a token that expired since the last check doesn't
+   *  still read "Connected". When the test 400s (token rejected, Meta
+   *  down, or never connected) the stored projection — which the test
+   *  just updated — carries the verdict. */
+  checkWhatsAppStatus(): Observable<WhatsAppStatus> {
+    return this.testWhatsApp().pipe(catchError(() => this.getWhatsAppStatus()));
   }
 
   /** Null the stored token + flip status to `disconnected`. Sidecar

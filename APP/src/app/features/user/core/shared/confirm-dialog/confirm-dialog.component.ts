@@ -16,6 +16,10 @@ import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from 
  *     (cancel)="onCancel()"
  *   />
  *
+ * Projected content renders between the body and the error — for an
+ * extra choice such as an "also delete the linked contact" checkbox.
+ * It brings its own padding (`px-5 pb-4` lines up with the body).
+ *
  * Reused across the contacts, leads, walk-ins, appointments, and
  * tasks pages.
  */

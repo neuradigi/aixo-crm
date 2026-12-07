@@ -59,6 +59,7 @@ from src.app.core.leads.models import (
 )
 from src.app.core.leads.schemas import (
     LOST_REASONS,
+    LeadBulkDeleteResult,
     LeadCreate,
     LeadScoringRuleCreate,
     LeadScoringRuleUpdate,
@@ -733,9 +734,13 @@ async def update_lead(
 
 
 async def delete_lead(
-    session: AsyncSession, *, lead_id: uuid.UUID, caller: Any | None = None
-) -> None:
-    """Hard-delete a lead.
+    session: AsyncSession,
+    *,
+    lead_id: uuid.UUID,
+    caller: Any | None = None,
+    delete_contact: bool = False,
+) -> bool:
+    """Hard-delete a lead. Returns whether its contact was deleted too.
 
     When ``caller`` is supplied, applies the same row-level visibility
     the GET endpoint uses — a junior rep without `users.read` cannot
@@ -743,6 +748,10 @@ async def delete_lead(
     RESTRICT `IntegrityError` (leads referenced by
     walk_ins.linked_lead_id, activities, tasks) into a clean 409 so
     the operator sees a helpful message instead of a raw 500.
+
+    ``delete_contact`` also deletes the lead's contact once the lead is
+    gone — unless another lead, an appointment or a walk-in still
+    references it, in which case the contact is kept (returns False).
     """
     if caller is not None:
         lead = await get_lead_visible_to(session, caller=caller, lead_id=lead_id)
@@ -750,6 +759,8 @@ async def delete_lead(
         lead = ensure_found(await get_lead(session, lead_id), entity="lead")
     before = _snapshot(lead)
     lead_uuid = lead.id
+    contact_id = lead.contact_id
+    org_id = lead.org_id
     await _da.delete_lead_row(session, lead)
     try:
         await session.commit()
@@ -770,6 +781,13 @@ async def delete_lead(
         entity_id=lead_uuid,
         before=before,
     )
+
+    if not delete_contact:
+        return False
+    deleted = await _contacts_service.delete_unreferenced_contacts(
+        session, ids=[contact_id], org_id=org_id
+    )
+    return deleted == 1
 
 
 async def _build_list_query(
@@ -1725,9 +1743,14 @@ async def bulk_delete_leads(
     *,
     ids: list[uuid.UUID],
     org_id: uuid.UUID,
-) -> int:
+    delete_contacts: bool = False,
+) -> LeadBulkDeleteResult:
     """Hard-delete N leads. Belt + suspenders: `org_id` in WHERE alongside
     the per-tenant RLS policy.
+
+    ``delete_contacts`` also deletes the deleted leads' contacts, except
+    those another lead, an appointment or a walk-in still references —
+    those are kept and counted in ``contacts_kept``.
 
     Wraps FK RESTRICT ``IntegrityError`` into a clean 409 (same shape
     the single-delete path returns) so an operator whose selection
@@ -1741,6 +1764,7 @@ async def bulk_delete_leads(
     # Batched hydrate avoids the N+1 the reassign path used to have.
     leads = await _da.list_leads_by_ids_in_org(session, ids=ids, org_id=org_id)
     snapshots = [(lead.id, _snapshot(lead)) for lead in leads]
+    contact_ids = list(dict.fromkeys(lead.contact_id for lead in leads))
 
     rowcount = await _da.bulk_delete_leads_by_ids(session, ids=ids, org_id=org_id)
     try:
@@ -1764,7 +1788,16 @@ async def bulk_delete_leads(
             before=before,
         )
 
-    return rowcount
+    if not delete_contacts:
+        return LeadBulkDeleteResult(deleted=rowcount)
+    contacts_deleted = await _contacts_service.delete_unreferenced_contacts(
+        session, ids=contact_ids, org_id=org_id
+    )
+    return LeadBulkDeleteResult(
+        deleted=rowcount,
+        contacts_deleted=contacts_deleted,
+        contacts_kept=len(contact_ids) - contacts_deleted,
+    )
 
 
 # --- Scoring rule CRUD ------------------------------------------------------
