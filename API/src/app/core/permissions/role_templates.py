@@ -229,6 +229,10 @@ _CORE_OWNER_KEYS: list[str] = _CORE_ADMIN_KEYS + [
     # invoice surface but cannot mutate plan / payment state.
     "billing.manage",
     "leads.scoring.manage",
+    # Round-robin eligibility for ad / widget / import leads. The Owner
+    # role is locked (no UI edit), so without this grant an org whose
+    # only seller is the owner gets every inbound lead Unassigned.
+    "leads.own",
     # mailgun-inbound Step 5 — inspect / reprocess the Mailgun
     # inbound-email DLQ. Owner-only because the DLQ can contain PII
     # from every SMTP-sender inbound that failed ingest (spoofed
