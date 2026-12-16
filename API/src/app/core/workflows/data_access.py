@@ -969,13 +969,27 @@ async def list_runs_for_lead(
     limit: int,
 ) -> tuple[list[tuple[WorkflowRun, str, dict]], int]:
     """The newest ``limit`` runs about a lead, each with its workflow's
-    name and graph (for step labels), and how many there are in all:
+    name and the graph of the version that ran (for step labels — a
+    later edit may have removed or renamed its steps; the current graph
+    when that version wasn't recorded), and how many there are in all:
     runs one of the lead's ``lead.*`` events started, plus runs for its
     contact from ``since`` (when the lead was created) that aren't about
     another lead. One query; the total rides along as a window count."""
     stmt = (
-        select(WorkflowRun, Workflow.name, Workflow.graph, func.count().over().label("total"))
+        select(
+            WorkflowRun,
+            Workflow.name,
+            func.coalesce(WorkflowVersion.graph, Workflow.graph).label("graph"),
+            func.count().over().label("total"),
+        )
         .join(Workflow, Workflow.id == WorkflowRun.workflow_id)
+        .outerjoin(
+            WorkflowVersion,
+            and_(
+                WorkflowVersion.workflow_id == WorkflowRun.workflow_id,
+                WorkflowVersion.version == WorkflowRun.version,
+            ),
+        )
         .where(WorkflowRun.org_id == org_id)
         .where(
             or_(

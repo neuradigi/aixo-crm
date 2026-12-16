@@ -287,26 +287,32 @@ def _workflow_run_entry(
     lead: Lead, run: Any, workflow_name: str, graph: dict[str, Any], steps: list[Any]
 ) -> dict[str, Any]:
     """One timeline row per workflow run: the workflow's name and each
-    step it ran (the trigger left out), labelled as on the canvas."""
+    step it ran (the trigger left out), labelled as on the canvas. A
+    step recorded twice in a row (a wait parks, then resumes) shows
+    once, with its final result."""
     nodes = {
         node["id"]: node
         for node in graph.get("nodes") or []
         if isinstance(node, dict) and isinstance(node.get("id"), str)
     }
     step_rows: list[dict[str, Any]] = []
+    previous_node: str | None = None
     for step in steps:
         node = nodes.get(step.node_id) or {}
         node_type = str(node.get("type") or "")
         if node_type.startswith("trigger"):
             continue
         label = node.get("label") or (node.get("config") or {}).get("label") or node_type
-        step_rows.append(
-            {
-                "label": label or step.node_id,
-                "status": step.status.value,
-                "skip_reason": step.skip_reason,
-            }
-        )
+        row = {
+            "label": label or step.node_id,
+            "status": step.status.value,
+            "skip_reason": step.skip_reason,
+        }
+        if step.node_id == previous_node:
+            step_rows[-1] = row
+        else:
+            step_rows.append(row)
+        previous_node = step.node_id
     return {
         "id": run.id,
         "org_id": run.org_id,
@@ -392,8 +398,6 @@ async def _publish_note_added(session: AsyncSession, *, org_id: uuid.UUID, note:
         }
         if note.entity_type == "lead":
             payload["lead_id"] = str(note.entity_id)
-        await events_publish(
-            "note.added", payload, org_id=org_id, event_id=f"note_added:{note.id}"
-        )
+        await events_publish("note.added", payload, org_id=org_id, event_id=f"note_added:{note.id}")
     except Exception:
         logger.exception("activities.publish_note_added failed org=%s note=%s", org_id, note.id)

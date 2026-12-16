@@ -48,7 +48,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 try:
@@ -238,6 +238,7 @@ async def _publish_reminder(
         from src.app.core.events.bus import publish as events_publish
         from src.app.core.notifications import service as notifications_service
         from src.app.core.tenants.models import Organization
+        from src.app.core.workflows.local_time import zone
         from src.app.shared.context import (
             RequestContext,
             reset_context,
@@ -321,7 +322,7 @@ async def _publish_reminder(
                 user_id=appt.assigned_to_id,
                 type="appointment.reminder_due",
                 title=_reminder_title(appt, minutes_before),
-                body=_reminder_body(appt, contact),
+                body=_reminder_body(appt, contact, zone(org.timezone if org else None)),
                 payload={
                     "appointment_id": str(appt.id),
                     "contact_id": str(appt.contact_id) if appt.contact_id else None,
@@ -346,9 +347,11 @@ def _reminder_title(appt, minutes_before: int) -> str:
     return f"Reminder: {appt.title} in {lead}"
 
 
-def _reminder_body(appt, contact) -> str:
+def _reminder_body(appt, contact, tz: tzinfo) -> str:
+    """When (in the company's timezone — the bell must show the time the
+    appointment is at for the team, not UTC), with whom and where."""
     parts: list[str] = []
-    when_human = appt.scheduled_at.strftime("%a %b %d, %I:%M %p")
+    when_human = appt.scheduled_at.astimezone(tz).strftime("%a %b %d, %I:%M %p")
     parts.append(when_human)
     if contact is not None and contact.full_name:
         parts.append(f"with {contact.full_name}")
