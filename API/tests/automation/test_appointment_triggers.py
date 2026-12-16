@@ -28,6 +28,9 @@ from sqlalchemy import text as sql_text
 from src.app.core.appointments import (
     data_access as appointments_da,
 )
+from src.app.core.appointments import (
+    service as appt_service,
+)
 from src.app.core.appointments.models import (
     Appointment,
     AppointmentStatus,
@@ -175,8 +178,6 @@ async def test_appointment_create_publishes_booked(test_db, org_id):
     """The ``_publish_appointment_booked`` helper is wired at the
     end of ``create_appointment``. We intercept the bus.publish call
     + assert the envelope shape."""
-    from src.app.core.appointments import service as appt_service
-
     # Insert contact + assignee user row so create_appointment's
     # in-scope checks pass.
     contact_id = uuid.uuid4()
@@ -250,7 +251,7 @@ async def test_scheduler_picks_up_24h_window(test_db, org_id):
     window_start = target - timedelta(minutes=30)
     window_end = target + timedelta(minutes=30)
     rows = await appointments_da.find_due_for_reminder(
-        test_db, window_start=window_start, window_end=window_end
+        test_db, window_start=window_start, window_end=window_end, minutes_before=1440
     )
     ids = {r.id for r in rows}
     assert appt.id in ids
@@ -265,7 +266,7 @@ async def test_scheduler_picks_up_1h_window(test_db, org_id):
     window_start = target - timedelta(minutes=30)
     window_end = target + timedelta(minutes=30)
     rows = await appointments_da.find_due_for_reminder(
-        test_db, window_start=window_start, window_end=window_end
+        test_db, window_start=window_start, window_end=window_end, minutes_before=60
     )
     ids = {r.id for r in rows}
     assert appt.id in ids
@@ -283,9 +284,33 @@ async def test_scheduler_skips_past_appointments(test_db, org_id):
         test_db,
         window_start=now + timedelta(hours=23, minutes=30),
         window_end=now + timedelta(hours=24, minutes=30),
+        minutes_before=1440,
     )
     ids = {r.id for r in rows}
     assert appt.id not in ids
+
+
+async def test_reminder_claimed_once_then_skipped(test_db, org_id):
+    """A reminder is claimed once; the next sweep neither finds it nor
+    can claim it again, so it goes out once (the old ±30-minute bracket
+    sent the 1h reminder three or four times)."""
+    target = datetime.now(UTC) + timedelta(hours=1)
+    appt = await _make_appointment(test_db, org_id=org_id, scheduled_at=target)
+
+    assert await appt_service.claim_reminder(test_db, appointment_id=appt.id, minutes_before=60)
+    assert not await appt_service.claim_reminder(
+        test_db, appointment_id=appt.id, minutes_before=60
+    )
+
+    rows = await appointments_da.find_due_for_reminder(
+        test_db,
+        window_start=target - timedelta(minutes=5),
+        window_end=target + timedelta(minutes=5),
+        minutes_before=60,
+    )
+    assert appt.id not in {r.id for r in rows}
+    # Another offset of the same appointment is still due.
+    assert await appt_service.claim_reminder(test_db, appointment_id=appt.id, minutes_before=1440)
 
 
 # ---------------------------------------------------------------------------

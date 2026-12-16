@@ -16,6 +16,10 @@ import { buildHttpParams } from '../shared/services/query-builder';
  * up the `<lucide-icon>` binding on that row AND (worse) halts the
  * `@for` render for every row after it, which is why "Add note just
  * refreshed" until this list matched the backend.
+ *
+ * A lead's timeline also carries two entries that aren't stored
+ * activities: `created` (where the lead came from) and `workflow` (a
+ * workflow run and its steps — `WorkflowRunPayload`).
  */
 export type ActivityType =
   | 'note'
@@ -26,7 +30,25 @@ export type ActivityType =
   | 'task'
   | 'reassign'
   | 'convert'
-  | 'reschedule';
+  | 'reschedule'
+  | 'created'
+  | 'workflow';
+
+/** One step of a workflow run on a lead's timeline. */
+export interface WorkflowRunStep {
+  label: string;
+  status: 'pending' | 'running' | 'completed' | 'skipped' | 'errored';
+  skip_reason: string | null;
+}
+
+/** Payload of a `workflow` timeline entry. */
+export interface WorkflowRunPayload {
+  workflow_id: string;
+  workflow_name: string;
+  run_id: string;
+  status: string;
+  steps: WorkflowRunStep[];
+}
 
 export interface Activity {
   id: string;

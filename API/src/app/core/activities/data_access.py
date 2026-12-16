@@ -15,6 +15,8 @@ Three operations:
   * ``list_activities_for_entity`` — paginated read with COUNT, latest
     first. Tenant scoping is automatic via the ORM filter on
     ``TenantScoped``.
+  * ``list_lead_timeline_activities`` — a lead's entries plus its
+    contact's since the lead was created, for the lead timeline.
 """
 
 from __future__ import annotations
@@ -23,10 +25,11 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.activities.models import Activity, ActivityType
+from src.app.core.appointments.models import Appointment
 
 
 def insert_activity(
@@ -118,9 +121,47 @@ async def list_activities_for_entity(
     return list(rows), int(total)
 
 
+async def list_lead_timeline_activities(
+    session: AsyncSession,
+    *,
+    lead_id: uuid.UUID,
+    contact_id: uuid.UUID,
+    since: datetime,
+    limit: int,
+) -> tuple[list[Activity], int]:
+    """The newest ``limit`` activities for a lead's timeline and how
+    many there are in all: the lead's own entries, plus those logged on
+    its contact — and on the contact's appointments — from ``since``
+    (when the lead was created). One query; the total rides along as a
+    window count."""
+    contact_appointments = select(Appointment.id).where(Appointment.contact_id == contact_id)
+    match = or_(
+        and_(Activity.entity_type == "lead", Activity.entity_id == lead_id),
+        and_(
+            Activity.created_at >= since,
+            or_(
+                and_(Activity.entity_type == "contact", Activity.entity_id == contact_id),
+                and_(
+                    Activity.entity_type == "appointment",
+                    Activity.entity_id.in_(contact_appointments),
+                ),
+            ),
+        ),
+    )
+    stmt = (
+        select(Activity, func.count().over().label("total"))
+        .where(match)
+        .order_by(Activity.created_at.desc(), Activity.id.desc())
+        .limit(limit)
+    )
+    rows = (await session.execute(stmt)).all()
+    return [row.Activity for row in rows], int(rows[0].total) if rows else 0
+
+
 __all__ = [
     "bump_last_activity",
     "get_contact_id_of",
     "insert_activity",
     "list_activities_for_entity",
+    "list_lead_timeline_activities",
 ]

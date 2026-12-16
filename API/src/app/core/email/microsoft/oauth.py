@@ -33,10 +33,10 @@ import httpx
 from fastapi import HTTPException, status
 
 from config import (
-    MICROSOFT_CLIENT_ID,
-    MICROSOFT_CLIENT_SECRET,
+    MICROSOFT_GRAPH_CLIENT_ID,
+    MICROSOFT_GRAPH_CLIENT_SECRET,
     MICROSOFT_GRAPH_REDIRECT_URI,
-    MICROSOFT_TENANT,
+    MICROSOFT_GRAPH_TENANT_ID,
 )
 from src.app.core.email.oauth import TokenSet
 
@@ -67,17 +67,20 @@ class MicrosoftProvider:
 
     def authorize_url(self, *, state: str, redirect_uri: str) -> str:
         """Build the Microsoft consent URL the browser navigates to."""
-        if not MICROSOFT_CLIENT_ID:
+        # Both are needed: without the secret the code exchange after
+        # consent fails, so don't send the user to Microsoft at all.
+        if not MICROSOFT_GRAPH_CLIENT_ID or not MICROSOFT_GRAPH_CLIENT_SECRET:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
                     "Microsoft OAuth client is not configured. Set "
-                    "MICROSOFT_CLIENT_ID in .env — see "
-                    "tasks/app-updates/email/step-3-backend-outlook-adapter.md."
+                    "MICROSOFT_GRAPH_CLIENT_ID in config.env and "
+                    "MICROSOFT_GRAPH_CLIENT_SECRET in the SOPS secrets "
+                    "(run secrets-edit)."
                 ),
             )
         params = {
-            "client_id": MICROSOFT_CLIENT_ID,
+            "client_id": MICROSOFT_GRAPH_CLIENT_ID,
             "response_type": "code",
             "redirect_uri": redirect_uri,
             "response_mode": "query",
@@ -88,7 +91,7 @@ class MicrosoftProvider:
             # guarantees a refresh token comes back.
             "prompt": "consent",
         }
-        url_base = _AUTHORIZE_URL_TEMPLATE.format(tenant=MICROSOFT_TENANT)
+        url_base = _AUTHORIZE_URL_TEMPLATE.format(tenant=MICROSOFT_GRAPH_TENANT_ID)
         return f"{url_base}?{urlencode(params)}"
 
     async def exchange_code(
@@ -100,8 +103,8 @@ class MicrosoftProvider:
     ) -> TokenSet:
         """Exchange the OAuth `code` for tokens."""
         data = {
-            "client_id": MICROSOFT_CLIENT_ID,
-            "client_secret": MICROSOFT_CLIENT_SECRET,
+            "client_id": MICROSOFT_GRAPH_CLIENT_ID,
+            "client_secret": MICROSOFT_GRAPH_CLIENT_SECRET,
             "code": code,
             "redirect_uri": redirect_uri,
             "grant_type": "authorization_code",
@@ -126,8 +129,8 @@ class MicrosoftProvider:
         refresh — the caller MUST persist the new one if returned.
         """
         data = {
-            "client_id": MICROSOFT_CLIENT_ID,
-            "client_secret": MICROSOFT_CLIENT_SECRET,
+            "client_id": MICROSOFT_GRAPH_CLIENT_ID,
+            "client_secret": MICROSOFT_GRAPH_CLIENT_SECRET,
             "refresh_token": refresh_token,
             "grant_type": "refresh_token",
             "scope": " ".join(MICROSOFT_SCOPES),
@@ -179,7 +182,7 @@ def graph_redirect_uri() -> str:
 
 async def _post_token(data: dict, http_client: httpx.AsyncClient | None) -> dict:
     """POST `data` form-encoded to Microsoft's token endpoint."""
-    url = _TOKEN_URL_TEMPLATE.format(tenant=MICROSOFT_TENANT)
+    url = _TOKEN_URL_TEMPLATE.format(tenant=MICROSOFT_GRAPH_TENANT_ID)
     try:
         if http_client is not None:
             response = await http_client.post(url, data=data)

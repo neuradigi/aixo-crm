@@ -649,3 +649,52 @@ async def test_send_cascade_both_ids_supplied_returns_400(test_db):
             body_text="hi",
         )
     assert exc_info.value.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# 7. Marketing opt-out vs service reply
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_opted_out_contact_blocks_a_normal_send(test_db):
+    org = await _seed_org(test_db)
+    contact = await _seed_contact(test_db, org_id=org.id)
+    contact.email_opt_out = True
+    sender = await _seed_smtp_sender(test_db, org_id=org.id)
+    await test_db.commit()
+
+    with pytest.raises(email_adapter.OptedOut):
+        await email_adapter.send_email(
+            test_db,
+            org_id=org.id,
+            sender_user_id=uuid.uuid4(),
+            smtp_sender_id=sender.id,
+            contact_id=contact.id,
+            subject="Hello",
+            body_text="hi",
+        )
+    assert _smtp_calls == []
+
+
+@pytest.mark.asyncio
+async def test_opted_out_contact_still_gets_a_service_reply(test_db):
+    """Answering the customer's own email is service mail — a marketing
+    unsubscribe doesn't block it."""
+    org = await _seed_org(test_db)
+    contact = await _seed_contact(test_db, org_id=org.id)
+    contact.email_opt_out = True
+    sender = await _seed_smtp_sender(test_db, org_id=org.id)
+    await test_db.commit()
+
+    await email_adapter.send_email(
+        test_db,
+        org_id=org.id,
+        sender_user_id=uuid.uuid4(),
+        smtp_sender_id=sender.id,
+        contact_id=contact.id,
+        subject="Re: 2BHK",
+        body_text="Happy to help",
+        service_reply=True,
+    )
+    assert len(_smtp_calls) == 1

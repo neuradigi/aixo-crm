@@ -287,6 +287,7 @@ async def send_email(
     reply_to: str | None = None,
     attachments: Sequence[OutboundAttachment] = (),
     extra_payload: Mapping[str, Any] | None = None,
+    service_reply: bool = False,
 ) -> SendEmailResult:
     """Send an email from the org's connected sender identity.
 
@@ -331,6 +332,11 @@ async def send_email(
     ``{org_id}/messages/{message_id}/{filename}`` and listed on the
     Message row, so the inbox renders + downloads it exactly like an
     inbound email attachment.
+
+    ``service_reply=True`` marks a person answering the customer's own
+    email in the inbox. That is service mail, not marketing, so a
+    marketing unsubscribe doesn't block it (the unsubscribe page says
+    replies may still arrive). Every other send honours the opt-out.
     """
     if account_id is not None and smtp_sender_id is not None:
         raise HTTPException(
@@ -527,10 +533,12 @@ async def send_email(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=("Recipient contact missing or has no email address."),
         )
-    # Step 8 — opt-out compliance gate. Any prior unsubscribe blocks
-    # every future send to this contact. Sequence scheduler maps the
-    # 451 to a permanent skip + cancels the enrollment.
-    if getattr(contact, "email_opt_out", False):
+    # Step 8 — opt-out compliance gate. A prior unsubscribe blocks
+    # every marketing / automated send to this contact (the sequence
+    # scheduler maps the 451 to a permanent skip + cancels the
+    # enrollment); only a service reply to the customer's own email
+    # still goes out.
+    if getattr(contact, "email_opt_out", False) and not service_reply:
         raise OptedOut(contact_id=contact.id)
 
     # Step 8 — CAN-SPAM physical-address gate. Load the org's settings

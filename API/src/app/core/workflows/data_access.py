@@ -959,6 +959,66 @@ async def list_step_runs(
     return list(result.scalars().all())
 
 
+async def list_runs_for_lead(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    contact_id: uuid.UUID,
+    since: datetime,
+    limit: int,
+) -> tuple[list[tuple[WorkflowRun, str, dict]], int]:
+    """The newest ``limit`` runs about a lead, each with its workflow's
+    name and graph (for step labels), and how many there are in all:
+    runs one of the lead's ``lead.*`` events started, plus runs for its
+    contact from ``since`` (when the lead was created) that aren't about
+    another lead. One query; the total rides along as a window count."""
+    stmt = (
+        select(WorkflowRun, Workflow.name, Workflow.graph, func.count().over().label("total"))
+        .join(Workflow, Workflow.id == WorkflowRun.workflow_id)
+        .where(WorkflowRun.org_id == org_id)
+        .where(
+            or_(
+                and_(WorkflowRun.entity_type == ENTITY_LEAD, WorkflowRun.entity_id == lead_id),
+                and_(
+                    WorkflowRun.contact_id == contact_id,
+                    WorkflowRun.started_at >= since,
+                    or_(
+                        WorkflowRun.entity_type.is_(None),
+                        WorkflowRun.entity_type != ENTITY_LEAD,
+                    ),
+                ),
+            )
+        )
+        .order_by(WorkflowRun.started_at.desc())
+        .limit(limit)
+    )
+    rows = (await session.execute(stmt)).all()
+    total = int(rows[0].total) if rows else 0
+    return [(row.WorkflowRun, row.name, row.graph or {}) for row in rows], total
+
+
+async def list_step_runs_for_runs(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_ids: list[uuid.UUID],
+) -> list[WorkflowStepRun]:
+    """Every step of these runs in one query, ordered by run then
+    ``step_index``. Empty ``run_ids`` skips the round-trip."""
+    if not run_ids:
+        return []
+    result = await session.execute(
+        select(WorkflowStepRun)
+        .where(
+            WorkflowStepRun.org_id == org_id,
+            WorkflowStepRun.run_id.in_(run_ids),
+        )
+        .order_by(WorkflowStepRun.run_id, WorkflowStepRun.step_index.asc())
+    )
+    return list(result.scalars().all())
+
+
 async def list_active_workflows_for_event(
     session: AsyncSession,
     *,

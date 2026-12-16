@@ -155,16 +155,14 @@ beat_schedule = {
         "task": "src.app.core.templates.tasks.refresh_templates_from_meta",
         "schedule": crontab(minute=35),
     },
-    # tasks/automation-engine Step 10 — every-15-minute sweep across
-    # tbl_appointments that publishes appointment.reminder_24h and
-    # appointment.reminder_1h events for rows whose scheduled_at
-    # falls inside the matching ±30min bracket. The dispatcher's
-    # (trigger_id, event_id) uniqueness absorbs the bracket overlap
-    # between ticks so a given appointment fires each reminder at
-    # most once.
+    # tasks/automation-engine Step 10 — every-minute sweep across
+    # tbl_appointments that sends each configured appointment reminder
+    # (24h / 1h / custom offsets) once, when its time comes. Each
+    # reminder is claimed on the appointment row before it goes out,
+    # so overlapping ticks can't send it twice.
     "appointments-scan-for-reminders": {
         "task": "src.app.core.appointments.tasks.scan_for_reminders",
-        "schedule": crontab(minute="*/15"),
+        "schedule": crontab(minute="*"),
     },
     # tasks/automation-engine Step 11 — daily 9:00 UTC sweep across
     # tbl_invoices that publishes invoice.overdue_7d for any

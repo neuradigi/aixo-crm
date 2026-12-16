@@ -480,6 +480,9 @@ async def update_appointment(
     old_status = appt.status
     for key, value in changes.items():
         setattr(appt, key, value)
+    if appt.scheduled_at != old_scheduled:
+        # A new time gets its own reminders.
+        appt.reminders_sent_minutes = []
     await session.commit()
     await session.refresh(appt)
 
@@ -756,6 +759,9 @@ async def reschedule_appointment(
     before = _snapshot(appt)
     old_at = appt.scheduled_at
     appt.scheduled_at = scheduled_at
+    if scheduled_at != old_at:
+        # A new time gets its own reminders.
+        appt.reminders_sent_minutes = []
     if reactivate:
         appt.status = AppointmentStatus.scheduled
     await activities.record_in_session(
@@ -1268,11 +1274,26 @@ async def _publish_appointment_lifecycle_event(
         )
 
 
+async def claim_reminder(
+    session: AsyncSession, *, appointment_id: uuid.UUID, minutes_before: int
+) -> bool:
+    """Record that the ``minutes_before`` reminder of this appointment
+    is going out. False when it already went out (two sweeps
+    overlapping) or the appointment is no longer scheduled. Committed
+    before anything is sent, so a reminder goes out at most once."""
+    claimed = await _da.claim_reminder(
+        session, appointment_id=appointment_id, minutes_before=minutes_before
+    )
+    await session.commit()
+    return claimed
+
+
 __all__ = [
     "AppointmentStatus",
     "bulk_cancel_appointments",
     "bulk_delete_appointments",
     "bulk_reassign_appointments",
+    "claim_reminder",
     "create_appointment",
     "delete_appointment",
     "find_conflicts",

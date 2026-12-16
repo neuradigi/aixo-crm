@@ -39,6 +39,7 @@ from src.app.core.activities import data_access as _da
 from src.app.core.activities.models import Activity, ActivityType
 from src.app.core.appointments.models import Appointment
 from src.app.core.contacts.models import Contact
+from src.app.core.leads.constants import LEAD_SOURCE_LABELS
 from src.app.core.leads.models import Lead
 from src.app.core.tasks.models import Task
 from src.app.core.walk_ins.models import WalkIn
@@ -184,11 +185,18 @@ async def list_activities(
     entity_id: uuid.UUID,
     page: int = 1,
     size: int = 50,
-) -> tuple[list[Activity], int]:
+) -> tuple[list[Activity | dict[str, Any]], int]:
     """Return (rows, total) for one entity's timeline, latest first.
+
+    A lead's timeline is its whole story for that inquiry
+    (:func:`_list_lead_timeline`), not only the rows stored on the lead.
 
     Tenant scoping is automatic via the ORM filter on ``TenantScoped``.
     """
+    if entity_type == "lead":
+        timeline = await _list_lead_timeline(session, lead_id=entity_id, page=page, size=size)
+        if timeline is not None:
+            return timeline
     return await _da.list_activities_for_entity(
         session,
         entity_type=entity_type,
@@ -196,6 +204,125 @@ async def list_activities(
         page=page,
         size=size,
     )
+
+
+async def _list_lead_timeline(
+    session: AsyncSession, *, lead_id: uuid.UUID, page: int, size: int
+) -> tuple[list[Activity | dict[str, Any]], int] | None:
+    """Everything a rep needs on one lead: its own entries; what was
+    logged on its contact (and the contact's appointments — a site visit
+    is booked on the person) since the lead was created; a first "Lead
+    created from <source>" entry; and each workflow run about it with
+    its steps (done / skipped and why). None when the lead isn't found.
+
+    Each source is read newest-first up to the end of the requested
+    page, merged and sliced, so paging stays exact."""
+    from src.app.core.leads import data_access as leads_da
+    from src.app.core.workflows import data_access as workflows_da
+
+    lead = await leads_da.get_lead_by_id(session, lead_id)
+    if lead is None:
+        return None
+    window = page * size
+    activities, activities_total = await _da.list_lead_timeline_activities(
+        session,
+        lead_id=lead.id,
+        contact_id=lead.contact_id,
+        since=lead.created_at,
+        limit=window,
+    )
+    runs, runs_total = await workflows_da.list_runs_for_lead(
+        session,
+        org_id=lead.org_id,
+        lead_id=lead.id,
+        contact_id=lead.contact_id,
+        since=lead.created_at,
+        limit=window,
+    )
+    steps = await workflows_da.list_step_runs_for_runs(
+        session, org_id=lead.org_id, run_ids=[run.id for run, _, _ in runs]
+    )
+    steps_by_run: dict[uuid.UUID, list[Any]] = {}
+    for step in steps:
+        steps_by_run.setdefault(step.run_id, []).append(step)
+
+    items: list[Activity | dict[str, Any]] = [
+        *activities,
+        *(
+            _workflow_run_entry(lead, run, name, graph, steps_by_run.get(run.id, []))
+            for run, name, graph in runs
+        ),
+        _lead_created_entry(lead),
+    ]
+    items.sort(key=_entry_time, reverse=True)
+    start = (page - 1) * size
+    return items[start : start + size], activities_total + runs_total + 1
+
+
+def _entry_time(item: Activity | dict[str, Any]) -> datetime:
+    return item["created_at"] if isinstance(item, dict) else item.created_at
+
+
+def _lead_created_entry(lead: Lead) -> dict[str, Any]:
+    """The timeline's first row: where the lead came from (and the form
+    or campaign, when the attribution names one)."""
+    attribution = lead.attribution or {}
+    detail = attribution.get("form_name") or attribution.get("campaign_name")
+    text = f"Lead created from {LEAD_SOURCE_LABELS.get(lead.source, lead.source.value)}"
+    if detail:
+        text = f"{text} — {detail}"
+    return {
+        "id": lead.id,
+        "org_id": lead.org_id,
+        "entity_type": "lead",
+        "entity_id": lead.id,
+        "type": "created",
+        "payload": {"text": text, "source": lead.source.value},
+        "user_id": None,
+        "created_at": lead.created_at,
+    }
+
+
+def _workflow_run_entry(
+    lead: Lead, run: Any, workflow_name: str, graph: dict[str, Any], steps: list[Any]
+) -> dict[str, Any]:
+    """One timeline row per workflow run: the workflow's name and each
+    step it ran (the trigger left out), labelled as on the canvas."""
+    nodes = {
+        node["id"]: node
+        for node in graph.get("nodes") or []
+        if isinstance(node, dict) and isinstance(node.get("id"), str)
+    }
+    step_rows: list[dict[str, Any]] = []
+    for step in steps:
+        node = nodes.get(step.node_id) or {}
+        node_type = str(node.get("type") or "")
+        if node_type.startswith("trigger"):
+            continue
+        label = node.get("label") or (node.get("config") or {}).get("label") or node_type
+        step_rows.append(
+            {
+                "label": label or step.node_id,
+                "status": step.status.value,
+                "skip_reason": step.skip_reason,
+            }
+        )
+    return {
+        "id": run.id,
+        "org_id": run.org_id,
+        "entity_type": "lead",
+        "entity_id": lead.id,
+        "type": "workflow",
+        "payload": {
+            "workflow_id": str(run.workflow_id),
+            "workflow_name": workflow_name,
+            "run_id": str(run.id),
+            "status": run.status.value,
+            "steps": step_rows,
+        },
+        "user_id": run.triggered_by_user_id,
+        "created_at": run.started_at,
+    }
 
 
 async def create_note(

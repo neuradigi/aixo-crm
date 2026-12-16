@@ -603,6 +603,7 @@ async def _create_task(session, *, run, step_run, node, context):
             org_id=run.org_id,
             current_user_id=actor_user_id,
             payload=payload,
+            created_by_system=True,
         )
     except Exception as exc:
         reason, msg = _classify_exception(exc)

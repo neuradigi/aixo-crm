@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -53,11 +53,15 @@ class ActivityCreate(BaseModel):
 
 
 class ActivityOut(ORMModel):
+    """One timeline row. A lead's timeline also carries two entries
+    that aren't stored activities: ``created`` (where the lead came
+    from) and ``workflow`` (a workflow run and its steps)."""
+
     id: uuid.UUID
     org_id: uuid.UUID
     entity_type: str
     entity_id: uuid.UUID
-    type: ActivityType
+    type: ActivityType | Literal["created", "workflow"]
     payload: dict[str, Any]
     user_id: uuid.UUID | None
     created_at: datetime

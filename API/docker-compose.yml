@@ -20,6 +20,9 @@ x-secret-vars: &secret-vars
   CATALOG_LINK_ENCRYPTION_KEY:
   GOOGLE_OAUTH_CLIENT_SECRET:
   GOOGLE_ADS_DEVELOPER_TOKEN:
+  # Outlook / Microsoft 365 email sender (client id + tenant are in
+  # config.env).
+  MICROSOFT_GRAPH_CLIENT_SECRET:
   META_APP_SECRET:
   META_WEBHOOK_VERIFY_TOKEN:
   WHATSAPP_APP_SECRET:

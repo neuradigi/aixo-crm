@@ -12,7 +12,13 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { HttpErrorResponse } from '@angular/common/http';
 import { LucideAngularModule } from 'lucide-angular';
 
-import { Activity, ActivityType, ActivitiesApiService } from './activities-api.service';
+import {
+  Activity,
+  ActivityType,
+  ActivitiesApiService,
+  WorkflowRunPayload,
+  WorkflowRunStep,
+} from './activities-api.service';
 import { RelativeTimePipe } from './relative-time.pipe';
 import type { LucideIconName } from '../shared/icons';
 import { UserMini, UsersDirectoryService } from '../shared/services/users-directory.service';
@@ -79,6 +85,24 @@ const TYPE_META: Record<ActivityType, TypeMeta> = {
     label: 'Rescheduled',
     ringClass: 'bg-orange-100 text-orange-700 ring-orange-200',
   },
+  created: {
+    icon: 'user-plus',
+    label: 'Lead created',
+    ringClass: 'bg-lime-100 text-lime-700 ring-lime-200',
+  },
+  workflow: {
+    icon: 'cog',
+    label: 'Workflow ran',
+    ringClass: 'bg-fuchsia-100 text-fuchsia-700 ring-fuchsia-200',
+  },
+};
+
+const STEP_STATUS_LABEL: Record<WorkflowRunStep['status'], string> = {
+  pending: 'waiting',
+  running: 'running',
+  completed: 'done',
+  skipped: 'skipped',
+  errored: 'failed',
 };
 
 /** Belt-and-braces fallback for any activity type the backend adds in
@@ -218,6 +242,9 @@ export class ActivityTimelineComponent {
         return `${new Date(from).toLocaleString()} → ${new Date(to).toLocaleString()}`;
       }
     }
+    if (a.type === 'workflow') {
+      return (payload as Partial<WorkflowRunPayload>).workflow_name ?? '';
+    }
     if (a.type === 'convert') {
       const to = (payload as { to?: unknown; target?: unknown }).to;
       const target = (payload as { target?: unknown }).target;
@@ -227,6 +254,18 @@ export class ActivityTimelineComponent {
     // Empty for anything with no meaningful payload — the row's title
     // ("Reassigned" / "Task" / etc.) still renders on its own line.
     return '';
+  }
+
+  /** A `workflow` entry's steps as "Label — done" / "Label — skipped
+   *  (same day duplicate)" lines; empty for every other entry. */
+  protected workflowSteps(a: Activity): string[] {
+    if (a.type !== 'workflow') return [];
+    const steps = (a.payload as Partial<WorkflowRunPayload>).steps ?? [];
+    return steps.map((step) => {
+      const status = STEP_STATUS_LABEL[step.status] ?? step.status;
+      const reason = step.skip_reason ? ` (${step.skip_reason.replace(/_/g, ' ')})` : '';
+      return `${step.label} — ${status}${reason}`;
+    });
   }
 
   /** Resolve a reassign payload's `from`/`to` id into a friendly name.

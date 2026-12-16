@@ -30,7 +30,7 @@ from sqlalchemy import (
     Text,
     text,
 )
-from sqlalchemy.dialects.postgresql import ENUM, JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, ENUM, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.app.shared.db import Base
@@ -91,6 +91,15 @@ class Appointment(Base, TenantScoped):
     last_activity_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
+    )
+    # Reminder offsets (minutes before the start) already sent for the
+    # current ``scheduled_at`` — the reminder sweep claims an offset
+    # here before sending it, so each reminder goes out once. Cleared
+    # when the appointment is rescheduled.
+    reminders_sent_minutes: Mapped[list[int]] = mapped_column(
+        ARRAY(Integer),
+        nullable=False,
+        server_default=text("'{}'::integer[]"),
     )
     # tasks/google-calendar-sync Step 1 — per-appointment Google-side
     # identifiers so the Step-4 sync task can PATCH / DELETE the right

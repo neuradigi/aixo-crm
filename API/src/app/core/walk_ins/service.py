@@ -660,6 +660,7 @@ async def convert_walk_in_to_lead(
             description=((notes or "").strip() or "Auto-created when the walk-in was converted."),
             due_at=datetime.now(UTC) + timedelta(days=1),
             assigned_to_id=walk_in.assigned_to_id or actor_user_id,
+            created_by_id=actor_user_id,
             related_entity_type="lead",
             related_entity_id=lead.id,
             priority=TaskPriority.med,

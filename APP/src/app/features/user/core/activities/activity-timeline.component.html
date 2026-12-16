@@ -45,6 +45,14 @@
               <p class="mt-1 whitespace-pre-wrap text-sm text-default">
                 {{ payloadPreview(a) }}
               </p>
+              @let steps = workflowSteps(a);
+              @if (steps.length > 0) {
+                <ul class="mt-1 space-y-0.5 text-xs text-muted">
+                  @for (step of steps; track $index) {
+                    <li>{{ step }}</li>
+                  }
+                </ul>
+              }
             </li>
           }
         </ol>

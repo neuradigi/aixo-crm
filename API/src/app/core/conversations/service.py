@@ -602,6 +602,10 @@ async def send_email_reply(
         in_reply_to_message_id=last_inbound.id if last_inbound else None,
         conversation_id=conversation_id,
         attachments=attachments,
+        # Answering the customer's own email is service mail — it goes
+        # out even after they unsubscribed from marketing. A thread they
+        # never wrote in stays a cold send and keeps the opt-out block.
+        service_reply=last_inbound is not None,
     )
     # Ownership handshake — email reply on an *unassigned* thread
     # implicitly claims it for the sender. Same rationale as

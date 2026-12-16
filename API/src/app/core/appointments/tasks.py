@@ -1,9 +1,12 @@
 """Celery tasks for the appointments module.
 
 One beat-scheduled task today — :func:`scan_for_reminders` — sweeps
-``tbl_appointments`` every 15 minutes and publishes reminder events
-for rows that fall inside the matching ``[now+offset-30m,
-now+offset+30m)`` half-hour bracket around each configured offset.
+``tbl_appointments`` every minute and sends each configured reminder
+once, when its time comes: an appointment's "N minutes before" reminder
+is due once ``scheduled_at - N`` has passed (looking back at most
+:data:`_CATCH_UP`, so a short worker outage is caught up but a reminder
+whose time passed long ago — e.g. a booking made after it — never
+fires) and never after the appointment has started.
 
 Reminder offsets are per-org — see
 ``tbl_org_settings.appointment_reminder_offsets_minutes``. The default
@@ -18,9 +21,10 @@ compatibility, offsets 1440 / 60 ALSO publish the legacy
 the two seed-time automation triggers that listen on those exact
 names keep firing untouched.
 
-The ``(trigger_id, event_id)`` uniqueness index on
-``tbl_automation_runs`` absorbs the overlap between sweep ticks —
-event IDs are ``appointment_reminder_due:{appt.id}:{minutes_before}``.
+Each reminder is claimed before it is sent
+(``tbl_appointments.reminders_sent_minutes``, via the appointments
+service), so the bell, the email and the events go out once even when
+two ticks overlap; a reschedule clears the claims.
 
 Convention: ``@shared_task`` wrappers call
 ``asyncio.run(_async_helper(...))`` per ``src/celery/worker.py``'s
@@ -80,12 +84,11 @@ except ImportError:  # pragma: no cover — celery absent in dev shells
 logger = logging.getLogger(__name__)
 
 
-# Half-window each side of every configured offset. The beat scheduler
-# ticks every 15 minutes, so a 30-minute half-window covers every
-# appointment exactly once across two ticks even when the scheduler
-# skews; the dispatcher's ``(trigger_id, event_id)`` uniqueness
-# absorbs the double-publish in the overlap.
-_HALF_WINDOW = timedelta(minutes=30)
+# How far back a sweep still sends a reminder whose time has passed.
+# The beat ticks every minute; a few minutes of slack rides out a
+# worker restart. Kept at the smallest offset Settings allows (5), so
+# a reminder can never land after its appointment has started.
+_CATCH_UP = timedelta(minutes=5)
 # Fallback if the settings row cannot be loaded (e.g. brand-new org
 # that has never touched Settings and the get_or_create hasn't run
 # yet). Matches the JSONB column's server default.
@@ -105,6 +108,7 @@ def scan_for_reminders() -> dict[str, Any]:
 
 async def _scan_for_reminders_async() -> dict[str, Any]:
     from src.app.core.appointments import data_access as _da
+    from src.app.core.appointments import service as appointments_service
     from src.app.core.settings import data_access as _settings_da
     from src.app.shared.db import async_session
 
@@ -133,15 +137,24 @@ async def _scan_for_reminders_async() -> dict[str, Any]:
 
     async with async_session() as session:
         for minutes_before in sorted(all_offsets, reverse=True):
-            window_start = now + timedelta(minutes=minutes_before) - _HALF_WINDOW
-            window_end = now + timedelta(minutes=minutes_before) + _HALF_WINDOW
+            # Due: the reminder moment (scheduled_at - offset) is in
+            # (now - catch-up, now], and the appointment hasn't started.
+            reminder_at = now + timedelta(minutes=minutes_before)
+            window_start = max(reminder_at - _CATCH_UP, now)
             due = await _da.find_due_for_reminder(
-                session, window_start=window_start, window_end=window_end
+                session,
+                window_start=window_start,
+                window_end=reminder_at,
+                minutes_before=minutes_before,
             )
             total_found += len(due)
             for appt in due:
                 org_offset_list = org_offsets.get(appt.org_id, _DEFAULT_OFFSETS_MINUTES)
                 if minutes_before not in org_offset_list:
+                    continue
+                if not await appointments_service.claim_reminder(
+                    session, appointment_id=appt.id, minutes_before=minutes_before
+                ):
                     continue
                 ok = await _publish_reminder(
                     session,

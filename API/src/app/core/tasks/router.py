@@ -227,7 +227,9 @@ async def bulk_mark_done_tasks_endpoint(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permissions("tasks.write")),
 ) -> TaskBulkMarkDoneResult:
-    done, skipped = await bulk_mark_done_tasks(db, ids=payload.ids, org_id=user.org_id)
+    done, skipped = await bulk_mark_done_tasks(
+        db, ids=payload.ids, org_id=user.org_id, actor_user_id=user.legacy_uuid
+    )
     return TaskBulkMarkDoneResult(done=done, skipped=skipped)
 
 

@@ -234,11 +234,13 @@ GOOGLE_GMAIL_PUBSUB_SA_EMAIL = os.getenv("GOOGLE_GMAIL_PUBSUB_SA_EMAIL", "")
 # Provision from an Azure App Registration. Multi-tenant works with
 # `common`; single-tenant uses the tenant id. Reuses the same
 # Fernet token storage (INTEGRATIONS_ENCRYPTION_KEY) as Gmail.
-MICROSOFT_CLIENT_ID = os.getenv("MICROSOFT_CLIENT_ID", "")
-MICROSOFT_CLIENT_SECRET = os.getenv("MICROSOFT_CLIENT_SECRET", "")
+# Client id + tenant live in config.env; the client secret is a SOPS
+# secret (secrets.<env>.enc.env).
+MICROSOFT_GRAPH_CLIENT_ID = os.getenv("MICROSOFT_GRAPH_CLIENT_ID", "")
+MICROSOFT_GRAPH_CLIENT_SECRET = os.getenv("MICROSOFT_GRAPH_CLIENT_SECRET", "")
 # `common` = any work/school/personal MS account. Override to a
 # specific tenant GUID for single-tenant production.
-MICROSOFT_TENANT = os.getenv("MICROSOFT_TENANT", "common")
+MICROSOFT_GRAPH_TENANT_ID = os.getenv("MICROSOFT_GRAPH_TENANT_ID", "common")
 MICROSOFT_GRAPH_REDIRECT_URI = os.getenv(
     "MICROSOFT_GRAPH_REDIRECT_URI",
     "http://localhost:30007/api/v1/email/microsoft/callback",

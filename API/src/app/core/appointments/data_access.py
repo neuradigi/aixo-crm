@@ -31,7 +31,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.appointments.models import Appointment, AppointmentStatus
@@ -162,11 +162,13 @@ async def find_due_for_reminder(
     *,
     window_start: datetime,
     window_end: datetime,
+    minutes_before: int,
 ) -> list[Appointment]:
     """Return every :class:`Appointment` whose ``scheduled_at`` falls
-    inside ``[window_start, window_end)`` and whose status is
+    inside ``[window_start, window_end)``, whose status is
     ``scheduled`` (the only state that warrants a reminder — cancelled
-    / no_show / completed don't).
+    / no_show / completed don't) and whose ``minutes_before`` reminder
+    hasn't been sent yet.
 
     Used by ``core.appointments.tasks.scan_for_reminders`` to drive the
     24h + 1h reminder events. The Celery scanner is cross-tenant — it
@@ -180,8 +182,31 @@ async def find_due_for_reminder(
         .where(Appointment.status == AppointmentStatus.scheduled)
         .where(Appointment.scheduled_at >= window_start)
         .where(Appointment.scheduled_at < window_end)
+        .where(~Appointment.reminders_sent_minutes.any(minutes_before))
     )
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def claim_reminder(
+    session: AsyncSession, *, appointment_id: uuid.UUID, minutes_before: int
+) -> bool:
+    """Atomically record the ``minutes_before`` reminder as sent. True
+    only for the caller that added it — False when it was already
+    there or the appointment is no longer ``scheduled``."""
+    stmt = (
+        update(Appointment)
+        .where(Appointment.id == appointment_id)
+        .where(Appointment.status == AppointmentStatus.scheduled)
+        .where(~Appointment.reminders_sent_minutes.any(minutes_before))
+        .values(
+            reminders_sent_minutes=func.array_append(
+                Appointment.reminders_sent_minutes, minutes_before
+            )
+        )
+        .returning(Appointment.id)
+        .execution_options(synchronize_session=False)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none() is not None
 
 
 async def list_appointments_by_ids_in_org(
@@ -235,6 +260,7 @@ async def user_has_active_membership(
 
 
 __all__ = [
+    "claim_reminder",
     "contact_exists",
     "delete_appointment",
     "find_due_for_reminder",

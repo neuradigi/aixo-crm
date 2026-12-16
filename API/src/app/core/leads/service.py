@@ -2429,6 +2429,7 @@ async def log_update_for_lead(
             title=title,
             due_at=payload.next_follow_up.due_at,
             assigned_to_id=lead.assigned_to_id or actor_id,
+            created_by_id=actor_id,
             related_entity_type=_LEAD_ENTITY,
             related_entity_id=lead_id,
             followup_type=payload.next_follow_up.followup_type,

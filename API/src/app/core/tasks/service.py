@@ -251,13 +251,18 @@ async def _notify_task_event(
     org_id: uuid.UUID,
     task: Task,
     event_type: str,
+    actor_user_id: uuid.UUID | None = None,
 ) -> None:
-    """Send a bell + (opt-in) email notification to the task's assignee.
+    """Send a bell + (opt-in) email notification about a task.
+
+    ``task.assigned`` goes to the assignee. ``task.completed`` goes to
+    the task's creator and its assignee — never to ``actor_user_id``,
+    the person who marked it done.
 
     Separate from the workflow-bus publisher — the publisher fires
     user-authored workflows (custom template, filters, etc.), while
-    this call is the guaranteed built-in notification the assignee
-    gets regardless of whether any workflow is configured.
+    this call is the guaranteed built-in notification people get
+    regardless of whether any workflow is configured.
 
     Safe to call after commit; every failure is swallowed by
     `notifications.notify` itself.
@@ -267,9 +272,15 @@ async def _notify_task_event(
     if event_type == "task.assigned":
         title = f"New task: {task.title}"
         body = f"Due {_fmt_due_at(task.due_at)} · Priority {task.priority.value}"
+        recipients = [task.assigned_to_id]
     elif event_type == "task.completed":
         title = f"Task completed: {task.title}"
         body = "Marked done."
+        recipients = [
+            user_id
+            for user_id in dict.fromkeys((task.created_by_id, task.assigned_to_id))
+            if user_id is not None and user_id != actor_user_id
+        ]
     else:
         return
 
@@ -285,14 +296,15 @@ async def _notify_task_event(
 
     from src.app.core.notifications import service as notifications
 
-    await notifications.notify(
-        org_id=org_id,
-        user_id=task.assigned_to_id,
-        type=event_type,
-        title=title,
-        body=body,
-        payload=payload,
-    )
+    for user_id in recipients:
+        await notifications.notify(
+            org_id=org_id,
+            user_id=user_id,
+            type=event_type,
+            title=title,
+            body=body,
+            payload=payload,
+        )
 
 
 async def _notify_creator_of_delegation(
@@ -438,7 +450,11 @@ async def create_task(
     current_user_id: uuid.UUID,
     payload: TaskCreate,
     can_assign_others: bool = False,
+    created_by_system: bool = False,
 ) -> Task:
+    """``created_by_system`` — a workflow made the task: no person is
+    recorded as its creator (``current_user_id`` is only the acting
+    identity), so nobody is told as its creator when it's completed."""
     # Delegation gate — Employees can only create tasks for themselves.
     # Router resolves `can_assign_others` from the caller's role once
     # and passes it in; the service is the authoritative check.
@@ -467,6 +483,7 @@ async def create_task(
         description=payload.description,
         due_at=payload.due_at,
         assigned_to_id=payload.assigned_to_id or current_user_id,
+        created_by_id=None if created_by_system else current_user_id,
         related_entity_type=payload.related_entity_type,
         related_entity_id=payload.related_entity_id,
         priority=payload.priority,
@@ -575,7 +592,12 @@ async def update_task(
         await _notify_task_event(org_id=task.org_id, task=task, event_type="task.assigned")
     if task.status == TaskStatus.done and prior_status != TaskStatus.done:
         await _publish_task_completed(session, org_id=task.org_id, task=task)
-        await _notify_task_event(org_id=task.org_id, task=task, event_type="task.completed")
+        await _notify_task_event(
+            org_id=task.org_id,
+            task=task,
+            event_type="task.completed",
+            actor_user_id=current_user_id,
+        )
     return task
 
 
@@ -922,6 +944,7 @@ async def bulk_mark_done_tasks(
     *,
     ids: list[uuid.UUID],
     org_id: uuid.UUID,
+    actor_user_id: uuid.UUID | None = None,
 ) -> tuple[int, int]:
     """Move every open (or cancelled) task in the batch to ``done``.
 
@@ -960,7 +983,9 @@ async def bulk_mark_done_tasks(
         )
     for task in completed_tasks:
         await _publish_task_completed(session, org_id=org_id, task=task)
-        await _notify_task_event(org_id=org_id, task=task, event_type="task.completed")
+        await _notify_task_event(
+            org_id=org_id, task=task, event_type="task.completed", actor_user_id=actor_user_id
+        )
     return done, skipped
 
 

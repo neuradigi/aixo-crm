@@ -90,9 +90,9 @@ export class EmailAccountsApiService {
   }
 
   /** Same shape as `authorizeGmail` for the Microsoft Graph consent
-   *  URL. The backend rejects with 503 when MICROSOFT_CLIENT_ID isn't
-   *  configured (dev default); the UI handles that as a disabled
-   *  state. */
+   *  URL. The backend rejects with 503 when MICROSOFT_GRAPH_CLIENT_ID /
+   *  MICROSOFT_GRAPH_CLIENT_SECRET aren't configured (dev default); the
+   *  UI handles that as a disabled state. */
   authorizeMicrosoft(): Observable<AuthorizeResponse> {
     return this.http.get<AuthorizeResponse>(`${this.base}/microsoft/authorize`);
   }

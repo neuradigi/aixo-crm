@@ -145,8 +145,12 @@ class _StubHttp:
 class TestMicrosoftProvider:
     def test_authorize_url_carries_scopes_state(self, monkeypatch):
         monkeypatch.setattr(
-            "src.app.core.email.microsoft.oauth.MICROSOFT_CLIENT_ID",
+            "src.app.core.email.microsoft.oauth.MICROSOFT_GRAPH_CLIENT_ID",
             "test-client",
+        )
+        monkeypatch.setattr(
+            "src.app.core.email.microsoft.oauth.MICROSOFT_GRAPH_CLIENT_SECRET",
+            "test-secret",
         )
         url = MicrosoftProvider().authorize_url(
             state="signed-state",
@@ -160,7 +164,16 @@ class TestMicrosoftProvider:
         assert "offline_access" in url
 
     def test_authorize_url_503_when_client_missing(self, monkeypatch):
-        monkeypatch.setattr("src.app.core.email.microsoft.oauth.MICROSOFT_CLIENT_ID", "")
+        monkeypatch.setattr("src.app.core.email.microsoft.oauth.MICROSOFT_GRAPH_CLIENT_ID", "")
+        from fastapi import HTTPException
+
+        with pytest.raises(HTTPException) as exc:
+            MicrosoftProvider().authorize_url(state="s", redirect_uri="u")
+        assert exc.value.status_code == 503
+
+    def test_authorize_url_503_when_secret_missing(self, monkeypatch):
+        monkeypatch.setattr("src.app.core.email.microsoft.oauth.MICROSOFT_GRAPH_CLIENT_ID", "x")
+        monkeypatch.setattr("src.app.core.email.microsoft.oauth.MICROSOFT_GRAPH_CLIENT_SECRET", "")
         from fastapi import HTTPException
 
         with pytest.raises(HTTPException) as exc:
@@ -169,8 +182,8 @@ class TestMicrosoftProvider:
 
     @pytest.mark.asyncio
     async def test_exchange_code_decodes_token_set(self, monkeypatch):
-        monkeypatch.setattr("src.app.core.email.microsoft.oauth.MICROSOFT_CLIENT_ID", "x")
-        monkeypatch.setattr("src.app.core.email.microsoft.oauth.MICROSOFT_CLIENT_SECRET", "y")
+        monkeypatch.setattr("src.app.core.email.microsoft.oauth.MICROSOFT_GRAPH_CLIENT_ID", "x")
+        monkeypatch.setattr("src.app.core.email.microsoft.oauth.MICROSOFT_GRAPH_CLIENT_SECRET", "y")
         http = _StubHttp()
         http.queue_response(
             _FakeResp(
@@ -198,8 +211,8 @@ class TestMicrosoftProvider:
         """Microsoft DOES return a new refresh_token on refresh —
         opposite of Google's behaviour. The TokenSet must carry it
         so `service.refresh_if_expired` persists the rotation."""
-        monkeypatch.setattr("src.app.core.email.microsoft.oauth.MICROSOFT_CLIENT_ID", "x")
-        monkeypatch.setattr("src.app.core.email.microsoft.oauth.MICROSOFT_CLIENT_SECRET", "y")
+        monkeypatch.setattr("src.app.core.email.microsoft.oauth.MICROSOFT_GRAPH_CLIENT_ID", "x")
+        monkeypatch.setattr("src.app.core.email.microsoft.oauth.MICROSOFT_GRAPH_CLIENT_SECRET", "y")
         http = _StubHttp()
         http.queue_response(
             _FakeResp(

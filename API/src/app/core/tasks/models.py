@@ -92,6 +92,9 @@ class Task(Base, TenantScoped):
         UUID(as_uuid=True),
         nullable=False,
     )
+    # Who created the task — told when it's completed. NULL for tasks a
+    # workflow made. Soft reference, like ``assigned_to_id``.
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     related_entity_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     related_entity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     status: Mapped[TaskStatus] = mapped_column(
