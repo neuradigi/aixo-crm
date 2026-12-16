@@ -45,6 +45,10 @@ export class IntegrationStatusComponent {
   /** Emitted when the user clicks the DLQ banner — parent toggles
    *  the inline DLQ list visibility. */
   readonly openDlq = output<void>();
+  /** The open failed-lead count after every refresh (load, poll, tab
+   *  focus), so the page's "Failed lead imports" card always shows the
+   *  same number as this banner. */
+  readonly dlqOpenChange = output<number>();
 
   private readonly api = inject(IntegrationsApiService);
   private readonly destroyRef = inject(DestroyRef);
@@ -130,6 +134,7 @@ export class IntegrationStatusComponent {
           this.status.set(res);
           this.loading.set(false);
           this.error.set(null);
+          this.dlqOpenChange.emit(res.dlq_open_total);
         },
         error: (err: HttpErrorResponse) => {
           this.loading.set(false);

@@ -2,10 +2,10 @@
   class="rounded-xl border border-subtle bg-surface p-4 shadow-sm"
   data-testid="dlq-list-panel"
 >
+  <!-- No title of its own: it opens under the page's "Failed lead imports"
+       card, which carries the heading and the open count. -->
   <header class="mb-3 flex flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-2">
-      <lucide-icon name="inbox" size="16" class="text-muted" aria-hidden="true"></lucide-icon>
-      <h3 class="text-sm font-semibold text-default">Failed lead imports</h3>
       @if (loading()) {
         <lucide-icon
           name="loader-2"

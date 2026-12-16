@@ -79,7 +79,10 @@
             Ad lead delivery
           </h2>
 
-          <app-integration-status (openDlq)="toggleDlq()"></app-integration-status>
+          <app-integration-status
+            (openDlq)="toggleDlq()"
+            (dlqOpenChange)="dlqOpenTotal.set($event)"
+          ></app-integration-status>
 
           <div
             class="rounded-xl border border-subtle bg-surface p-4 shadow-sm"

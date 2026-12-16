@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.app.core import audit
 from src.app.core.integrations import data_access as _da
 from src.app.core.integrations.crypto import (
+    decrypt,
     decrypt_optional,
     encrypt,
     encrypt_optional,
@@ -178,12 +179,19 @@ async def disconnect(
     actor_id: uuid.UUID | None,
 ) -> Integration | None:
     """Clear the row's tokens + flip status to `disconnected`. Returns
-    the updated row, or None if no row exists for this (org, provider)."""
+    the updated row, or None if no row exists for this (org, provider).
+
+    Meta Ads first stops its Pages' deliveries (see
+    :func:`_stop_meta_page_deliveries`) — clearing the main token alone
+    left every subscribed Page sending leads with its saved Page token."""
     row = await get(session, provider=provider)
     if row is None:
         return None
     if row.status == IntegrationStatus.disconnected:
         return row
+
+    if provider == IntegrationProvider.meta_ads:
+        await _stop_meta_page_deliveries(session, integration=row)
 
     row.access_token_enc = None
     row.refresh_token_enc = None
@@ -205,6 +213,35 @@ async def disconnect(
         after={"provider": provider.value},
     )
     return row
+
+
+async def _stop_meta_page_deliveries(session: AsyncSession, *, integration: Integration) -> None:
+    """Unsubscribe every Page this Meta integration subscribed from our
+    app — Meta stops sending its lead (and Messenger / Instagram)
+    events — and delete the saved Page tokens, so nothing can still
+    read lead details after the disconnect. Meta refusing (a token that
+    already died) never blocks the disconnect: the tokens are deleted
+    regardless, and the lead worker skips a disconnected integration.
+    Staged on the caller's transaction; no commit."""
+    from src.app.core.integrations.meta.api_client import MetaGraphClient
+    from src.app.core.integrations.meta.subscriptions import unsubscribe_page
+
+    page_tokens = await _da.list_meta_page_tokens(session, integration_id=integration.id)
+    if page_tokens and integration.status == IntegrationStatus.connected:
+        client = MetaGraphClient(integration=integration, session=session)
+        for page in page_tokens:
+            try:
+                await unsubscribe_page(
+                    client, page_id=page.page_id, page_token=decrypt(page.page_token_enc)
+                )
+            except Exception as exc:
+                logger.warning(
+                    "meta disconnect: unsubscribe failed page=%s integration=%s err=%r",
+                    page.page_id,
+                    integration.id,
+                    exc,
+                )
+    await _da.delete_meta_page_tokens(session, integration_id=integration.id)
 
 
 async def mark_credentials_rejected(

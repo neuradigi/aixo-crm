@@ -289,10 +289,10 @@ async def test_build_status_returns_one_entry_per_provider(monkeypatch):
     render both tiles. `build_status` returns 'disconnected' for the
     missing rows so the SPA can pick the right empty-state UI."""
 
-    async def _no_provider_counts(_s, *, provider, since):
+    async def _no_provider_counts(_s, *, org_id, provider, since):
         return (0, 0, None)
 
-    async def _no_dlq_count(_s):
+    async def _no_dlq_count(_s, *, org_id):
         return 0
 
     monkeypatch.setattr(status_module, "_provider_counts", _no_provider_counts)
@@ -302,7 +302,7 @@ async def test_build_status_returns_one_entry_per_provider(monkeypatch):
         async def execute(self, _stmt):
             return _FakeResult([])
 
-    out = await status_module.build_status(_NoIntegrationsSession())
+    out = await status_module.build_status(_NoIntegrationsSession(), org_id=uuid.uuid4())
     assert isinstance(out, IntegrationStatusResponse)
     assert {p.provider for p in out.providers} == {
         "google_ads",
@@ -333,12 +333,12 @@ async def test_build_status_reflects_connected_status_and_counts(monkeypatch):
 
     now = datetime.now(UTC)
 
-    async def _counts(_s, *, provider, since):
+    async def _counts(_s, *, org_id, provider, since):
         if provider == "google_ads":
             return (42, 3, now - timedelta(minutes=5))
         return (7, 1, now - timedelta(hours=1))
 
-    async def _dlq_count(_s):
+    async def _dlq_count(_s, *, org_id):
         return 4
 
     monkeypatch.setattr(status_module, "_provider_counts", _counts)
@@ -348,7 +348,7 @@ async def test_build_status_reflects_connected_status_and_counts(monkeypatch):
         async def execute(self, _stmt):
             return _FakeResult([google_row, meta_row])
 
-    out = await status_module.build_status(_S())
+    out = await status_module.build_status(_S(), org_id=uuid.uuid4())
     google = next(p for p in out.providers if p.provider == "google_ads")
     meta = next(p for p in out.providers if p.provider == "meta_ads")
     assert google.status == "connected"

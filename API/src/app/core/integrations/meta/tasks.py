@@ -72,9 +72,6 @@ except ImportError:  # pragma: no cover - celery absent in dev
                 def apply(self, args=None, kwargs=None, **_):
                     return fn(*(args or ()), **(kwargs or {}))
 
-                def retry(self, exc=None, **_):
-                    raise exc if exc else RuntimeError("retry called")
-
             return _Stub()
 
         if decorator_args and callable(decorator_args[0]) and not decorator_kwargs:
@@ -89,7 +86,8 @@ from src.app.core import audit
 from src.app.core.integrations.crypto import decrypt
 from src.app.core.integrations.dlq import record_dlq as _record_dlq
 from src.app.core.integrations.lead_intake import describe_error, ingest_mapped_lead
-from src.app.core.integrations.models import IntegrationProvider
+from src.app.core.integrations import data_access as integrations_da
+from src.app.core.integrations.models import IntegrationProvider, IntegrationStatus
 from src.app.core.integrations.service import find_subscription
 from src.app.core.leads.models import LeadSource
 from src.app.shared.context import RequestContext, reset_context, set_context
@@ -124,7 +122,6 @@ _RETRY_WITHOUT_AD_FIELDS_CODES = frozenset({10, 100, 200})
 
 
 @_shared_task(
-    bind=True,
     name="src.app.core.integrations.meta.tasks.process_meta_lead",
     autoretry_for=(ConnectionError, TimeoutError),
     max_retries=5,
@@ -132,20 +129,20 @@ _RETRY_WITHOUT_AD_FIELDS_CODES = frozenset({10, 100, 200})
     retry_backoff_max=3600,
     retry_jitter=True,
 )
-def process_meta_lead(self, payload: dict[str, Any]) -> dict[str, Any]:
+def process_meta_lead(payload: dict[str, Any]) -> dict[str, Any]:
     """Sync entrypoint — bridges into async via `asyncio.run`.
 
     `payload` is the slice the webhook receiver extracted from the
     `entry.changes.value` envelope, with at minimum `leadgen_id`,
     `form_id`, `page_id`. May also carry `ad_id`, `campaign_id`,
     `created_time`.
+
+    A transport error (``ConnectionError`` / ``TimeoutError``) is left
+    to ``autoretry_for`` — exponential backoff from ~5 seconds — so a
+    first fetch Meta didn't answer is retried within seconds, not after
+    Celery's 3-minute default delay.
     """
-    try:
-        return asyncio.run(process_meta_lead_async(payload=payload))
-    except (ConnectionError, TimeoutError) as exc:
-        if HAS_CELERY:
-            raise self.retry(exc=exc) from exc
-        raise
+    return asyncio.run(process_meta_lead_async(payload=payload))
 
 
 # --- Async body ----------------------------------------------------------
@@ -172,23 +169,17 @@ async def process_meta_lead_async(
     form_id = _extract_form_id(payload)
 
     if not page_id or not leadgen_id:
-        # Webhook receiver normally guards against this, but a malformed
-        # entry slipping through still gets a DLQ row (with the
-        # receiver-side `org_id` synthesised; the DLQ surface in
-        # Settings will show it under "no integration" for forensics).
-        async with async_session() as session:
-            await _record_dlq(
-                session,
-                provider=IntegrationProvider.meta_ads,
-                org_id=_fallback_org(),
-                integration_id=None,
-                payload=payload,
-                error_message=(
-                    f"payload missing page_id or leadgen_id "
-                    f"(page_id={page_id!r}, leadgen_id={leadgen_id!r})"
-                ),
-            )
-        return {"status": "dlq", "reason": "missing_ids"}
+        # Webhook receiver normally guards against this; a malformed
+        # entry slipping through is filed with the org its form belongs to.
+        return await _file_unfetchable(
+            payload,
+            form_id=form_id,
+            reason="missing_ids",
+            error=(
+                f"payload missing page_id or leadgen_id "
+                f"(page_id={page_id!r}, leadgen_id={leadgen_id!r})"
+            ),
+        )
 
     # 1. Resolve page_id → (org_id, integration_id, page_token) via
     # the unscoped cache lookup. The webhook delivery has no JWT, no
@@ -196,21 +187,19 @@ async def process_meta_lead_async(
     async with async_session() as session:
         mapping = await _load_page_token_unscoped(session, page_id)
     if mapping is None:
-        async with async_session() as session:
-            await _record_dlq(
-                session,
-                provider=IntegrationProvider.meta_ads,
-                org_id=_fallback_org(),
-                integration_id=None,
-                payload=payload,
-                error_message=(
-                    f"no cached Page token for page_id={page_id} — "
-                    "subscribe the Page or check unsubscribe race."
-                ),
-            )
-        return {"status": "dlq", "reason": "no_page_token"}
+        return await _file_unfetchable(
+            payload,
+            form_id=form_id,
+            reason="no_page_token",
+            error=(
+                f"No saved token for Facebook Page {page_id} — subscribe the Page again "
+                "in Integrations → Meta Ads, then retry."
+            ),
+        )
 
-    org_id, integration_id, page_token = mapping
+    org_id, integration_id, page_token, integration_status = mapping
+    if integration_status == IntegrationStatus.disconnected:
+        return _skip_disconnected(org_id=org_id, leadgen_id=leadgen_id)
 
     ctx_token = set_context(RequestContext(org_id=org_id, user_id=None))
     try:
@@ -338,12 +327,68 @@ def _extract_form_id(payload: dict[str, Any]) -> str | None:
     return str(v) if v is not None else None
 
 
-def _fallback_org() -> uuid.UUID:
-    """For DLQ-on-page-token-missing — we have no real org_id. Use a
-    deterministic-ish synthetic so the row lands SOMEWHERE for an
-    operator to inspect via `select * from tbl_integration_dlq` directly
-    (no org's UI shows it because no org owns it)."""
-    return uuid.UUID("00000000-0000-0000-0000-000000000000")
+async def _file_unfetchable(
+    payload: dict[str, Any], *, form_id: str | None, reason: str, error: str
+) -> dict[str, Any]:
+    """A delivery the worker can't fetch (no ids, or no saved token for
+    its Page). The lead form's subscription tells which org it is for:
+    a connected integration gets it in its Failed deliveries (retryable
+    once the Page is subscribed again); a disconnected one is skipped.
+    A form no org attached — e.g. Meta's webhook "Test" sample — has no
+    Failed deliveries to land in, so it is logged and audited instead."""
+    async with async_session() as session:
+        route = (
+            await integrations_da.find_meta_form_route_unscoped(session, form_id=form_id)
+            if form_id
+            else None
+        )
+        if route is None:
+            logger.warning(
+                "process_meta_lead: unrouted delivery form=%s page=%s (%s)",
+                form_id,
+                payload.get("page_id"),
+                error,
+            )
+            await audit.log(
+                "integration.webhook.unrouted",
+                entity_type="webhook_attempt",
+                after={
+                    "provider": "meta_ads",
+                    "form_id": form_id,
+                    "page_id": payload.get("page_id"),
+                    "leadgen_id": payload.get("leadgen_id"),
+                    "reason": error[:500],
+                },
+                org_id=None,
+            )
+            return {"status": "unrouted", "reason": reason}
+        org_id, integration_id, integration_status = route
+        if integration_status == IntegrationStatus.disconnected:
+            return _skip_disconnected(org_id=org_id, leadgen_id=payload.get("leadgen_id"))
+        ctx_token = set_context(RequestContext(org_id=org_id, user_id=None))
+        try:
+            await _record_dlq(
+                session,
+                provider=IntegrationProvider.meta_ads,
+                org_id=org_id,
+                integration_id=integration_id,
+                payload=payload,
+                error_message=error,
+            )
+        finally:
+            reset_context(ctx_token)
+    return {"status": "dlq", "reason": reason}
+
+
+def _skip_disconnected(*, org_id: uuid.UUID, leadgen_id: Any) -> dict[str, Any]:
+    """The org disconnected Meta Ads: a delivery still in flight (or a
+    Page Meta hasn't stopped yet) creates no lead and reads nothing."""
+    logger.info(
+        "process_meta_lead: skipped leadgen %s — Meta Ads is disconnected for org %s",
+        leadgen_id,
+        org_id,
+    )
+    return {"status": "skipped", "reason": "integration_disconnected"}
 
 
 def _answers_from_field_data(details: dict[str, Any]) -> dict[str, list[str]]:
@@ -396,12 +441,12 @@ def _build_attribution(
 
 async def _load_page_token_unscoped(
     session, page_id: str
-) -> tuple[uuid.UUID, uuid.UUID, str] | None:
-    """Resolve `page_id → (org_id, integration_id, page_token)` by
-    raw SQL (bypasses the tenant filter — the receiver has no tenant
-    context yet). The webhook HMAC has already authenticated the
-    delivery; this lookup tells us which tenant to push onto the
-    request context.
+) -> tuple[uuid.UUID, uuid.UUID, str, IntegrationStatus] | None:
+    """Resolve `page_id → (org_id, integration_id, page_token,
+    integration status)` by raw SQL (bypasses the tenant filter — the
+    receiver has no tenant context yet). The webhook HMAC has already
+    authenticated the delivery; this lookup tells us which tenant to
+    push onto the request context, and whether it is still connected.
 
     Returns None if no row caches a token for this page_id (Page was
     unsubscribed in the time between Meta queuing the delivery and
@@ -409,9 +454,10 @@ async def _load_page_token_unscoped(
     """
     sql = text(
         """
-        SELECT org_id, integration_id, page_token_enc
-        FROM tbl_meta_page_tokens
-        WHERE page_id = :page_id
+        SELECT pt.org_id, pt.integration_id, pt.page_token_enc, i.status
+        FROM tbl_meta_page_tokens pt
+        JOIN tbl_integrations i ON i.id = pt.integration_id
+        WHERE pt.page_id = :page_id
         LIMIT 1
         """
     )
@@ -422,6 +468,7 @@ async def _load_page_token_unscoped(
         row["org_id"],
         row["integration_id"],
         decrypt(row["page_token_enc"]),
+        IntegrationStatus(row["status"]),
     )
 
 
@@ -489,7 +536,8 @@ async def _graph_get(
         async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
             return await client.get(url, params=params)
     except (httpx.HTTPError, httpx.TimeoutException) as exc:
-        logger.warning("process_meta_lead: leadgen fetch failed (%s)", exc)
+        # %r — a timeout's message is empty; the class name says what failed.
+        logger.warning("process_meta_lead: leadgen fetch failed (%r)", exc)
         # Re-raise as ConnectionError so the Celery autoretry kicks in.
         raise ConnectionError(str(exc)) from exc
 
@@ -508,7 +556,6 @@ def _graph_error_code(response: httpx.Response) -> int | None:
 
 
 @_shared_task(
-    bind=True,
     name="src.app.core.integrations.meta.tasks.delete_meta_user_data",
     autoretry_for=(ConnectionError, TimeoutError),
     max_retries=3,
@@ -516,18 +563,13 @@ def _graph_error_code(response: httpx.Response) -> int | None:
     retry_backoff_max=600,
     retry_jitter=True,
 )
-def delete_meta_user_data(self, request_id: str) -> dict[str, Any]:
+def delete_meta_user_data(request_id: str) -> dict[str, Any]:
     """Sync Celery entrypoint — bridges into async via ``asyncio.run``.
 
     ``request_id`` is the ``tbl_meta_data_deletion_requests.id`` row the
     callback just inserted. Worker re-reads the row to discover which
     orgs to scrub; it does NOT trust task-arg state beyond the id."""
-    try:
-        return asyncio.run(delete_meta_user_data_async(request_id=request_id))
-    except (ConnectionError, TimeoutError) as exc:
-        if HAS_CELERY:
-            raise self.retry(exc=exc) from exc
-        raise
+    return asyncio.run(delete_meta_user_data_async(request_id=request_id))
 
 
 # Expose under the .delay() name the caller in `data_deletion.py` uses.
@@ -750,7 +792,6 @@ def _utc_now():
 
 
 @_shared_task(
-    bind=True,
     name="src.app.core.integrations.meta.tasks.process_meta_message",
     autoretry_for=(ConnectionError, TimeoutError),
     max_retries=5,
@@ -758,7 +799,7 @@ def _utc_now():
     retry_backoff_max=3600,
     retry_jitter=True,
 )
-def process_meta_message(self, payload: dict[str, Any]) -> dict[str, Any]:
+def process_meta_message(payload: dict[str, Any]) -> dict[str, Any]:
     """Sync entrypoint for Messenger + IG Direct inbound events.
 
     `payload` shape (built by the webhook receiver):
@@ -766,12 +807,7 @@ def process_meta_message(self, payload: dict[str, Any]) -> dict[str, Any]:
          "endpoint_id": "<page_id or ig_business_id>",
          "event": <meta messaging event object>}``
     """
-    try:
-        return asyncio.run(process_meta_message_async(payload=payload))
-    except (ConnectionError, TimeoutError) as exc:
-        if HAS_CELERY:
-            raise self.retry(exc=exc) from exc
-        raise
+    return asyncio.run(process_meta_message_async(payload=payload))
 
 
 async def process_meta_message_async(

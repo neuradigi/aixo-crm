@@ -362,7 +362,7 @@ async def discard_dlq_endpoint(
 )
 async def integration_status_endpoint(
     db: AsyncSession = Depends(get_db),
-    _user: User = Depends(require_permissions("settings.integrations.manage")),
+    user: User = Depends(require_permissions("settings.integrations.manage")),
 ) -> IntegrationStatusResponse:
     """Per-provider delivery snapshot for the Settings dashboard.
     Polled every ~30s by the SPA. Always returns ALL providers
@@ -371,7 +371,7 @@ async def integration_status_endpoint(
     Counts come from `audit_logs` events (Step 3 / Step 5 workers
     emit `integration.webhook.received` on success +
     `integration.webhook.dlq` on failure)."""
-    return await build_status(db)
+    return await build_status(db, org_id=user.org_id)
 
 
 @router.post(

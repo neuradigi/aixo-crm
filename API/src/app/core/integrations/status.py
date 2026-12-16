@@ -24,6 +24,7 @@ across the `integration_dlq` table — exact, not approximated.
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, text
@@ -47,11 +48,14 @@ _PROVIDERS: tuple[IntegrationProvider, ...] = (
 
 async def build_status(
     session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
 ) -> IntegrationStatusResponse:
-    """Build the per-provider status snapshot for the active tenant.
-    All queries are auto-scoped to org via the ORM tenant filter (for
-    `Integration`) and via explicit `org_id` filters on the raw
-    audit-log SQL.
+    """Build the per-provider status snapshot for ``org_id``. The ORM
+    tenant filter scopes the `Integration` read; the raw audit-log and
+    DLQ counts filter on ``org_id`` explicitly — the app's database
+    role bypasses row-level security, so without it they would count
+    every org's deliveries.
     """
     # 1. Resolve each provider's current connection status. Default
     # to `disconnected` when no row exists so the dashboard renders
@@ -69,7 +73,7 @@ async def build_status(
     per_provider: list[ProviderDeliveryStatus] = []
     for provider in _PROVIDERS:
         accepted, failed, last_at = await _provider_counts(
-            session, provider=provider.value, since=since
+            session, org_id=org_id, provider=provider.value, since=since
         )
         per_provider.append(
             ProviderDeliveryStatus(
@@ -85,7 +89,7 @@ async def build_status(
 
     # 3. Open DLQ rows across all providers. The dashboard panel's
     # banner triggers on this — "X failed deliveries need attention".
-    dlq_total = await _open_dlq_count(session)
+    dlq_total = await _open_dlq_count(session, org_id=org_id)
 
     return IntegrationStatusResponse(
         providers=per_provider,
@@ -96,6 +100,7 @@ async def build_status(
 async def _provider_counts(
     session: AsyncSession,
     *,
+    org_id: uuid.UUID,
     provider: str,
     since: datetime,
 ) -> tuple[int, int, datetime | None]:
@@ -104,8 +109,7 @@ async def _provider_counts(
 
     Uses raw SQL via `text()` because the audit-log `after` column is
     JSONB and the ORM tenant-filter listener doesn't apply to text()
-    queries — explicit `org_id` belt + suspenders. RLS still authorises
-    via the session-context `app.org_id`."""
+    queries — hence the explicit `org_id` filter."""
     sql = text(
         """
         SELECT
@@ -119,7 +123,8 @@ async def _provider_counts(
                 WHERE action = 'integration.webhook.received'
             ) AS last_accepted_at
         FROM tbl_audit_logs
-        WHERE created_at >= :since
+        WHERE org_id = :org_id
+          AND created_at >= :since
           AND action IN (
               'integration.webhook.received',
               'integration.webhook.dlq'
@@ -127,7 +132,8 @@ async def _provider_counts(
           AND COALESCE(after->>'provider', '') = :provider
         """
     )
-    result = (await session.execute(sql, {"since": since, "provider": provider})).mappings().first()
+    params = {"org_id": str(org_id), "since": since, "provider": provider}
+    result = (await session.execute(sql, params)).mappings().first()
     if result is None:
         return 0, 0, None
     return (
@@ -137,18 +143,20 @@ async def _provider_counts(
     )
 
 
-async def _open_dlq_count(session: AsyncSession) -> int:
-    """Count DLQ rows that haven't been replayed OR discarded
-    (`replayed_at IS NULL`). Matches what `list_dlq(include_replayed=
-    False)` returns; the panel uses this number to drive the banner.
+async def _open_dlq_count(session: AsyncSession, *, org_id: uuid.UUID) -> int:
+    """Count ``org_id``'s DLQ rows that haven't been replayed OR
+    discarded (`replayed_at IS NULL`). Matches what `list_dlq(
+    include_replayed=False)` returns; the banner and the page's
+    "Failed lead imports" card both show this number.
     """
     sql = text(
         """
         SELECT COUNT(*) FROM tbl_integration_dlq
-        WHERE replayed_at IS NULL
+        WHERE org_id = :org_id
+          AND replayed_at IS NULL
         """
     )
-    return int((await session.execute(sql)).scalar() or 0)
+    return int((await session.execute(sql, {"org_id": str(org_id)})).scalar() or 0)
 
 
 __all__ = ["build_status"]

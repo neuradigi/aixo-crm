@@ -49,6 +49,7 @@ from src.app.core.integrations.meta import (
 from src.app.core.integrations.meta.models import MetaPageToken
 from src.app.core.integrations.models import (
     IntegrationProvider,
+    IntegrationStatus,
     IntegrationSubscription,
 )
 
@@ -483,14 +484,27 @@ def _sample_payload() -> dict:
     }
 
 
+async def _no_mapping(*_a, **_k):
+    return None
+
+
+def _form_route(status: IntegrationStatus):
+    async def _route(*_a, **_k):
+        return (_ORG_ID, _INTEGRATION_ID, status)
+
+    return _route
+
+
 @pytest.mark.asyncio
 async def test_task_dlqs_on_missing_page_token(_meta_webhook_env, monkeypatch):
-    """No cached Page token (subscribe→unsubscribe race) → DLQ."""
-
-    async def _no_mapping(*_a, **_k):
-        return None
-
+    """No cached Page token → DLQ under the org whose form it is (never
+    the all-zeros placeholder org, which no FK accepts)."""
     monkeypatch.setattr(tasks_module, "_load_page_token_unscoped", _no_mapping)
+    monkeypatch.setattr(
+        tasks_module.integrations_da,
+        "find_meta_form_route_unscoped",
+        _form_route(IntegrationStatus.connected),
+    )
 
     captured: dict[str, Any] = {}
 
@@ -503,15 +517,51 @@ async def test_task_dlqs_on_missing_page_token(_meta_webhook_env, monkeypatch):
 
     result = await tasks_module.process_meta_lead_async(payload=_sample_payload())
     assert result == {"status": "dlq", "reason": "no_page_token"}
-    # Provider tag is correct.
     assert captured["provider"] == IntegrationProvider.meta_ads
-    assert "no cached Page token" in captured["error_message"]
+    assert captured["org_id"] == _ORG_ID
+    assert captured["integration_id"] == _INTEGRATION_ID
+    assert "No saved token for Facebook Page page-1" in captured["error_message"]
+
+
+@pytest.mark.asyncio
+async def test_task_skips_when_meta_disconnected(_meta_webhook_env, monkeypatch):
+    """A Page still delivering after Disconnect creates nothing."""
+
+    async def _disconnected_mapping(*_a, **_k):
+        return (_ORG_ID, _INTEGRATION_ID, "page-tok", IntegrationStatus.disconnected)
+
+    monkeypatch.setattr(tasks_module, "_load_page_token_unscoped", _disconnected_mapping)
+    monkeypatch.setattr(tasks_module, "async_session", lambda: _CapturingSession())
+
+    result = await tasks_module.process_meta_lead_async(payload=_sample_payload())
+    assert result == {"status": "skipped", "reason": "integration_disconnected"}
+
+
+@pytest.mark.asyncio
+async def test_task_unrouted_when_no_org_owns_the_form(_meta_webhook_env, monkeypatch):
+    """Meta's sample "Test" delivery (unknown Page + form) has no org to
+    file it under — logged, not crashed on a foreign key."""
+    monkeypatch.setattr(tasks_module, "_load_page_token_unscoped", _no_mapping)
+    monkeypatch.setattr(tasks_module.integrations_da, "find_meta_form_route_unscoped", _no_mapping)
+    monkeypatch.setattr(tasks_module, "async_session", lambda: _CapturingSession())
+
+    async def _no_dlq(*_a, **_k):
+        raise AssertionError("must not write a DLQ row without an org")
+
+    async def _no_audit(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(tasks_module, "_record_dlq", _no_dlq)
+    monkeypatch.setattr(tasks_module.audit, "log", _no_audit)
+
+    result = await tasks_module.process_meta_lead_async(payload=_sample_payload())
+    assert result == {"status": "unrouted", "reason": "no_page_token"}
 
 
 @pytest.mark.asyncio
 async def test_task_dlqs_on_missing_form_id(_meta_webhook_env, monkeypatch):
     async def _ok_mapping(*_a, **_k):
-        return (_ORG_ID, _INTEGRATION_ID, "page-tok")
+        return (_ORG_ID, _INTEGRATION_ID, "page-tok", IntegrationStatus.connected)
 
     monkeypatch.setattr(tasks_module, "_load_page_token_unscoped", _ok_mapping)
 
@@ -534,7 +584,7 @@ async def test_task_dlqs_on_missing_form_id(_meta_webhook_env, monkeypatch):
 @pytest.mark.asyncio
 async def test_task_dlqs_on_no_subscription(_meta_webhook_env, monkeypatch):
     async def _ok_mapping(*_a, **_k):
-        return (_ORG_ID, _INTEGRATION_ID, "page-tok")
+        return (_ORG_ID, _INTEGRATION_ID, "page-tok", IntegrationStatus.connected)
 
     async def _no_sub(*_a, **_k):
         return None
@@ -561,7 +611,7 @@ async def test_task_dlqs_on_fetch_failed(_meta_webhook_env, monkeypatch):
     """Meta returns 404 for a deleted lead → DLQ (not retry)."""
 
     async def _ok_mapping(*_a, **_k):
-        return (_ORG_ID, _INTEGRATION_ID, "page-tok")
+        return (_ORG_ID, _INTEGRATION_ID, "page-tok", IntegrationStatus.connected)
 
     sub = IntegrationSubscription(
         id=uuid.uuid4(),
@@ -611,7 +661,7 @@ async def test_task_creates_lead_with_attribution(_meta_webhook_env, monkeypatch
     """Happy path: fetch leadgen, apply mapping, create contact+lead."""
 
     async def _ok_mapping(*_a, **_k):
-        return (_ORG_ID, _INTEGRATION_ID, "page-tok")
+        return (_ORG_ID, _INTEGRATION_ID, "page-tok", IntegrationStatus.connected)
 
     sub = IntegrationSubscription(
         id=uuid.uuid4(),
@@ -719,7 +769,7 @@ async def test_task_creates_lead_with_attribution(_meta_webhook_env, monkeypatch
 @pytest.mark.asyncio
 async def test_task_idempotency_skips_duplicate_leadgen(_meta_webhook_env, monkeypatch):
     async def _ok_mapping(*_a, **_k):
-        return (_ORG_ID, _INTEGRATION_ID, "page-tok")
+        return (_ORG_ID, _INTEGRATION_ID, "page-tok", IntegrationStatus.connected)
 
     sub = IntegrationSubscription(
         id=uuid.uuid4(),
@@ -765,7 +815,7 @@ async def test_task_idempotency_skips_duplicate_leadgen(_meta_webhook_env, monke
 @pytest.mark.asyncio
 async def test_task_reuses_existing_contact(_meta_webhook_env, monkeypatch):
     async def _ok_mapping(*_a, **_k):
-        return (_ORG_ID, _INTEGRATION_ID, "page-tok")
+        return (_ORG_ID, _INTEGRATION_ID, "page-tok", IntegrationStatus.connected)
 
     sub = IntegrationSubscription(
         id=uuid.uuid4(),

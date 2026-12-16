@@ -24,9 +24,10 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.app.core.integrations.meta.models import MetaPageToken
 from src.app.core.integrations.models import (
     Integration,
     IntegrationDLQ,
@@ -133,6 +134,52 @@ async def get_integration_by_webhook_secret_unscoped(
         disconnected_by=row["disconnected_by"],
         updated_at=row["updated_at"],
         webhook_secret=row["webhook_secret"],
+    )
+
+
+async def find_meta_form_route_unscoped(
+    session: AsyncSession, *, form_id: str
+) -> tuple[uuid.UUID, uuid.UUID, IntegrationStatus] | None:
+    """``(org_id, integration_id, integration status)`` of the Meta Ads
+    integration that has lead form ``form_id`` attached, BYPASSING the
+    tenant filter — the lead worker uses it to find the org of a
+    delivery whose Page has no saved token. Raw SQL to defeat the
+    ``do_orm_execute`` auto-filter; ``form_id`` comes from a delivery
+    the webhook already authenticated."""
+    if not form_id:
+        return None
+    sql = text(
+        """
+        SELECT s.org_id, s.integration_id, i.status
+        FROM tbl_integration_subscriptions s
+        JOIN tbl_integrations i ON i.id = s.integration_id
+        WHERE s.external_form_id = :form_id
+          AND i.provider = 'meta_ads'
+        ORDER BY s.created_at DESC
+        LIMIT 1
+        """
+    )
+    row = (await session.execute(sql, {"form_id": form_id})).mappings().first()
+    if row is None:
+        return None
+    return row["org_id"], row["integration_id"], IntegrationStatus(row["status"])
+
+
+async def list_meta_page_tokens(
+    session: AsyncSession, *, integration_id: uuid.UUID
+) -> list[MetaPageToken]:
+    """Every Page token saved for a Meta Ads integration (one per
+    subscribed Page)."""
+    result = await session.execute(
+        select(MetaPageToken).where(MetaPageToken.integration_id == integration_id)
+    )
+    return list(result.scalars().all())
+
+
+async def delete_meta_page_tokens(session: AsyncSession, *, integration_id: uuid.UUID) -> None:
+    """Stage the deletion of every Page token saved for the integration."""
+    await session.execute(
+        delete(MetaPageToken).where(MetaPageToken.integration_id == integration_id)
     )
 
 
@@ -257,8 +304,10 @@ async def list_dlq_query(
 
 
 __all__ = [
+    "delete_meta_page_tokens",
     "delete_subscription_row",
     "find_integration_for_org_provider",
+    "find_meta_form_route_unscoped",
     "find_subscription_for_form",
     "get_dlq_by_id",
     "get_integration_by_id",
@@ -268,6 +317,7 @@ __all__ = [
     "insert_integration",
     "insert_subscription",
     "list_dlq_query",
+    "list_meta_page_tokens",
     "list_integrations",
     "list_subscriptions_query",
 ]
