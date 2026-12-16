@@ -44,10 +44,6 @@ from src.app.core.campaigns.schemas import (
     CampaignCreate,
     CampaignUpdate,
 )
-from src.app.core.campaigns.utils import (
-    render_body,
-    render_subject,
-)
 from src.app.core.contacts import service as contacts_service
 from src.app.core.contacts.models import Contact
 from src.app.core.conversations.adapters import ChannelMessageRef
@@ -72,10 +68,13 @@ from src.app.core.email import data_access as email_da
 from src.app.core.email.models import EmailAccount, EmailAccountSyncState
 from src.app.core.email_senders.models import EmailSmtpSender
 from src.app.core.integrations.whatsapp.models import WhatsAppTemplate
+from src.app.core.leads.models import Lead
+from src.app.core.templates import render as templates_render
 from src.app.core.templates.sanitizer import (
     derive_plain_text,
     sanitize_email_html,
 )
+from src.app.core.templates.variables import resolve
 from src.app.core.tenants.models import Organization
 from src.app.shared.audit import log_entity_change, snapshot
 from src.app.shared.db.queries import ensure_found, get_or_404
@@ -129,6 +128,12 @@ async def get_campaign(session: AsyncSession, campaign_id: uuid.UUID) -> Campaig
 # --- writes --------------------------------------------------------------
 
 
+_MAILBOX_DISCONNECTED = (
+    "Selected mailbox is disconnected — reconnect it in Integrations → Email Sender "
+    "and try again."
+)
+
+
 async def _resolve_email_sender(
     session: AsyncSession,
     *,
@@ -145,8 +150,9 @@ async def _resolve_email_sender(
 
     Returns the row so the caller can persist it directly; raises 400
     when the mailbox isn't visible in this org (RLS hides cross-tenant
-    rows and the DAL returns None) or when it isn't in the ``live``
-    sync state (a disconnected / erroring mailbox can't dispatch).
+    rows and the DAL returns None) or when it is disconnected. A mailbox
+    still loading its history (``pending`` / ``backfilling``) sends fine
+    — sync is inbound only, the same rule the org email sender uses.
     """
     account = await email_da.get_account_by_id(session, account_id=account_id)
     if account is None or account.org_id != org_id:
@@ -154,13 +160,10 @@ async def _resolve_email_sender(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email account not found or belongs to another org.",
         )
-    if account.sync_state != EmailAccountSyncState.live:
+    if account.sync_state == EmailAccountSyncState.disconnected:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "Selected mailbox is not connected — reconnect it in "
-                "Email Sender Setup and try again."
-            ),
+            detail=_MAILBOX_DISCONNECTED,
         )
     return account
 
@@ -231,12 +234,10 @@ async def _check_email_sender_readiness(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Sender mailbox no longer exists.",
         )
-    if account.sync_state != EmailAccountSyncState.live:
+    if account.sync_state == EmailAccountSyncState.disconnected:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "Selected mailbox is not connected — reconnect it in Email Sender Setup and retry."
-            ),
+            detail=_MAILBOX_DISCONNECTED,
         )
 
     org_settings = (
@@ -397,6 +398,15 @@ async def check_readiness(
                     "The audience filter resolves to zero contacts. "
                     "Widen the filter or pick a different saved group."
                 ),
+            }
+        )
+
+    template_problem = await _campaign_template_problem(session, campaign=campaign)
+    if template_problem is not None:
+        blockers.append(
+            {
+                "code": "template_unavailable",
+                "message": template_problem,
             }
         )
 
@@ -1327,6 +1337,70 @@ async def _settle_campaign_status(session: AsyncSession, *, campaign_id: uuid.UU
         await session.commit()
 
 
+#: Why a campaign's template can't be sent any more, as the failed rows and
+#: the pre-check say it (kept clear of the failure classifier's keywords).
+_TEMPLATE_PROBLEMS = {
+    "template_unavailable": "Not sent: the template was switched off or archived.",
+    "template_wrong_channel": "Not sent: the template is for another channel.",
+    "template_not_approved": "Not sent: the WhatsApp template is no longer approved by Meta.",
+}
+
+
+async def _campaign_template_problem(session: AsyncSession, *, campaign: Campaign) -> str | None:
+    """Why the campaign's library template(s) can't be sent right now
+    (switched off, archived, unpublished, not approved by Meta), or
+    None. One read for the template and both A/B variants; inline
+    email campaigns have no template to check."""
+    from src.app.core.conversations.template_send_service import template_unavailable_reason
+    from src.app.core.templates import data_access as templates_da
+
+    ids = [
+        tid
+        for tid in (
+            campaign.template_id,
+            campaign.variant_a_template_id,
+            campaign.variant_b_template_id,
+        )
+        if tid is not None
+    ]
+    if not ids:
+        return None
+    rows, _ = await templates_da.list_templates(
+        session, org_id=campaign.org_id, ids=ids, limit=len(ids)
+    )
+    found = {template.id: template for template, _wa_row in rows}
+    for template_id in ids:
+        reason = template_unavailable_reason(found.get(template_id), channels=(campaign.channel,))
+        if reason is not None:
+            return _TEMPLATE_PROBLEMS.get(reason, f"Not sent: {reason}.")
+    return None
+
+
+async def _email_render_context(
+    session: AsyncSession,
+    *,
+    org: Organization | None,
+    contact: Contact,
+    lead: Lead | None,
+    sender_email: str | None,
+) -> dict[str, Any]:
+    """What an email campaign fills its subject and body from: the same
+    variables the template editor offers and its preview renders
+    (``contact.*``, ``lead.*`` of the contact's open lead, ``org.*``,
+    ``user.*`` / ``sender.*``), plus the bare contact tags older
+    campaigns were written with (``{{first_name}}``,
+    ``{{custom_data.size}}``). No query — every row is preloaded."""
+    context = await templates_render.build_context(
+        session,
+        org=org,
+        contact_id=contact.id,
+        contact=contact,
+        lead=lead,
+        sender_email=sender_email,
+    )
+    return {**context["contact"], **context}
+
+
 async def _dispatch_chunk_rows(
     session: AsyncSession,
     *,
@@ -1362,6 +1436,17 @@ async def _dispatch_chunk_rows(
                 new_status=CampaignMessageStatus.failed,
                 error=str(exc),
             )
+        return
+
+    # The template may have been switched off, archived or lost its Meta
+    # approval since the campaign was scheduled — checked at send time,
+    # per chunk, so nothing goes out on a template that can't be used.
+    template_problem = await _campaign_template_problem(session, campaign=campaign)
+    if template_problem is not None:
+        await campaigns_da.fail_queued_messages(
+            session, campaign_id=campaign_id, contact_ids=contact_ids, error=template_problem
+        )
+        await session.commit()
         return
 
     # Template campaigns (Step 3.5.6): load the WhatsAppTemplate
@@ -1494,6 +1579,8 @@ async def _dispatch_chunk_rows(
     email_template_body_html: str | None = None
     email_template_body_text: str | None = None
     email_template_subject: str | None = None
+    email_leads: dict[uuid.UUID, Lead] = {}
+    email_sender_address: str | None = None
     if campaign.channel == ConversationChannel.email:
         # Migration 0213 — exactly one of email_account_id / smtp_sender_id
         # is set on Email rows (schema + DB CHECK enforce). Resolve the
@@ -1522,7 +1609,7 @@ async def _dispatch_chunk_rows(
                         error="sender mailbox not found or belongs to another org",
                     )
                 return
-            if email_account.sync_state != EmailAccountSyncState.live:
+            if email_account.sync_state == EmailAccountSyncState.disconnected:
                 for cid in contact_ids:
                     await _mark_message(
                         session,
@@ -1582,6 +1669,25 @@ async def _dispatch_chunk_rows(
             email_template_body_html = tpl.body_html
             email_template_body_text = tpl.body_text
             email_template_subject = tpl.subject or campaign.subject
+        # What {{org.*}}, {{lead.*}} and {{user.*}} fill from — the org,
+        # each contact's newest open lead and the sending address, loaded
+        # once for the chunk.
+        from src.app.core.leads import data_access as leads_da
+        from src.app.core.tenants import service as tenants_service
+
+        org = await tenants_service.get_organization_by_id(session, campaign.org_id)
+        open_leads = await leads_da.list_active_leads_for_contacts(
+            session, org_id=campaign.org_id, contact_ids=contact_ids
+        )
+        for lead in sorted(open_leads, key=lambda row: row.created_at):
+            email_leads[lead.contact_id] = lead
+        email_sender_address = (
+            email_account.email_address
+            if email_account is not None
+            else email_smtp_sender.from_address
+            if email_smtp_sender is not None
+            else None
+        )
 
     for cid in contact_ids:
         # Another dispatch (Celery retry, duplicate start, stall
@@ -1745,9 +1851,16 @@ async def _dispatch_chunk_rows(
                         else (campaign.template or "")
                     )
 
-                rendered_subject = render_subject(eff_subject, contact)
-                rendered_html = render_body(eff_html, contact) if eff_html else None
-                rendered_text = render_body(eff_text, contact) if eff_text else ""
+                context = await _email_render_context(
+                    session,
+                    org=org,
+                    contact=contact,
+                    lead=email_leads.get(contact.id),
+                    sender_email=email_sender_address,
+                )
+                rendered_subject = resolve(eff_subject or "", context, autoescape=False)
+                rendered_html = resolve(eff_html, context) if eff_html else None
+                rendered_text = resolve(eff_text, context, autoescape=False) if eff_text else ""
 
                 # Migration 0213 — sender-identity branch. OAuth path uses
                 # the mailbox owner's user_id as sender_user_id (matches the
@@ -2397,15 +2510,54 @@ async def apply_email_status(
     (unknown message id, unknown status, or the event was already
     recorded).
     """
-    if not channel_message_id:
+    if not channel_message_id or email_status not in _EMAIL_STATUS_TO_LOCAL:
         return False
-    mapping = _EMAIL_STATUS_TO_LOCAL.get(email_status)
-    if mapping is None:
-        return False
-
     row = await campaigns_da.get_campaign_message_by_channel_id(session, channel_message_id)
     if row is None:
         return False
+    return await _apply_email_status_to_row(
+        session,
+        row=row,
+        email_status=email_status,
+        timestamp=timestamp,
+        bounce_type=bounce_type,
+        error=error,
+    )
+
+
+async def apply_email_tracking_event(
+    session: AsyncSession,
+    *,
+    message_id: uuid.UUID,
+    email_status: str,
+    timestamp: datetime,
+) -> bool:
+    """A tracked open / click / unsubscribe on one of our emails
+    (``tbl_messages.id`` from the tracking link) → the campaign row it
+    was sent for, so the campaign report counts it. False when the
+    email wasn't a campaign send or the event was already recorded."""
+    if email_status not in _EMAIL_STATUS_TO_LOCAL:
+        return False
+    row = await campaigns_da.get_campaign_message_for_email(session, message_id=message_id)
+    if row is None:
+        return False
+    return await _apply_email_status_to_row(
+        session, row=row, email_status=email_status, timestamp=timestamp
+    )
+
+
+async def _apply_email_status_to_row(
+    session: AsyncSession,
+    *,
+    row: CampaignMessage,
+    email_status: str,
+    timestamp: datetime,
+    bounce_type: str | None = None,
+    error: str | None = None,
+) -> bool:
+    """Forward-only status + set-once timestamp on one campaign row
+    (see :func:`apply_email_status`). Commits when something changed."""
+    mapping = _EMAIL_STATUS_TO_LOCAL[email_status]
 
     # `failed` is terminal for the status flip — but bounce events on
     # an already-failed row still stamp bounced_at + bounce_type so the

@@ -74,27 +74,31 @@ _LEAD_CONFIRMATION_BODY = (
 # (b) flip the trigger's channel to email via the trigger editor.
 # ---------------------------------------------------------------------------
 
-_APPOINTMENT_BOOKED_NAME = "Appointment Booked"
+# WhatsApp names follow Meta's rule (lowercase, digits, underscores) so
+# the templates can be submitted for approval as they are; bodies end in
+# text, never a variable (Meta refuses a body that starts or ends with
+# one) and use each variable once.
+_APPOINTMENT_BOOKED_NAME = "appointment_booked"
 _APPOINTMENT_BOOKED_BODY = (
     "Hi {{ contact.full_name }}, your appointment with {{ org.name }} is "
     "confirmed for {{ appointment.scheduled_at }}"
     " at {{ appointment.location }}. Reply to this message if you need "
-    "to reschedule. — {{ org.name }}"
+    "to reschedule."
 )
 
-_APPOINTMENT_REMINDER_24H_NAME = "Appointment Reminder 24h"
+_APPOINTMENT_REMINDER_24H_NAME = "appointment_reminder_24h"
 _APPOINTMENT_REMINDER_24H_BODY = (
     "Hi {{ contact.full_name }}, this is a reminder that your appointment "
     "with {{ org.name }} is tomorrow at {{ appointment.scheduled_at }} "
     "({{ appointment.location }}). Reply to this message if anything "
-    "changes. — {{ org.name }}"
+    "changes."
 )
 
-_APPOINTMENT_REMINDER_1H_NAME = "Appointment Reminder 1h"
+_APPOINTMENT_REMINDER_1H_NAME = "appointment_reminder_1h"
 _APPOINTMENT_REMINDER_1H_BODY = (
-    "Hi {{ contact.full_name }}, just a heads-up — your appointment with "
+    "Hi {{ contact.full_name }}, just a heads-up: your appointment with "
     "{{ org.name }} starts in about an hour at {{ appointment.location }}. "
-    "See you soon! — {{ org.name }}"
+    "See you soon!"
 )
 
 # ---------------------------------------------------------------------------
@@ -136,11 +140,20 @@ _INVOICE_PAID_BODY = (
 # Stale-lead: email (longer-form ask, salesperson signature).
 # ---------------------------------------------------------------------------
 
-_CONTACT_BIRTHDAY_NAME = "Contact Birthday"
+_CONTACT_BIRTHDAY_NAME = "contact_birthday"
 _CONTACT_BIRTHDAY_BODY = (
-    "Happy birthday, {{ contact.full_name }}! Wishing you a "
-    "wonderful year ahead from everyone at {{ org.name }}. — "
-    "{{ org.name }}"
+    "Happy birthday, {{ contact.full_name }}! Everyone at {{ org.name }} "
+    "wishes you a wonderful year ahead."
+)
+
+#: The preset workflows' WhatsApp templates. Meta must approve them before
+#: they can be sent, so they are submitted automatically once WhatsApp is
+#: connected (``templates.external_submission.submit_preset_templates``).
+PRESET_WHATSAPP_TEMPLATE_NAMES: tuple[str, ...] = (
+    _APPOINTMENT_BOOKED_NAME,
+    _APPOINTMENT_REMINDER_24H_NAME,
+    _APPOINTMENT_REMINDER_1H_NAME,
+    _CONTACT_BIRTHDAY_NAME,
 )
 
 _LEAD_STALE_30D_NAME = "Lead Stale 30d"
@@ -349,12 +362,10 @@ async def _seed_whatsapp_appointment_template(
     """Shared shaper for the three Step-10 WhatsApp appointment seeds.
 
     WhatsApp business templates require Meta approval before they can
-    be sent on a verified phone number, but seeded templates are
-    inserted with ``external_status=n_a`` so the dispatcher's
-    template-state gate doesn't refuse them on day one. Operators who
-    want Meta-approved versions can clone + submit through the normal
-    templates editor; the seeded row is the operator's free starting
-    point.
+    be sent on a verified phone number. Seeded rows start at
+    ``external_status=n_a`` and are submitted to Meta automatically
+    once the org connects WhatsApp (``PRESET_WHATSAPP_TEMPLATE_NAMES``);
+    the preset workflows using them stay paused until Meta approves.
     """
     existing = (
         await session.execute(
@@ -747,6 +758,7 @@ async def seed_lead_stale_30d_template(
 
 
 __all__ = [
+    "PRESET_WHATSAPP_TEMPLATE_NAMES",
     "seed_appointment_booked_template",
     "seed_appointment_reminder_1h_template",
     "seed_appointment_reminder_24h_template",

@@ -303,8 +303,11 @@ async def refresh_org_from_meta(session: AsyncSession, *, org_id: uuid.UUID) -> 
 
 async def refresh_all_orgs_from_meta() -> dict[str, int]:
     """The hourly refresh: :func:`refresh_org_from_meta` for every org with
-    a connected WhatsApp account, each under its own tenant context. One
-    org's failure is logged and rolled back; the rest still run."""
+    a connected WhatsApp account, each under its own tenant context, then
+    submit its preset WhatsApp templates if they were never sent to Meta
+    (orgs that connected before auto-submission existed catch up here).
+    One org's failure is logged and rolled back; the rest still run."""
+    from src.app.core.templates.external_submission import submit_preset_templates
     from src.app.shared.db import async_session
 
     totals = {"orgs": 0, "checked": 0, "status_changed": 0, "quality_changed": 0, "failed": 0}
@@ -317,6 +320,7 @@ async def refresh_all_orgs_from_meta() -> dict[str, int]:
                 result = await refresh_org_from_meta(session, org_id=org_id)
                 for key in ("checked", "status_changed", "quality_changed"):
                     totals[key] += result[key]
+                await submit_preset_templates(session, org_id=org_id)
             except Exception:
                 logger.exception("templates.meta_refresh failed for org %s", org_id)
                 totals["failed"] += 1

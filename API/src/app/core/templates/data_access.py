@@ -20,6 +20,7 @@ forget to set ``RequestContext.org_id`` (Celery tasks, scripts).
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import Select, and_, func, or_, select
@@ -511,6 +512,25 @@ async def list_by_seed_keys(
     return list(result.scalars().all())
 
 
+async def list_by_names(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    channel: ConversationChannel,
+    names: Sequence[str],
+) -> list[MessageTemplate]:
+    """The org's ``channel`` templates whose name is one of ``names``
+    (case-insensitive, like the unique index)."""
+    result = await session.execute(
+        select(MessageTemplate).where(
+            MessageTemplate.org_id == org_id,
+            MessageTemplate.channel == channel,
+            func.lower(MessageTemplate.name).in_([name.lower() for name in names]),
+        )
+    )
+    return list(result.scalars().all())
+
+
 async def list_names_lower(
     session: AsyncSession, *, org_id: uuid.UUID, channel: ConversationChannel
 ) -> set[str]:
@@ -555,6 +575,7 @@ __all__ = [
     "get_dlt_metadata",
     "get_template",
     "get_version",
+    "list_by_names",
     "list_for_channel",
     "list_linked_for_update",
     "list_orgs_with_pending_whatsapp_templates",

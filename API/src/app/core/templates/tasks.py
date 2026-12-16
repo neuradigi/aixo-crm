@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from typing import Any
 
 try:
@@ -88,10 +89,51 @@ def refresh_templates_from_meta() -> dict[str, Any]:
     """Beat-driven hourly refresh (templates-page-refresh Step 8): re-read
     every connected org's WhatsApp templates and apply status / category /
     quality, so Health stays current on approved templates even when no
-    webhook arrives. Uses each org's own token — no Meta App credentials."""
+    webhook arrives, and submit any preset WhatsApp template still never
+    sent to Meta. Uses each org's own token for the refresh."""
     from src.app.core.templates.sync_service import refresh_all_orgs_from_meta
 
     return asyncio.run(refresh_all_orgs_from_meta())
 
 
-__all__ = ["refresh_templates_from_meta", "sync_external_status_all"]
+@_shared_task(
+    name="src.app.core.templates.tasks.submit_preset_templates",
+)
+def submit_preset_templates(org_id: str) -> int:
+    """Right after an org connects WhatsApp: send its preset WhatsApp
+    templates to Meta for approval (``external_submission.
+    submit_preset_templates``). Returns how many were submitted."""
+    return asyncio.run(_submit_preset_templates_async(uuid.UUID(org_id)))
+
+
+async def _submit_preset_templates_async(org_id: uuid.UUID) -> int:
+    from src.app.core.templates.external_submission import (
+        submit_preset_templates as _submit,
+    )
+    from src.app.shared.context import RequestContext, reset_context, set_context
+    from src.app.shared.db import async_session
+
+    token = set_context(RequestContext(org_id=org_id, user_id=None))
+    try:
+        async with async_session() as session:
+            return await _submit(session, org_id=org_id)
+    finally:
+        reset_context(token)
+
+
+def queue_preset_template_submission(org_id: uuid.UUID) -> None:
+    """Queue :func:`submit_preset_templates` for ``org_id``. Never raises —
+    a broker hiccup must not fail the WhatsApp connect; the hourly
+    template refresh submits anything still unsubmitted."""
+    try:
+        submit_preset_templates.delay(str(org_id))
+    except Exception:
+        logger.exception("templates.preset_submit enqueue failed org=%s", org_id)
+
+
+__all__ = [
+    "queue_preset_template_submission",
+    "refresh_templates_from_meta",
+    "submit_preset_templates",
+    "sync_external_status_all",
+]

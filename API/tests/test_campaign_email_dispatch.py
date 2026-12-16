@@ -2,9 +2,10 @@
 
 Two groups, both pure Python (no DB):
 
-  1. ``substitute_merge_tags`` + ``render_subject`` / ``render_body``
-     from :mod:`core.campaigns.utils`. Confirms named-tag resolution
-     against a Contact-shaped stand-in.
+  1. ``_email_render_context`` from :mod:`core.campaigns.service` +
+     the shared template engine's ``resolve``. Confirms an email
+     campaign fills the editor's variables (``contact.*``, ``org.*``,
+     ``lead.*``) and the bare contact tags older campaigns use.
 
   2. ``apply_email_status`` from :mod:`core.campaigns.service` against
      a fake AsyncSession. Confirms forward-only status flow +
@@ -19,99 +20,78 @@ on the invariants).
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from src.app.core.campaigns.models import CampaignMessage, CampaignMessageStatus
-from src.app.core.campaigns.utils import (
-    MERGE_TAG_FALLBACK,
-    render_body,
-    render_subject,
-    substitute_merge_tags,
-)
+from src.app.core.campaigns.service import _email_render_context
+from src.app.core.leads.models import LeadSource, LeadStatus
+from src.app.core.templates.variables import resolve
 
-
-# --- Contact stand-in --------------------------------------------------
+# --- Email render context ----------------------------------------------
 
 
 @dataclass
 class _Contact:
-    full_name: str | None = "Aditi Sharma"
+    id: uuid.UUID = field(default_factory=uuid.uuid4)
+    full_name: str = "Aditi Sharma"
     email: str | None = "aditi@example.com"
-    phone: str | None = "+91-98765-43210"
-    custom_data: dict[str, Any] | None = None
+    phone: str | None = "+919876543210"
+    source: str | None = None
+    custom_data: dict[str, Any] = field(default_factory=lambda: {"size": "3BHK"})
 
 
-class TestSubstituteMergeTags:
-    def test_full_name(self):
-        out = substitute_merge_tags("Hi {{full_name}}!", _Contact())
-        assert out == "Hi Aditi Sharma!"
+@dataclass
+class _Lead:
+    id: uuid.UUID = field(default_factory=uuid.uuid4)
+    status: LeadStatus = LeadStatus.active
+    source: LeadSource = LeadSource.meta_ads
+    lead_score: int | None = 40
+    budget: int | None = None
+    custom_data: dict[str, Any] = field(default_factory=dict)
 
-    def test_first_name_split(self):
-        out = substitute_merge_tags("Hi {{first_name}}!", _Contact())
-        assert out == "Hi Aditi!"
 
-    def test_last_name_split(self):
-        out = substitute_merge_tags("Dear {{last_name}}", _Contact())
-        assert out == "Dear Sharma"
+@dataclass
+class _Org:
+    name: str = "Ajay OG"
+    support_email: str = ""
 
-    def test_single_token_full_name(self):
-        # No surname on file — first_name gets the whole token, last_name empty.
-        out = substitute_merge_tags(
-            "Hi {{first_name}} {{last_name}}",
-            _Contact(full_name="Prince"),
+
+async def _context(lead: _Lead | None = None) -> dict[str, Any]:
+    # Contact + lead are preloaded, so no session is needed.
+    return await _email_render_context(
+        None,  # type: ignore[arg-type]
+        org=_Org(),  # type: ignore[arg-type]
+        contact=_Contact(),  # type: ignore[arg-type]
+        lead=lead,  # type: ignore[arg-type]
+        sender_email="sales@example.com",
+    )
+
+
+class TestEmailRenderContext:
+    @pytest.mark.asyncio
+    async def test_editor_variables_fill(self):
+        ctx = await _context(_Lead())
+        out = resolve(
+            "Hi {{contact.first_name}}, from {{org.name}} ({{lead.source}}, {{lead.status}})",
+            ctx,
+            autoescape=False,
         )
-        # Empty last_name falls back to "Customer" (known tag).
-        assert out == f"Hi Prince {MERGE_TAG_FALLBACK}"
+        assert out == "Hi Aditi, from Ajay OG (meta_ads, active)"
 
-    def test_contact_namespace(self):
-        out = substitute_merge_tags("{{contact.email}}", _Contact())
-        assert out == "aditi@example.com"
+    @pytest.mark.asyncio
+    async def test_bare_contact_tags_still_fill(self):
+        ctx = await _context()
+        out = resolve("Hi {{first_name}} {{last_name}}, {{custom_data.size}}", ctx)
+        assert out == "Hi Aditi Sharma, 3BHK"
 
-    def test_custom_data_lookup(self):
-        out = substitute_merge_tags(
-            "Loyalty: {{custom_data.tier}}",
-            _Contact(custom_data={"tier": "Gold"}),
-        )
-        assert out == "Loyalty: Gold"
-
-    def test_unknown_tag_left_intact(self):
-        # Typos should stay visible so the operator notices.
-        out = substitute_merge_tags("Hi {{unkown}}!", _Contact())
-        assert "{{unkown}}" in out
-
-    def test_missing_full_name_falls_back(self):
-        out = substitute_merge_tags(
-            "Hi {{first_name}}",
-            _Contact(full_name=None),
-        )
-        assert out == f"Hi {MERGE_TAG_FALLBACK}"
-
-    def test_missing_email_falls_back(self):
-        out = substitute_merge_tags(
-            "{{email}}",
-            _Contact(email=None),
-        )
-        assert out == MERGE_TAG_FALLBACK
-
-    def test_render_subject_and_body_are_aliases(self):
-        c = _Contact()
-        assert render_subject("Hi {{first_name}}", c) == "Hi Aditi"
-        assert render_body("<p>Hi {{first_name}}</p>", c) == "<p>Hi Aditi</p>"
-
-    def test_empty_source_returns_empty(self):
-        assert substitute_merge_tags(None, _Contact()) == ""
-        assert substitute_merge_tags("", _Contact()) == ""
-
-    def test_multiple_substitutions(self):
-        out = substitute_merge_tags(
-            "Hi {{first_name}}, email {{email}} phone {{phone}}",
-            _Contact(),
-        )
-        assert out == "Hi Aditi, email aditi@example.com phone +91-98765-43210"
+    @pytest.mark.asyncio
+    async def test_contact_without_open_lead_leaves_lead_tags_blank(self):
+        ctx = await _context()
+        assert resolve("[{{lead.source}}]", ctx) == "[]"
 
 
 # --- apply_email_status --------------------------------------------------

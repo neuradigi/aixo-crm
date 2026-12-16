@@ -312,6 +312,13 @@ async def complete_embedded_signup(
         },
     )
 
+    # The preset workflows' WhatsApp templates (appointment confirmation,
+    # reminders, birthday) go to Meta for approval now, so those presets
+    # can turn on as soon as Meta approves.
+    from src.app.core.templates.tasks import queue_preset_template_submission
+
+    queue_preset_template_submission(org_id)
+
     # Note: `pin` is generated but not persisted in this step. The
     # ES schema has no PIN column today; persistence + reveal/rotate
     # UX is a Phase-4 deliverable. We keep the PIN in memory for the

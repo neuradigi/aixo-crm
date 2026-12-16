@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.workflows import sequence_seeds as _sequences
 from src.app.core.workflows import templates_gallery as _gallery
+from src.app.core.workflows.constants import PRESET_CATEGORY
 from src.app.core.workflows.models import (
     Workflow,
     WorkflowReEnrollmentRule,
@@ -263,10 +264,15 @@ async def seed_default_workflows(
 # AutomationTrigger row.
 #
 # Seeded as ``status='active'`` because the source automations were
-# active-on-seed too — Welcome / Confirmation / Reminders / Invoice
-# notifications / Birthday are transactional sends operators expect to
-# "just work" the moment a new org boots. Multi-step nurture flows
-# (Step 20's 15 gallery seeds) continue to seed as drafts.
+# active-on-seed too — Welcome / Confirmation / Invoice notifications
+# are transactional sends operators expect to "just work" the moment a
+# new org boots. The WhatsApp presets (appointment confirmation +
+# reminders, birthday) seed ``paused``: their templates need Meta's
+# approval first, they are submitted automatically once WhatsApp is
+# connected, and an untouched preset turns itself on when Meta approves
+# (:func:`core.workflows.service.activate_presets_for_approved_templates`).
+# Multi-step nurture flows (Step 20's 15 gallery seeds) continue to seed
+# as drafts.
 #
 # Each spec references a helper in :mod:`core.templates.seeds` (already
 # in place from the automation-engine track) so template + workflow
@@ -454,14 +460,6 @@ _PRESET_SPECS: list[_PresetSpec] = [
     ),
 ]
 
-# Sentinel category so the workflows page + backfill migration can
-# identify preset rows without a schema change. Matches the Step-1
-# migration's ``'Migrated Automation'`` marker semantically — both
-# categories signal "this workflow replaces what used to be an
-# automation".
-_PRESET_CATEGORY = "Preset Workflow"
-
-
 def _short(prefix: str) -> str:
     """Deterministic-ish short node id — matches the gallery seed
     convention (``t-<hex8>`` / ``s-<hex8>``)."""
@@ -551,11 +549,12 @@ async def install_preset_workflows(
     duplicates. Returns ``{"installed": N, "skipped": M}`` so the
     caller (org-create hook / backfill) can log outcomes.
 
-    Seeds land as ``status='active'`` — matches the transactional
+    Email seeds land as ``status='active'`` — matches the transactional
     behaviour of the ex-automation seeds, so new orgs' Welcome / Lead
-    Confirmation / Reminder / Birthday flows fire immediately without
-    operator activation. Multi-step marketing workflows continue to
-    seed as drafts via :func:`install_seeded_workflows`.
+    Confirmation flows fire immediately without operator activation.
+    WhatsApp seeds land ``paused`` until Meta approves their template
+    (see the module note above). Multi-step marketing workflows
+    continue to seed as drafts via :func:`install_seeded_workflows`.
 
     Caller owns the transaction — no ``commit`` inside this function.
     """
@@ -582,8 +581,10 @@ async def install_preset_workflows(
             description=(
                 f"Preset workflow — fires on {spec.event_type}. Sends via {spec.channel}."
             ),
-            category=_PRESET_CATEGORY,
-            status=WorkflowStatus.active,
+            category=PRESET_CATEGORY,
+            status=(
+                WorkflowStatus.paused if spec.channel == "whatsapp" else WorkflowStatus.active
+            ),
             current_version=1,
             re_enrollment_rule=WorkflowReEnrollmentRule.once,
             is_marketing=False,

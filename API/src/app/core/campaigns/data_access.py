@@ -17,7 +17,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import String, and_, cast, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -286,6 +286,27 @@ async def get_campaign_message_by_channel_id(
     """Look up a `CampaignMessage` row by Meta's `channel_message_id`."""
     result = await session.execute(
         select(CampaignMessage).where(CampaignMessage.channel_message_id == channel_message_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_campaign_message_for_email(
+    session: AsyncSession, *, message_id: uuid.UUID
+) -> CampaignMessage | None:
+    """The campaign row an outbound email (``tbl_messages.id``) belongs
+    to. Campaign rows key an email by the provider's message id when it
+    returned one, else by our own message id — match either."""
+    result = await session.execute(
+        select(CampaignMessage)
+        .join(
+            Message,
+            or_(
+                CampaignMessage.channel_message_id == Message.channel_message_id,
+                CampaignMessage.channel_message_id == cast(Message.id, String),
+            ),
+        )
+        .where(Message.id == message_id)
+        .limit(1)
     )
     return result.scalar_one_or_none()
 
@@ -601,6 +622,7 @@ __all__ = [
     "fail_queued_messages",
     "get_campaign_for_update",
     "get_campaign_message_by_channel_id",
+    "get_campaign_message_for_email",
     "get_campaign_message_for_contact",
     "get_campaign_message_in_campaign",
     "get_conversation_by_external_id",

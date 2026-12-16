@@ -18,3 +18,9 @@ EVENT_WAIT_TYPES = frozenset({"flow.wait_for_event", "flow_control.wait_for_even
 #: Bounds on any wait (``tasks/workflow-builder-contract`` D16).
 MIN_WAIT_SECONDS = 60
 MAX_WAIT_SECONDS = 30 * 24 * 60 * 60
+
+#: Category of the single-step preset workflows every org is seeded with
+#: (``core.workflows.seeds.install_preset_workflows``) — the sentinel the
+#: workflows page, migrations and the approval auto-on use to find them
+#: without a schema change.
+PRESET_CATEGORY = "Preset Workflow"

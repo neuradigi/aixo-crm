@@ -762,10 +762,51 @@ def _validate_header_sample(fmt: str, sample: tuple[bytes, str] | None) -> tuple
     return data, mime
 
 
+def _is_content_refusal(exc: MetaGraphError) -> bool:
+    """Meta refused the template itself — code 100 "invalid parameter"
+    (a body made only of variables, a variable at the start or end, a
+    bad header…) — as opposed to a dead token, a lost asset (code 100
+    subcode 33), a throttle or an outage, which say nothing about the
+    content and must not mark the template rejected."""
+    return exc.meta_code == 100 and exc.meta_subcode != 33
+
+
+async def _mark_refused_at_submission(
+    session: AsyncSession, *, row: WhatsAppTemplate, reason: str
+) -> None:
+    """Meta refused the template at submission: show it as Rejected with
+    Meta's reason — the WhatsApp row and its library template — so the
+    editor offers "Fix and resubmit", and tell the people who manage
+    templates (the submit may have been automatic)."""
+    from src.app.core.templates import data_access as templates_da
+    from src.app.core.templates.models import TemplateExternalStatus
+    from src.app.core.templates.status_notifications import notify_external_status_change
+
+    row.submission_status = WhatsAppTemplateSubmissionStatus.rejected
+    row.rejection_reason = reason
+    central = (
+        await templates_da.get_template(
+            session, org_id=row.org_id, template_id=row.message_template_id
+        )
+        if row.message_template_id is not None
+        else None
+    )
+    if central is not None:
+        central.external_status = TemplateExternalStatus.rejected
+    await session.commit()
+    if central is not None:
+        await notify_external_status_change(
+            org_id=row.org_id,
+            template=central,
+            new_status=TemplateExternalStatus.rejected,
+            rejection_reason=reason,
+        )
+
+
 async def submit_for_approval(
     session: AsyncSession,
     *,
-    actor_id: uuid.UUID,
+    actor_id: uuid.UUID | None,
     template_id: uuid.UUID,
     app_id: str,
     app_secret: str,
@@ -775,10 +816,12 @@ async def submit_for_approval(
     """POST the draft to Meta's ``/{waba_id}/message_templates``.
 
     Refuses anything not in draft / rejected. On Meta success the row
-    flips to ``pending_review`` and ``meta_template_id`` lands. On
-    Meta 4xx the row stays draft and the error message bubbles to
-    the operator verbatim — Meta's reasons are operator-actionable
-    (e.g. "Header text too long").
+    flips to ``pending_review`` and ``meta_template_id`` lands. When
+    Meta refuses the content itself the row (and its library template)
+    becomes ``rejected`` with Meta's reason, so "Fix and resubmit" is
+    offered; any other Meta error leaves it as it was. Either way the
+    error message bubbles to the operator verbatim — Meta's reasons
+    are operator-actionable (e.g. "Header text too long").
 
     ``header_sample`` — ``(bytes, mime_type)`` — is required when the
     template has an IMAGE / VIDEO / DOCUMENT header: it is uploaded to
@@ -843,6 +886,8 @@ async def submit_for_approval(
             components=components,
         )
     except MetaGraphError as exc:
+        if _is_content_refusal(exc):
+            await _mark_refused_at_submission(session, row=row, reason=exc.user_message)
         await audit.log(
             "integration.whatsapp.template_submit_failed",
             entity_type="whatsapp_template",

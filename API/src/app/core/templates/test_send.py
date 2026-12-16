@@ -55,6 +55,7 @@ from src.app.core.templates.models import (
 )
 from src.app.core.templates.service import get_template
 from src.app.core.templates.variables import resolve
+from src.app.core.tenants import service as tenants_service
 
 logger = logging.getLogger(__name__)
 
@@ -112,19 +113,20 @@ def _validate_recipient(channel: ConversationChannel, recipient: str) -> str:
     return recipient
 
 
-def _build_context(extra: dict[str, Any] | None) -> dict[str, Any]:
-    """Start with a minimal context (just ``{{org.*}}`` placeholders)
-    and overlay any caller-supplied sample data. The org's real name
-    + support contact pulls from the live row would be nicer but
-    we'd need a tenants data-access call — for v1 the caller can
-    supply the sample context explicitly when they want it filled."""
+def _build_context(extra: dict[str, Any] | None, *, org: Any) -> dict[str, Any]:
+    """A sample recipient plus the org's real ``{{org.*}}`` values (the
+    same ones a real send fills), overlaid with any caller-supplied
+    sample data."""
     ctx: dict[str, Any] = {
         "contact": {
             "first_name": "Sample",
             "last_name": "Recipient",
             "full_name": "Sample Recipient",
         },
-        "org": {"name": ""},
+        "org": {
+            "name": getattr(org, "name", None) or "",
+            "support_email": getattr(org, "support_email", None) or "",
+        },
         "sender": {"name": ""},
     }
     if extra:
@@ -149,8 +151,11 @@ async def _dispatch_email(
     recipient: str,
     subject: str,
     body: str,
+    body_html: str | None,
 ) -> str | None:
-    """Ship the rendered email via the ORG's own outbound sender.
+    """Ship the rendered email via the ORG's own outbound sender —
+    both parts, so a designed template arrives with its layout and
+    working links, not as plain text.
 
     Uses :func:`shared.email.org_sender.resolve_org_sender` so test
     sends originate from the org's SMTP or OAuth mailbox — never
@@ -178,7 +183,7 @@ async def _dispatch_email(
             "No email sender configured for this organisation. "
             "Add one in Settings → Integrations → Email Sender."
         )
-    await backend.send(Email(to=recipient, subject=subject, body_text=body, body_html=None))
+    await backend.send(Email(to=recipient, subject=subject, body_text=body, body_html=body_html))
     return None
 
 
@@ -243,9 +248,12 @@ async def dispatch_test_send(
     template = await get_template(session, org_id=org_id, template_id=template_id)
 
     cleaned_recipient = _validate_recipient(template.channel, recipient)
-    context = _build_context(sample_context)
-    rendered_body = resolve(template.body_text, context)
-    rendered_subject = resolve(template.subject, context) if template.subject else None
+    org = await tenants_service.get_organization_by_id(session, org_id)
+    context = _build_context(sample_context, org=org)
+    rendered_body = resolve(template.body_text, context, autoescape=False)
+    rendered_subject = (
+        resolve(template.subject, context, autoescape=False) if template.subject else None
+    )
 
     if template.channel == ConversationChannel.email:
         # Subject is mandatory for email at the schema layer; this is
@@ -258,6 +266,7 @@ async def dispatch_test_send(
             recipient=cleaned_recipient,
             subject=subject,
             body=rendered_body,
+            body_html=resolve(template.body_html, context) if template.body_html else None,
         )
     elif template.channel == ConversationChannel.whatsapp:
         channel_message_id = await _dispatch_whatsapp(

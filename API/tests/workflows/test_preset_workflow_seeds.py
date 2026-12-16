@@ -135,9 +135,10 @@ async def org_id(test_db):
     return org
 
 
-async def test_install_preset_workflows_creates_ten_active_rows(test_db, org_id):
-    """A fresh org gets exactly ten preset workflows, all
-    ``status='active'``, all in the ``'Preset Workflow'`` category."""
+async def test_install_preset_workflows_creates_ten_rows(test_db, org_id):
+    """A fresh org gets exactly ten preset workflows, all in the
+    ``'Preset Workflow'`` category: the email ones ``active``, the
+    WhatsApp ones ``paused`` until Meta approves their template."""
     token = set_context(RequestContext(org_id=org_id))
     try:
         result = await install_preset_workflows(test_db, org_id=org_id)
@@ -152,8 +153,12 @@ async def test_install_preset_workflows_creates_ten_active_rows(test_db, org_id)
     assert result["installed"] == 10
     assert result["skipped"] == 0
     assert len(rows) == 10
+    whatsapp_presets = {s.name for s in _PRESET_SPECS if s.channel == "whatsapp"}
     for wf in rows:
-        assert wf.status == WorkflowStatus.active
+        expected = (
+            WorkflowStatus.paused if wf.name in whatsapp_presets else WorkflowStatus.active
+        )
+        assert wf.status == expected
         assert wf.category == "Preset Workflow"
         assert wf.is_marketing is False
         assert wf.is_system_default is False

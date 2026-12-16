@@ -432,6 +432,11 @@ async def connect_account(
             "verified_name": verified_name,
         },
     )
+    # The preset workflows' WhatsApp templates go to Meta for approval
+    # now, so those presets can turn on as soon as Meta approves.
+    from src.app.core.templates.tasks import queue_preset_template_submission
+
+    queue_preset_template_submission(org_id)
 
     return await get_status(session)
 

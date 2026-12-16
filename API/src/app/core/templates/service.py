@@ -368,6 +368,37 @@ async def _upsert_wa_extension(
     await session.flush()
 
 
+async def refresh_wa_draft_from_library(
+    session: AsyncSession, *, template: MessageTemplate
+) -> None:
+    """Copy the library template's name, language and body onto its
+    WhatsApp extension while Meta hasn't accepted it (draft / rejected),
+    so a (re)submission sends what the operator last saved — not the
+    body the extension was created with. Header, footer and buttons stay
+    as set in the WhatsApp fields. Flushes, never commits."""
+    from src.app.core.integrations.whatsapp.models import WhatsAppTemplateSubmissionStatus
+
+    wa_row = await wa_da.get_by_message_template_id(session, template.id)
+    if wa_row is None or wa_row.submission_status not in (
+        WhatsAppTemplateSubmissionStatus.draft,
+        WhatsAppTemplateSubmissionStatus.rejected,
+    ):
+        return
+    body = template.body_text or ""
+    components = [dict(component) for component in (wa_row.body_components or [])]
+    body_component = next((c for c in components if c.get("type") == "BODY"), None)
+    if body_component is not None:
+        body_component["text"] = body
+    else:
+        after_header = 1 if components and components[0].get("type") == "HEADER" else 0
+        components.insert(after_header, {"type": "BODY", "text": body})
+    wa_row.name = template.name
+    wa_row.language = template.language
+    wa_row.body = body
+    wa_row.body_components = components
+    await session.flush()
+
+
 def _attach_auto_send(template: MessageTemplate, wa_row: WhatsAppTemplate | None) -> None:
     """Set the transient ``auto_send_ready`` / ``auto_send_blocker`` read
     fields: can this template go out with no typed-in values (follow-up
@@ -657,6 +688,10 @@ async def update_template(
     if template.channel == ConversationChannel.whatsapp and payload.whatsapp is not None:
         await _upsert_wa_extension(session, template=template, payload=payload.whatsapp)
         wa_touched = True
+    elif template.channel == ConversationChannel.whatsapp and changed:
+        # A body / name edit without the WhatsApp fields still has to
+        # reach the copy that is submitted to Meta.
+        await refresh_wa_draft_from_library(session, template=template)
 
     if not changed and not wa_touched:
         await _load_read_extras(session, template=template)
@@ -779,7 +814,8 @@ async def ensure_wa_extension_row(
     Step-9 bridge landed), leaving no ``tbl_whatsapp_templates`` row
     to submit / send from. The extension is created with the stored
     body, name, and language; header / footer / buttons default off
-    (Meta's marketing category, ``DRAFT`` submission status). The
+    (Meta's utility category unless the template is marketing,
+    ``DRAFT`` submission status). The
     operator can edit those in the template editor afterwards; each
     save runs ``_upsert_wa_extension`` and patches the row in place.
 
@@ -846,7 +882,11 @@ async def ensure_wa_extension_row(
         integration_id=integration.id,
         name=template.name,
         language=template.language,
-        category="marketing",
+        # Confirmations / reminders are Meta's "utility" kind; Meta
+        # re-categorises on review if it disagrees.
+        category=(
+            "marketing" if template.category == TemplateCategory.marketing else "utility"
+        ),
         status="DRAFT",
         body=body,
         body_components=components,

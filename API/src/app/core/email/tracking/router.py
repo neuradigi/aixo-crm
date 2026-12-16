@@ -168,6 +168,7 @@ async def _record_open(request: Request, *, message_id: uuid.UUID) -> None:
                     org_id=org_id,
                     event_type="email.opened",
                 )
+                await _count_on_campaign(session, message_id=message_id, email_status="opened")
             finally:
                 reset_context(token)
     except Exception:
@@ -206,10 +207,30 @@ async def _record_click(
                     event_type="email.clicked",
                     extras={"target_url": target_url[:2048]},
                 )
+                await _count_on_campaign(session, message_id=message_id, email_status="clicked")
             finally:
                 reset_context(token)
     except Exception:
         log.exception("tracking._record_click failed for message=%s", message_id)
+
+
+async def _count_on_campaign(
+    session: AsyncSession, *, message_id: uuid.UUID, email_status: str
+) -> None:
+    """Credit an open / click / unsubscribe to the campaign row the email
+    was sent for, so the campaign report shows it. Best-effort, like the
+    event publish — a failure never breaks the pixel / redirect / page."""
+    try:
+        from src.app.core.campaigns import service as campaigns_service
+
+        await campaigns_service.apply_email_tracking_event(
+            session,
+            message_id=message_id,
+            email_status=email_status,
+            timestamp=datetime.now(UTC),
+        )
+    except Exception:
+        log.exception("tracking campaign_%s_failed message=%s", email_status, message_id)
 
 
 async def _publish_email_tracking_event(
@@ -404,6 +425,9 @@ async def _opt_out_contact(
                         )
                     )
                 await session.commit()
+                await _count_on_campaign(
+                    session, message_id=message_id, email_status="unsubscribed"
+                )
                 return True, contact_id
             finally:
                 reset_context(token)

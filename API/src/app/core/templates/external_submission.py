@@ -87,7 +87,10 @@ async def submit_external(
     ``(bytes, mime_type)`` — is the sample file a media-header
     WhatsApp template must include for Meta's review.
     """
-    from src.app.core.templates.service import ensure_wa_extension_row
+    from src.app.core.templates.service import (
+        ensure_wa_extension_row,
+        refresh_wa_draft_from_library,
+    )
 
     template = await get_template(session, org_id=org_id, template_id=template_id)
 
@@ -99,10 +102,14 @@ async def submit_external(
     # skipped it (e.g. the org connected WhatsApp after authoring the
     # template). WhatsAppNotConnected bubbles up when the org has no
     # WA integration to attach the row to — router maps to 409 with
-    # a "connect WhatsApp first" message.
+    # a "connect WhatsApp first" message. An existing row Meta hasn't
+    # accepted yet is brought up to the library's current name + body
+    # first, so a fixed template isn't resubmitted with its old body.
     wa_row = await wa_da.get_by_message_template_id(session, template.id)
     if wa_row is None:
         wa_row = await ensure_wa_extension_row(session, template=template)
+    else:
+        await refresh_wa_draft_from_library(session, template=template)
 
     # Delegate to the existing WA submission service. It talks to
     # Meta, updates the WA row's submission_status, and the
@@ -115,7 +122,7 @@ async def submit_external(
 
     await submit_for_approval(
         session,
-        actor_id=user_id or uuid.uuid4(),
+        actor_id=user_id,
         template_id=wa_row.id,
         app_id=app_id,
         app_secret=app_secret,
@@ -132,6 +139,56 @@ async def submit_external(
         wa_row.id,
     )
     return template
+
+
+async def submit_preset_templates(session: AsyncSession, *, org_id: uuid.UUID) -> int:
+    """Send the org's preset WhatsApp templates (appointment confirmation
+    + reminders, birthday — ``PRESET_WHATSAPP_TEMPLATE_NAMES``) to Meta
+    for approval if they never have been, so the paused preset workflows
+    can turn on once Meta approves. Runs right after WhatsApp is
+    connected and from the hourly template refresh (orgs connected
+    earlier catch up). Returns how many went to Meta.
+
+    One failing template never stops the others; a template Meta
+    refuses shows as Rejected with Meta's reason (``submit_for_approval``).
+    """
+    from config import META_APP_ID, WHATSAPP_APP_SECRET
+    from src.app.core.templates import data_access as templates_da
+    from src.app.core.templates.models import TemplateInternalStatus
+    from src.app.core.templates.seeds import PRESET_WHATSAPP_TEMPLATE_NAMES
+
+    if not META_APP_ID or not WHATSAPP_APP_SECRET:
+        logger.warning("templates.preset_submit skipped org=%s: Meta App credentials unset", org_id)
+        return 0
+    templates = await templates_da.list_by_names(
+        session,
+        org_id=org_id,
+        channel=ConversationChannel.whatsapp,
+        names=PRESET_WHATSAPP_TEMPLATE_NAMES,
+    )
+    submitted = 0
+    for template in templates:
+        if (
+            template.external_status != TemplateExternalStatus.n_a
+            or template.internal_status != TemplateInternalStatus.published
+        ):
+            continue
+        try:
+            await submit_external(
+                session,
+                org_id=org_id,
+                template_id=template.id,
+                user_id=None,
+                app_id=META_APP_ID,
+                app_secret=WHATSAPP_APP_SECRET,
+            )
+            submitted += 1
+        except Exception:
+            logger.exception(
+                "templates.preset_submit failed org=%s template=%s", org_id, template.id
+            )
+            await session.rollback()
+    return submitted
 
 
 async def get_external_status(
@@ -165,4 +222,5 @@ __all__ = [
     "MissingExtensionRow",
     "get_external_status",
     "submit_external",
+    "submit_preset_templates",
 ]

@@ -104,7 +104,8 @@ class MetaTemplateItem:
 class SnapshotResult:
     """What one :func:`apply_meta_snapshot` call changed. ``alerts`` are the
     central rows Meta moved into rejected / paused — sent by
-    :func:`finish_snapshot` after the caller's commit."""
+    :func:`finish_snapshot` after the caller's commit; ``approved`` the
+    central rows Meta just approved (their waiting presets turn on)."""
 
     org_id: uuid.UUID
     checked: int = 0
@@ -115,6 +116,7 @@ class SnapshotResult:
     alerts: list[tuple[MessageTemplate, TemplateExternalStatus, str | None]] = field(
         default_factory=list
     )
+    approved: list[uuid.UUID] = field(default_factory=list)
     changes: list[dict[str, str]] = field(default_factory=list)
 
 
@@ -243,6 +245,8 @@ def _apply_status(
         result.status_changed += 1
         if central_status in _ALERT_STATUSES:
             result.alerts.append((central, central_status, row.rejection_reason))
+        elif central_status == TemplateExternalStatus.approved:
+            result.approved.append(central.id)
     return True
 
 
@@ -283,9 +287,10 @@ def _apply_quality(
 
 async def finish_snapshot(result: SnapshotResult, *, actor_id: uuid.UUID | None) -> None:
     """After the caller's commit: the rejected / paused alert — one per
-    template, or a single digest when the batch moved several — then one
-    audit event carrying the actor and what changed. Never called when the
-    commit failed, so nothing is announced that didn't land."""
+    template, or a single digest when the batch moved several — the
+    preset workflows waiting on a newly approved template turned on, then
+    one audit event carrying the actor and what changed. Never called
+    when the commit failed, so nothing is announced that didn't land."""
     if len(result.alerts) == 1:
         template, status, reason = result.alerts[0]
         await notify_external_status_change(
@@ -295,6 +300,13 @@ async def finish_snapshot(result: SnapshotResult, *, actor_id: uuid.UUID | None)
         await notify_external_status_digest(
             org_id=result.org_id,
             changes=[(template, status) for template, status, _ in result.alerts],
+        )
+
+    if result.approved:
+        from src.app.core.workflows.service import activate_presets_for_approved_templates
+
+        await activate_presets_for_approved_templates(
+            org_id=result.org_id, template_ids=result.approved
         )
 
     if result.applied:

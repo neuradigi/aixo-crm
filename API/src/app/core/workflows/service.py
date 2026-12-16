@@ -52,6 +52,7 @@ from src.app.core.workflows.exceptions import (
     FolderHasWorkflows,
     InvalidGraph,
     StepPermissionDenied,
+    WorkflowError,
     WorkflowLocked,
     WorkflowNotFound,
     WorkflowVersionConflict,
@@ -737,6 +738,61 @@ async def _transition_status_in_session(
         )
     elif new_status == WorkflowStatus.active and previous == WorkflowStatus.paused:
         await _da.release_held_runs(session, now=now, org_id=org_id, workflow_id=workflow.id)
+
+
+def _sends_any_template(graph: dict[str, Any], template_ids: set[str]) -> bool:
+    return any(
+        str(node.get("type") or "").startswith("send.")
+        and str((node.get("config") or {}).get("template_id")) in template_ids
+        for node in graph.get("nodes") or []
+        if isinstance(node, dict)
+    )
+
+
+async def activate_presets_for_approved_templates(
+    *, org_id: uuid.UUID, template_ids: list[uuid.UUID]
+) -> int:
+    """Meta just approved ``template_ids``: turn on the org's paused
+    preset workflows that send one of them and are still as seeded
+    (version 1) — they were paused only to wait for this approval. The
+    usual activation checks run, so a preset still waiting on another
+    template stays paused. A preset someone edited is left alone.
+
+    Called after the status sync's commit: own session + tenant
+    context. Returns how many were turned on; never raises."""
+    from src.app.core.workflows.constants import PRESET_CATEGORY
+    from src.app.shared.context import RequestContext, reset_context, set_context
+    from src.app.shared.db import async_session
+
+    wanted = {str(template_id) for template_id in template_ids}
+    token = set_context(RequestContext(org_id=org_id, user_id=None))
+    try:
+        async with async_session() as session:
+            presets = await _da.list_paused_unedited_in_category(
+                session, org_id=org_id, category=PRESET_CATEGORY
+            )
+            activated = 0
+            for workflow in presets:
+                if not _sends_any_template(workflow.graph or {}, wanted):
+                    continue
+                try:
+                    await _transition_status_in_session(
+                        session, workflow=workflow, org_id=org_id, new_status=WorkflowStatus.active
+                    )
+                except (WorkflowError, ValueError):
+                    # Still not ready (another step's template isn't
+                    # approved yet) — it stays paused.
+                    continue
+                activated += 1
+            if activated:
+                await session.commit()
+                logger.info("workflows.presets_auto_activated org=%s count=%d", org_id, activated)
+            return activated
+    except Exception:
+        logger.exception("workflows.presets_auto_activate failed org=%s", org_id)
+        return 0
+    finally:
+        reset_context(token)
 
 
 async def archive_workflow(

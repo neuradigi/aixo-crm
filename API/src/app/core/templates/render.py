@@ -29,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.contacts import data_access as contacts_da
+from src.app.core.contacts.models import Contact
 from src.app.core.leads.models import Lead
 from src.app.core.templates.models import MessageTemplate
 from src.app.core.templates.variables import MissingVariable, extract_variable_paths, render
@@ -47,7 +48,10 @@ EMAIL_CONTEXT_PATHS: frozenset[str] = frozenset(
         *(f"sender.{key}" for key in ("name", "email", "role", "signature")),
         "org.name",
         "org.support_email",
-        *(f"lead.{key}" for key in ("id", "title", "value", "status", "source")),
+        *(
+            f"lead.{key}"
+            for key in ("id", "title", "value", "status", "source", "score", "estimated_value")
+        ),
     }
 )
 _CUSTOM_DATA_ROOTS = ("contact.custom_data.", "lead.custom_data.")
@@ -78,6 +82,8 @@ async def build_context(
     sender_last_name: str | None = None,
     sender_email: str | None = None,
     sender_signature: str | None = None,
+    contact: Contact | None = None,
+    lead: Lead | None = None,
 ) -> dict[str, Any]:
     """Load the contact (required), optional lead, sender, org and
     fold them into the nested dict the variable engine consumes.
@@ -86,16 +92,20 @@ async def build_context(
     current org. A missing lead is not fatal — the variable engine
     surfaces ``MissingVariable`` at render time if the template
     actually references a ``lead.*`` path.
+
+    A batch sender (campaigns) passes the ``contact`` / ``lead`` rows
+    it already loaded for the whole batch, so building one recipient's
+    context costs no query.
     """
-    contact = await contacts_da.get_contact(session, contact_id)
+    if contact is None:
+        contact = await contacts_da.get_contact(session, contact_id)
     if contact is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Contact {contact_id} not found.",
         )
 
-    lead: Lead | None = None
-    if lead_id is not None:
+    if lead is None and lead_id is not None:
         lead = (await session.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
 
     full_name = (
@@ -116,10 +126,14 @@ async def build_context(
         sender_email or ""
     )
 
+    # Contacts store one ``full_name``; first / last are its first word
+    # and the rest, so "Hi {{contact.first_name}}" greets "Asha".
+    name_parts = (getattr(contact, "full_name", None) or "").split(None, 1)
     contact_dict: dict[str, Any] = {
         "id": str(contact.id),
-        "first_name": getattr(contact, "first_name", None) or "",
-        "last_name": getattr(contact, "last_name", None) or "",
+        "first_name": getattr(contact, "first_name", None) or (name_parts[0] if name_parts else ""),
+        "last_name": getattr(contact, "last_name", None)
+        or (name_parts[1] if len(name_parts) > 1 else ""),
         "full_name": full_name,
         "email": contact.email or "",
         "phone": getattr(contact, "phone", None) or "",
@@ -155,11 +169,22 @@ async def build_context(
             "id": str(lead.id),
             "title": getattr(lead, "title", None) or "",
             "value": getattr(lead, "value", None),
-            "status": getattr(lead, "status", None) or "",
-            "source": getattr(lead, "source", None) or "",
+            # Enum columns render as their plain value ("meta_ads"), not
+            # the Python enum repr.
+            "status": _plain(getattr(lead, "status", None)),
+            "source": _plain(getattr(lead, "source", None)),
+            "score": getattr(lead, "lead_score", None),
+            "estimated_value": getattr(lead, "budget", None),
             "custom_data": dict(getattr(lead, "custom_data", None) or {}),
         }
     return context
+
+
+def _plain(value: Any) -> str:
+    """An enum's value, any other value as text, ``None`` as empty."""
+    if value is None:
+        return ""
+    return str(getattr(value, "value", value))
 
 
 def render_email_template(

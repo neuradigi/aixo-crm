@@ -145,6 +145,22 @@ async def list_workflow_names(session: AsyncSession, *, org_id: uuid.UUID) -> li
     return [row for (row,) in result.all()]
 
 
+async def list_paused_unedited_in_category(
+    session: AsyncSession, *, org_id: uuid.UUID, category: str
+) -> list[Workflow]:
+    """The org's paused ``category`` workflows still at version 1 —
+    never saved since they were seeded."""
+    result = await session.execute(
+        select(Workflow).where(
+            Workflow.org_id == org_id,
+            Workflow.category == category,
+            Workflow.status == WorkflowStatus.paused,
+            Workflow.current_version == 1,
+        )
+    )
+    return list(result.scalars().all())
+
+
 async def list_workflows(
     session: AsyncSession,
     *,
@@ -1893,6 +1909,7 @@ __all__ = [
     "reset_consecutive_empty_fires",
     "list_step_runs",
     "list_versions",
+    "list_paused_unedited_in_category",
     "list_waits_for_run",
     "list_workflows",
     "list_workflows_with_schedule_summary",
