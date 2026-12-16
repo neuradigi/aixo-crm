@@ -687,9 +687,10 @@ async def _build_handler_context(
     ``trigger_payload.*`` path still work.
 
     ``record`` is the run's live lead / invoice: its current status
-    (and, for a lead, stage, owner, source, score, budget and custom
-    fields) overlay the enrolment-time snapshot, so an If/else on
-    ``lead.status`` sees a later close. The contact is always read live.
+    (and, for a lead, stage, owner, source, score, budget, custom
+    fields and the contact's name as ``lead.full_name``) overlay the
+    enrolment-time snapshot, so an If/else on ``lead.status`` sees a
+    later close. The contact is always read live.
     """
     contact_dict: dict[str, Any] | None = None
     if run.contact_id is not None:
@@ -741,6 +742,9 @@ async def _build_handler_context(
             budget = getattr(record, "budget", None)
             live["budget"] = float(budget) if budget is not None else None
             live["custom_data"] = getattr(record, "custom_data", None) or {}
+            # A lead has no name of its own — it's the person's. Seeded
+            # steps ("Follow up with {{lead.full_name}}") read it here.
+            live["full_name"] = (contact_dict or {}).get("full_name")
         snapshot = context.get(run.entity_type)
         context[run.entity_type] = {**(snapshot if isinstance(snapshot, dict) else {}), **live}
     return context
