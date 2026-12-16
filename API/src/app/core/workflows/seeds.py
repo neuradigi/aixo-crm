@@ -305,6 +305,23 @@ class _PresetSpec:
     template_seeder: str = ""
 
 
+# Preset events that happen again for the same person — another
+# appointment, next year's birthday, another task. "Once per contact"
+# would silence every one after the first, so these presets run every
+# time; each event carries its own id, so a replayed delivery is still
+# dropped. Lead / invoice events are already counted per record.
+_REPEATING_PRESET_EVENTS = frozenset(
+    {
+        "appointment.booked",
+        "appointment.reminder_24h",
+        "appointment.reminder_1h",
+        "contact.birthday",
+        "task.assigned",
+        "task.completed",
+    }
+)
+
+
 _PRESET_SPECS: list[_PresetSpec] = [
     _PresetSpec(
         name="User Welcome",
@@ -460,6 +477,7 @@ _PRESET_SPECS: list[_PresetSpec] = [
     ),
 ]
 
+
 def _short(prefix: str) -> str:
     """Deterministic-ish short node id — matches the gallery seed
     convention (``t-<hex8>`` / ``s-<hex8>``)."""
@@ -582,11 +600,13 @@ async def install_preset_workflows(
                 f"Preset workflow — fires on {spec.event_type}. Sends via {spec.channel}."
             ),
             category=PRESET_CATEGORY,
-            status=(
-                WorkflowStatus.paused if spec.channel == "whatsapp" else WorkflowStatus.active
-            ),
+            status=(WorkflowStatus.paused if spec.channel == "whatsapp" else WorkflowStatus.active),
             current_version=1,
-            re_enrollment_rule=WorkflowReEnrollmentRule.once,
+            re_enrollment_rule=(
+                WorkflowReEnrollmentRule.never
+                if spec.event_type in _REPEATING_PRESET_EVENTS
+                else WorkflowReEnrollmentRule.once
+            ),
             is_marketing=False,
             is_system_default=False,
             graph=graph_dict,

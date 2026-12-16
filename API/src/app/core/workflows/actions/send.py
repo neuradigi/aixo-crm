@@ -626,8 +626,11 @@ async def _send_whatsapp(session, *, run, step_run, node, context):
 
 def _appointment_when(appointment: dict[str, Any], tz) -> dict[str, str]:
     """``date`` ("Fri, 5 Dec 2026") and ``time`` ("10:30 AM") of the
-    appointment's ``scheduled_at`` in the company's timezone, or ``{}``
-    when it has no readable time."""
+    appointment's ``scheduled_at`` in the company's timezone, and
+    ``scheduled_at`` itself as "Fri, 5 Dec 2026, 10:30 AM" — a customer
+    message never shows the raw ISO timestamp (the seeded appointment
+    templates use ``{{ appointment.scheduled_at }}``). ``{}`` when it
+    has no readable time."""
     from datetime import datetime
 
     raw = appointment.get("scheduled_at")
@@ -635,10 +638,9 @@ def _appointment_when(appointment: dict[str, Any], tz) -> dict[str, str]:
         when = datetime.fromisoformat(str(raw)).astimezone(tz)
     except (TypeError, ValueError):
         return {}
-    return {
-        "date": f"{when:%a}, {when.day} {when:%b %Y}",
-        "time": f"{when.hour % 12 or 12}:{when:%M %p}",
-    }
+    date = f"{when:%a}, {when.day} {when:%b %Y}"
+    time = f"{when.hour % 12 or 12}:{when:%M %p}"
+    return {"date": date, "time": time, "scheduled_at": f"{date}, {time}"}
 
 
 async def _message_scope(session, *, run, context, texts: list[str]) -> dict[str, Any]:

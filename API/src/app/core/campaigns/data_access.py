@@ -295,12 +295,16 @@ async def get_campaign_message_for_email(
 ) -> CampaignMessage | None:
     """The campaign row an outbound email (``tbl_messages.id``) belongs
     to. Campaign rows key an email by the provider's message id when it
-    returned one, else by our own message id — match either."""
+    returned one (Gmail's / Mailgun's, kept on the message as
+    ``payload.provider_message_id`` — the message's own
+    ``channel_message_id`` is the RFC Message-ID), else by our own
+    message id — match any of them."""
     result = await session.execute(
         select(CampaignMessage)
         .join(
             Message,
             or_(
+                CampaignMessage.channel_message_id == Message.payload["provider_message_id"].astext,
                 CampaignMessage.channel_message_id == Message.channel_message_id,
                 CampaignMessage.channel_message_id == cast(Message.id, String),
             ),
