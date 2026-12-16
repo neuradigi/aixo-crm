@@ -1164,7 +1164,8 @@ async def resume_run(
       3. Writes a step_run row marking the wait as completed with
          ``output_edge_label`` set so the timeline shows whether
          this resume came from the matching event or the timeout.
-      4. Calls ``_advance`` to follow the chosen edge.
+      4. Calls ``_advance`` to follow the chosen edge — when that
+         exit isn't connected, the run completes there.
 
     Returns ``{"status": "<run_status>"}`` — the same shape as
     ``process_step`` so the caller can log a uniform line.
@@ -1210,21 +1211,9 @@ async def resume_run(
                 await session.commit()
                 return {"status": "errored", "reason": "node_missing"}
 
-            # Validate the edge label exists out of the wait node.
-            edges = (workflow.graph or {}).get("edges") or []
-            outbound_labels = {
-                e.get("label") for e in edges if e.get("source") == current_id and e.get("label")
-            }
-            if output_edge_label not in outbound_labels:
-                _mark_run_errored(
-                    run,
-                    error=(
-                        f"resume edge '{output_edge_label}' not found out of "
-                        f"wait node '{current_id}'"
-                    ),
-                )
-                await session.commit()
-                return {"status": "errored", "reason": "edge_missing"}
+            # A wait whose exit for this outcome isn't connected (only
+            # "reply → do X" wired, the wait timed out) ends the run here,
+            # like an unmatched branch — ``_advance`` finds no edge.
 
             # Persist the resume step_run so the timeline shows the
             # wait completed + which path it took.

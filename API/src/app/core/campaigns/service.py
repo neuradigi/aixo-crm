@@ -2045,7 +2045,16 @@ async def _dispatch_chunk_rows(
                     text=body,
                     attachments=[],
                     channel_message_id=ref.channel_message_id,
-                    payload={"campaign_id": str(campaign.id)},
+                    payload={
+                        "campaign_id": str(campaign.id),
+                        # Same block template sends from the inbox store,
+                        # so a reply to it fires "WhatsApp template replied".
+                        **(
+                            {"template": {"id": str(template_row.id), "name": template_row.name}}
+                            if template_row is not None
+                            else {}
+                        ),
+                    },
                     sent_at=ref.sent_at or now,
                 ),
             )

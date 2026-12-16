@@ -7,7 +7,7 @@ import {
   MobileSelectOption,
 } from '../../../shared/forms/mobile-select.component';
 import { CanvasNode } from '../canvas-state.service';
-import { WAITABLE_EVENT_TYPES } from './editor-contract';
+import { EVENT_TYPES, WAITABLE_EVENT_TYPES } from './editor-contract';
 
 const UNITS = [
   { value: 'minutes', label: 'minute(s)', multiplier: 60 },
@@ -30,9 +30,18 @@ export class WaitForEventEditorComponent {
   readonly waitableEvents = WAITABLE_EVENT_TYPES;
   readonly units = UNITS;
 
-  readonly waitableEventOptions = computed<MobileSelectOption[]>(() =>
-    this.waitableEvents.map((e) => ({ value: e.type, label: e.label })),
+  /** Why the stored event can't be waited on (nothing fires it yet) —
+   *  it stays in the picker so the step shows what it waits for. */
+  readonly unavailableReason = computed<string | null>(
+    () => EVENT_TYPES.find((e) => e.type === this.eventType())?.unavailable ?? null,
   );
+
+  readonly waitableEventOptions = computed<MobileSelectOption[]>(() => {
+    const options = this.waitableEvents.map((e) => ({ value: e.type, label: e.label }));
+    const stored = EVENT_TYPES.find((e) => e.type === this.eventType());
+    if (stored?.unavailable) options.push({ value: stored.type, label: stored.label });
+    return options;
+  });
   readonly unitOptions = computed<MobileSelectOption[]>(() =>
     this.units.map((u) => ({ value: u.value, label: u.label })),
   );
@@ -49,7 +58,11 @@ export class WaitForEventEditorComponent {
   );
 
   constructor() {
-    effect(() => this.validityChange.emit(this.eventType().length > 0 && this.amount() > 0));
+    effect(() =>
+      this.validityChange.emit(
+        this.eventType().length > 0 && !this.unavailableReason() && this.amount() > 0,
+      ),
+    );
   }
 
   onEventChange(v: string): void {

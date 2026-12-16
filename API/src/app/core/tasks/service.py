@@ -352,13 +352,21 @@ async def notify_task_created(
        the creator assigned it to themselves so they don't get a bell
        for their own to-do.
 
-    Publishes ``task.assigned`` on the workflow bus as a side-effect so
-    user-authored automations fire off the same signal.
+    Publishes ``task.created`` (every new task) and ``task.assigned``
+    on the workflow bus as a side-effect so user-authored automations
+    fire off the same signals.
 
     Best-effort: every notification/publish failure is swallowed by the
     underlying helpers so a broken notifier can never unwind the
     caller's transaction.
     """
+    await _publish_task_event(
+        session,
+        org_id=org_id,
+        task=task,
+        event_type="task.created",
+        event_id=f"task_created:{task.id}",
+    )
     if task.assigned_to_id is not None:
         await _notify_task_event(org_id=org_id, task=task, event_type="task.assigned")
         await _publish_task_assigned(session, org_id=org_id, task=task)
@@ -370,57 +378,52 @@ async def notify_task_created(
         await _notify_creator_of_delegation(org_id=org_id, task=task, actor_user_id=actor_user_id)
 
 
-async def _publish_task_assigned(session: AsyncSession, *, org_id: uuid.UUID, task: Task) -> None:
-    """Publish `task.assigned` to the events bus. Fires on both the
-    initial assignment (task creation with a non-creator assignee) and
-    every subsequent reassignment. The `event_id` includes the current
-    assignee so a reassign back-and-forth still delivers each hop —
-    dedupe is per (task, assignee), not per task.
-
-    Wrapped in a broad try so an event-bus outage never blocks the
-    caller's mutation."""
+async def _publish_task_event(
+    session: AsyncSession, *, org_id: uuid.UUID, task: Task, event_type: str, event_id: str
+) -> None:
+    """Publish a task lifecycle event (``task.created`` /
+    ``task.assigned`` / ``task.completed``) with the shared task
+    payload. ``event_id`` is the dedupe key the events bus absorbs
+    replays on. Wrapped in a broad try so an event-bus outage never
+    blocks the caller's mutation."""
     try:
         from src.app.core.events.bus import publish as events_publish
 
         payload = await _build_task_event_payload(session, task=task, org_id=org_id)
-        await events_publish(
-            "task.assigned",
-            payload,
-            org_id=org_id,
-            event_id=f"task_assigned:{task.id}:{task.assigned_to_id}",
-        )
+        await events_publish(event_type, payload, org_id=org_id, event_id=event_id)
     except Exception:
         import logging
 
         logging.getLogger(__name__).exception(
-            "tasks.publish_task_assigned failed org=%s task=%s",
-            org_id,
-            task.id,
+            "tasks.publish %s failed org=%s task=%s", event_type, org_id, task.id
         )
+
+
+async def _publish_task_assigned(session: AsyncSession, *, org_id: uuid.UUID, task: Task) -> None:
+    """Publish `task.assigned`. Fires on both the initial assignment
+    (task creation with a non-creator assignee) and every subsequent
+    reassignment. The `event_id` includes the current assignee so a
+    reassign back-and-forth still delivers each hop — dedupe is per
+    (task, assignee), not per task."""
+    await _publish_task_event(
+        session,
+        org_id=org_id,
+        task=task,
+        event_type="task.assigned",
+        event_id=f"task_assigned:{task.id}:{task.assigned_to_id}",
+    )
 
 
 async def _publish_task_completed(session: AsyncSession, *, org_id: uuid.UUID, task: Task) -> None:
     """Publish `task.completed` when a task's status transitions to
-    ``done``. Idempotent per task — a duplicate publish is caught by
-    the events bus dedupe on `event_id`."""
-    try:
-        from src.app.core.events.bus import publish as events_publish
-
-        payload = await _build_task_event_payload(session, task=task, org_id=org_id)
-        await events_publish(
-            "task.completed",
-            payload,
-            org_id=org_id,
-            event_id=f"task_completed:{task.id}",
-        )
-    except Exception:
-        import logging
-
-        logging.getLogger(__name__).exception(
-            "tasks.publish_task_completed failed org=%s task=%s",
-            org_id,
-            task.id,
-        )
+    ``done``. Idempotent per task."""
+    await _publish_task_event(
+        session,
+        org_id=org_id,
+        task=task,
+        event_type="task.completed",
+        event_id=f"task_completed:{task.id}",
+    )
 
 
 async def get_task(session: AsyncSession, task_id: uuid.UUID) -> Task | None:

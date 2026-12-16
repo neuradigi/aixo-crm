@@ -46,6 +46,9 @@
         aria-label="Due in days"
         class="w-full rounded border border-subtle px-2 py-1.5 text-xs focus:border-muted focus:outline-none"
       />
+      @if (dueInDays() === 0) {
+        <p class="mt-1 text-[10px] text-muted">Due by the end of today.</p>
+      }
     </div>
     <div>
       <span class="mb-1 block text-[11px] font-medium text-muted">Priority</span>

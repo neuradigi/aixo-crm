@@ -312,6 +312,8 @@ async def submit(
 
                     consent_contact = await get_contact(session, contact_id)
                     if consent_contact is not None:
+                        # Committed here: a repeat submission that merges
+                        # into an open lead writes nothing else to commit.
                         await record_transition(
                             session,
                             contact=consent_contact,
@@ -324,7 +326,6 @@ async def submit(
                                 "referrer": (payload.attribution.referrer),
                                 "landing_url": (payload.attribution.landing_url),
                             },
-                            commit=False,
                         )
                 except Exception:  # noqa: BLE001
                     logger.exception(
@@ -381,6 +382,13 @@ async def submit(
                 "ingest_action": result.action,
             },
         )
+        await _publish_form_submitted(
+            org_id=org_id,
+            contact_id=contact_id,
+            lead_id=lead_id,
+            form_attribution=form_attribution,
+            answers=_form_answers(payload),
+        )
         # 12. Submission log row — drives the Settings → Submission
         # log sub-tab. log_service.record opens its own session +
         # context so it works regardless of the parent's state.
@@ -396,6 +404,39 @@ async def submit(
         return SubmissionResult(accepted=True, lead_id=lead_id, thank_you_url=None)
     finally:
         reset_context(ctx_token)
+
+
+async def _publish_form_submitted(
+    *,
+    org_id: uuid.UUID,
+    contact_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    form_attribution: dict[str, object],
+    answers: dict[str, list[str]],
+) -> None:
+    """``form.submitted`` for every accepted submission — also when it
+    merged into the contact's open lead, so a workflow can react to the
+    repeat inquiry. Fire-and-forget: a bus failure never fails the
+    visitor's submission."""
+    try:
+        from src.app.core.events.bus import publish as events_publish
+
+        payload: dict[str, object] = {
+            "contact_id": str(contact_id),
+            "lead_id": str(lead_id),
+            "form": {
+                "id": form_attribution.get("form_id"),
+                "name": form_attribution.get("form_name"),
+            },
+            "answers": answers,
+        }
+        # One event per submission — a merged repeat inquiry keeps the
+        # same lead id, so the lead can't be the dedupe key.
+        await events_publish(
+            "form.submitted", payload, org_id=org_id, event_id=f"form_submitted:{uuid.uuid4()}"
+        )
+    except Exception:
+        logger.exception("embed.publish_form_submitted failed org=%s lead=%s", org_id, lead_id)
 
 
 def _passes_min_fill_time(

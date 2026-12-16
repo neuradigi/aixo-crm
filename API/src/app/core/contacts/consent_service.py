@@ -108,6 +108,7 @@ class TransitionResult:
     new_status: str
     persisted: bool  # False on idempotent no-op
     event_id: uuid.UUID | None
+    source: str | None = None
 
 
 def _normalise_message(text: str) -> str:
@@ -190,7 +191,9 @@ async def record_transition(
     ``commit=False`` lets the caller defer the commit if it's
     bundling several writes into one transaction (e.g. the form
     widget creates the contact + records the opt-in in the same
-    request)."""
+    request). Such a caller publishes ``contact.opt_in_changed``
+    itself via :func:`publish_opt_in_changed` once it has committed;
+    with ``commit=True`` it is published here."""
     _validate_status(new_status)
     _validate_source(source)
 
@@ -253,13 +256,46 @@ async def record_transition(
         },
     )
 
-    return TransitionResult(
+    result = TransitionResult(
         contact_id=contact.id,
         old_status=old_status,
         new_status=new_status,
         persisted=True,
         event_id=event.id,
+        source=source,
     )
+    if commit:
+        await publish_opt_in_changed(org_id=contact.org_id, result=result)
+    return result
+
+
+async def publish_opt_in_changed(*, org_id: uuid.UUID, result: TransitionResult) -> None:
+    """``contact.opt_in_changed`` for a committed WhatsApp consent flip
+    (STOP keyword, form opt-in, manual change…), so a workflow can
+    react — e.g. tidy up after an opt-out. Fire-and-forget: a bus
+    failure never undoes the recorded consent."""
+    if not result.persisted:
+        return
+    try:
+        from src.app.core.events.bus import publish as events_publish
+
+        payload: dict[str, Any] = {
+            "contact_id": str(result.contact_id),
+            "channel": "whatsapp",
+            "old_status": result.old_status,
+            "new_status": result.new_status,
+            "source": result.source,
+        }
+        await events_publish(
+            "contact.opt_in_changed",
+            payload,
+            org_id=org_id,
+            event_id=f"contact_opt_in_changed:{result.event_id or uuid.uuid4()}",
+        )
+    except Exception:
+        logger.exception(
+            "consent.publish_opt_in_changed failed org=%s contact=%s", org_id, result.contact_id
+        )
 
 
 async def list_consent_events(
@@ -457,6 +493,7 @@ __all__ = [
     "auto_flip_on_inbound",
     "detect_stop_keyword",
     "list_consent_events",
+    "publish_opt_in_changed",
     "record_transition",
     "send_opt_out_confirmation",
 ]

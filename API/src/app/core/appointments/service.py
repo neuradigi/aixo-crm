@@ -514,6 +514,15 @@ async def update_appointment(
                 appt=appt,
                 event_type=_APPT_STATUS_EVENT_MAP[appt.status],
             )
+            # Workflows name the no-show trigger "appointment.missed";
+            # automations keep listening on "appointment.no_show".
+            if appt.status == AppointmentStatus.no_show:
+                await _publish_appointment_lifecycle_event(
+                    session=session,
+                    org_id=ctx.org_id,
+                    appt=appt,
+                    event_type="appointment.missed",
+                )
     if "scheduled_at" in changes and appt.scheduled_at != old_scheduled:
         await activities.log(
             entity_type="contact",

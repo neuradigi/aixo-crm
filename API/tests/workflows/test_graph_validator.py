@@ -309,3 +309,61 @@ def test_unknown_action_type_allowed_in_a_draft():
     autosave never loses a half-built workflow."""
     _clear_registry_for_tests()
     validate_graph(_valid_trigger_send_graph())
+
+
+def _wait_for_reply_graph(timeout_target: str) -> WorkflowGraph:
+    """send → wait for a reply → (event_received: a) / (timeout: ``timeout_target``)."""
+    template = {"template_id": "00000000-0000-0000-0000-000000000001"}
+    return WorkflowGraph.model_validate(
+        {
+            "nodes": [
+                {"id": "t1", "type": "trigger", "config": {"event_type": "lead.created"}},
+                {"id": "s1", "type": "send.email", "config": template},
+                {
+                    "id": "w1",
+                    "type": "flow_control.wait_for_event",
+                    "config": {
+                        "event_type": "whatsapp.message_received",
+                        "max_wait_seconds": 3600,
+                    },
+                },
+                {"id": "a", "type": "send.email", "config": template},
+                {"id": "b", "type": "send.email", "config": template},
+            ],
+            "edges": [
+                {"id": "e1", "source": "t1", "target": "s1"},
+                {"id": "e2", "source": "s1", "target": "w1"},
+                {"id": "e3", "source": "w1", "target": "a", "label": "event_received"},
+                {"id": "e4", "source": "w1", "target": timeout_target, "label": "timeout"},
+            ],
+        }
+    )
+
+
+def test_wait_timeout_exit_to_a_new_step_is_reachable():
+    """"Wait for reply, if no reply do X": the timeout exit leads
+    forward, so its step is reachable and not a cycle."""
+    graph = _wait_for_reply_graph("b")
+    validate_graph(graph)
+
+
+def test_wait_timeout_exit_may_loop_back():
+    """"Ask again": a timeout exit back to an earlier step is the one
+    allowed cycle (step b is then truly unreachable — drop it)."""
+    graph = _wait_for_reply_graph("s1")
+    graph = WorkflowGraph.model_validate(
+        {
+            "nodes": [n.model_dump() for n in graph.nodes if n.id != "b"],
+            "edges": [e.model_dump() for e in graph.edges],
+        }
+    )
+    validate_graph(graph)
+
+
+def test_trigger_nothing_publishes_refused_when_live():
+    graph = _valid_trigger_send_graph()
+    graph.nodes[0].config["event_type"] = "quote.sent"
+    validate_graph(graph)  # a draft may sit on it
+    with pytest.raises(InvalidGraph) as exc:
+        validate_graph(graph, live=True)
+    assert "would never start" in exc.value.reason

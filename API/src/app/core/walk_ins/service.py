@@ -125,6 +125,7 @@ async def create_walk_in(
         entity_id=walk_in.id,
         after=_snapshot(walk_in),
     )
+    await _publish_walk_in_registered(org_id=org_id, walk_in=walk_in)
     return walk_in
 
 
@@ -362,7 +363,42 @@ async def quick_register(
             "contact_was_created": was_created,
         },
     )
+    await _publish_walk_in_registered(org_id=org_id, walk_in=walk_in)
     return walk_in, contact, was_created
+
+
+async def _publish_walk_in_registered(*, org_id: uuid.UUID, walk_in: WalkIn) -> None:
+    """``walk_in.registered`` for a visitor logged at reception (either
+    the full form or the quick-register desk), so a workflow can greet
+    or follow up. Fire-and-forget: a bus failure never undoes the
+    committed walk-in."""
+    try:
+        from src.app.core.events.bus import publish as events_publish
+
+        payload: dict[str, Any] = {
+            "walk_in_id": str(walk_in.id),
+            "contact_id": str(walk_in.contact_id),
+            "walk_in": {
+                "id": str(walk_in.id),
+                "requirement": walk_in.requirement,
+                "budget": str(walk_in.budget) if walk_in.budget else None,
+                "party_size": walk_in.party_size,
+                "assigned_to_id": (str(walk_in.assigned_to_id) if walk_in.assigned_to_id else None),
+                "status": walk_in.status.value,
+            },
+        }
+        await events_publish(
+            "walk_in.registered",
+            payload,
+            org_id=org_id,
+            event_id=f"walk_in_registered:{walk_in.id}",
+        )
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "walk_ins.publish_walk_in_registered failed org=%s walk_in=%s", org_id, walk_in.id
+        )
 
 
 async def checkout(session: AsyncSession, *, walk_in_id: uuid.UUID) -> WalkIn:

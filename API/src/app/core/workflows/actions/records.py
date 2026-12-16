@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, ClassVar, Literal
 
@@ -528,6 +528,17 @@ async def _step_user(
 # --- Create handlers -----------------------------------------------------
 
 
+async def _end_of_org_today(session, *, org_id: uuid.UUID) -> datetime:
+    """23:59 today in the org's timezone — "due in 0 days" means due
+    today, not "no due date", and not overdue the moment it's made."""
+    from src.app.core.tenants import data_access as tenants_da
+    from src.app.core.workflows.local_time import at_local, zone
+
+    org = await tenants_da.get_organization_by_id(session, org_id)
+    tz = zone(org.timezone if org is not None else None)
+    return at_local(datetime.now(tz).date(), time(23, 59), tz)
+
+
 async def _create_task(session, *, run, step_run, node, context):
     from src.app.core.tasks import service as tasks_service
     from src.app.core.tasks.schemas import TaskCreate
@@ -542,6 +553,8 @@ async def _create_task(session, *, run, step_run, node, context):
     due_at: datetime | None = None
     if isinstance(due_in_days, (int, float)) and due_in_days > 0:
         due_at = datetime.now(UTC) + timedelta(days=int(due_in_days))
+    elif due_in_days == 0:
+        due_at = await _end_of_org_today(session, org_id=run.org_id)
 
     priority = cfg.get("priority", "med")
     related_to = cfg.get("related_to")

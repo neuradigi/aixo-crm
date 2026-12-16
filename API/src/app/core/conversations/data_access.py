@@ -453,6 +453,23 @@ async def get_last_threadable_message(
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
+async def get_latest_message_excluding(
+    session: AsyncSession, *, conversation_id: uuid.UUID, exclude_message_id: uuid.UUID
+) -> Message | None:
+    """Newest message on the conversation (either direction) other than
+    ``exclude_message_id`` — i.e. the one just before a freshly inserted
+    inbound. Single-row lookup on the ``(conversation_id, created_at)``
+    index."""
+    stmt = (
+        select(Message)
+        .where(Message.conversation_id == conversation_id)
+        .where(Message.id != exclude_message_id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
 async def count_outbound_messages_for_conversation(
     session: AsyncSession, conversation_id: uuid.UUID
 ) -> int:
@@ -897,6 +914,7 @@ __all__ = [
     "find_conversation_for_channel_external",
     "get_conversation_by_id",
     "get_last_inbound_message",
+    "get_latest_message_excluding",
     "get_message_by_channel_id_org_scoped",
     "get_message_by_channel_message_id",
     "get_message_by_id",

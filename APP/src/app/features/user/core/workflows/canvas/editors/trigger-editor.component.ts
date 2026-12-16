@@ -117,7 +117,8 @@ function reEnrollmentOptionsFor(perLead: boolean): Array<{
  *     (`GET /workflows/condition-fields`); without them every event of
  *     that type fires.
  *
- * Valid when `event_type` is set. Conditions are optional but
+ * Valid when `event_type` is set to an event something fires (events
+ * marked `unavailable` are hidden from the picker). Conditions are optional but
  * recommended (without them, every event of the chosen type fires).
  */
 
@@ -197,14 +198,18 @@ export class TriggerEditorComponent {
    *  instead of the "— pick an event —" placeholder. A `custom.*` value
    *  reads "Deleted event" (or "Custom event" while the list loads). */
   readonly eventTypeOptions = computed<ReadonlyArray<MobileSelectOption>>(() => {
-    const base: MobileSelectOption[] = EVENT_TYPES.map((e) => ({
+    const current = this.eventType();
+    // Events nothing fires yet are hidden — except the one this
+    // trigger already uses, so it still shows (flagged below).
+    const base: MobileSelectOption[] = EVENT_TYPES.filter(
+      (e) => !e.unavailable || e.type === current,
+    ).map((e) => ({
       value: e.type,
       label: `${e.label} (${e.type})`,
     }));
     for (const c of this.customEvents()) {
       base.push({ value: c.event_type, label: `${c.label} (custom event)` });
     }
-    const current = this.eventType();
     if (
       current &&
       !EVENT_TYPES.some((e) => e.type === current) &&
@@ -234,6 +239,12 @@ export class TriggerEditorComponent {
     return custom?.description ?? '';
   });
 
+  /** Why the chosen built-in event can't start this workflow (nothing
+   *  fires it yet). Shown in red; the workflow can't be published. */
+  readonly unavailableReason = computed<string | null>(
+    () => EVENT_TYPES.find((e) => e.type === this.eventType())?.unavailable ?? null,
+  );
+
   readonly reEnrollmentSelectOptions = computed<ReadonlyArray<MobileSelectOption>>(() =>
     this.reEnrollmentOptions().map((opt) => ({ value: opt.value, label: opt.label })),
   );
@@ -254,7 +265,7 @@ export class TriggerEditorComponent {
 
   constructor() {
     effect(() => {
-      const valid = this.eventType().length > 0;
+      const valid = this.eventType().length > 0 && !this.unavailableReason();
       this.validityChange.emit(valid);
     });
     this.api

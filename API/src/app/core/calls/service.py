@@ -240,7 +240,40 @@ async def create_call(
             user_id=user_id,
             org_id=org_id,
         )
+        await _publish_call_logged(session, org_id=org_id, call=call)
     return call
+
+
+async def _publish_call_logged(session: AsyncSession, *, org_id: uuid.UUID, call: Call) -> None:
+    """``phone_call.logged`` for a call logged against a contact, so a
+    workflow can follow up (e.g. on a "No answer" outcome). Calls with
+    no contact have nobody to run a workflow for and don't fire it.
+    Fire-and-forget: a bus failure never undoes the saved call."""
+    try:
+        from src.app.core.events.bus import publish as events_publish
+
+        outcome = (
+            await _da.get_outcome_by_id(session, call.outcome_id) if call.outcome_id else None
+        )
+        payload: dict[str, Any] = {
+            "call_id": str(call.id),
+            "contact_id": str(call.contact_id),
+            "call": {
+                **_call_snapshot(call),
+                "outcome": outcome.label if outcome is not None else None,
+                "outcome_key": outcome.key if outcome is not None else None,
+                "notes": call.notes,
+            },
+        }
+        await events_publish(
+            "phone_call.logged", payload, org_id=org_id, event_id=f"phone_call_logged:{call.id}"
+        )
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "calls.publish_call_logged failed org=%s call=%s", org_id, call.id
+        )
 
 
 async def update_call(

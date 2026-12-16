@@ -197,12 +197,20 @@ export interface EventTypeOption {
   /** True if a contact can "expect" this event (used by the wait-for-
    *  event editor to filter the picker). */
   waitable: boolean;
+  /** Set when nothing in the CRM publishes this event yet: the pickers
+   *  hide it, and a workflow already using it shows this reason. The
+   *  backend refuses to publish such a workflow
+   *  (`event_catalog.NOT_YET_PUBLISHED`). */
+  unavailable?: string;
 }
+
+const NOT_FIRED_YET =
+  'Nothing in the CRM fires this event yet, so it would never happen. Pick another event.';
 
 // Keep in sync with `API/src/app/core/events/event_catalog.py` — the
 // backend graph validator refuses trigger nodes whose event_type is
-// not declared there. Options that don't match a real publisher have
-// been removed rather than shipped as broken picks.
+// not declared there, and refuses to publish one whose event is in
+// `NOT_YET_PUBLISHED` (marked `unavailable` here).
 export const EVENT_TYPES: readonly EventTypeOption[] = [
   // Lead lifecycle
   {
@@ -347,6 +355,7 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     label: 'Lead score crosses threshold',
     description: 'Lead score crossed a configured threshold.',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
   {
     type: 'lead.assigned',
@@ -359,6 +368,7 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     label: 'Lead stale (7 days)',
     description: 'Lead has had no activity for 7 days.',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
   {
     type: 'lead.stale_30d',
@@ -371,6 +381,7 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     label: 'Lead stale (90 days)',
     description: 'Lead has had no activity for 90 days.',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
 
   // Additional contact events (backend catalog).
@@ -385,6 +396,7 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     label: 'Contact anniversary',
     description: 'Anniversary of contact becoming a customer.',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
   {
     type: 'contact.opt_in_changed',
@@ -421,6 +433,7 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     label: 'Task overdue',
     description: 'Daily sweep finds a task past its due date.',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
 
   // Sales — quotes.
@@ -429,30 +442,35 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     label: 'Quote sent',
     description: 'Quote dispatched to a contact.',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
   {
     type: 'quote.viewed',
     label: 'Quote viewed',
     description: 'Customer opened the quote via the public link.',
     waitable: true,
+    unavailable: NOT_FIRED_YET,
   },
   {
     type: 'quote.accepted',
     label: 'Quote accepted',
     description: 'Quote accepted (signature or portal action).',
     waitable: true,
+    unavailable: NOT_FIRED_YET,
   },
   {
     type: 'quote.rejected',
     label: 'Quote rejected',
     description: 'Quote explicitly rejected.',
     waitable: true,
+    unavailable: NOT_FIRED_YET,
   },
   {
     type: 'quote.expired',
     label: 'Quote expired',
     description: 'Quote validity window lapsed without action.',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
 
   // Sales — orders.
@@ -461,18 +479,21 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     label: 'Order placed',
     description: 'Order checkout completed.',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
   {
     type: 'order.delivered',
     label: 'Order delivered',
     description: 'Order delivery confirmed.',
     waitable: true,
+    unavailable: NOT_FIRED_YET,
   },
   {
     type: 'order.refunded',
     label: 'Order refunded',
     description: 'Order refunded (full or partial).',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
 
   // Billing — invoices.
@@ -523,6 +544,7 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     label: 'Meeting booked',
     description: "Meeting added to a contact's timeline.",
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
   {
     type: 'note.added',
@@ -551,6 +573,7 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     label: 'Form abandoned',
     description: 'Form session abandoned (partial fill, timeout).',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
 
   // Campaigns + sequences.
@@ -559,18 +582,21 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     label: 'Campaign sent',
     description: 'A campaign blast finished sending.',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
   {
     type: 'campaign.completed',
     label: 'Campaign completed',
     description: 'A campaign run completed (all chunks dispatched).',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
   {
     type: 'sequence.completed',
     label: 'Sequence completed',
     description: 'An email sequence enrolment reached the final step.',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
 
   // Time-based.
@@ -579,10 +605,11 @@ export const EVENT_TYPES: readonly EventTypeOption[] = [
     label: 'Daily midnight tick',
     description: 'Org-local midnight tick — daily-cadence workflows hook here.',
     waitable: false,
+    unavailable: NOT_FIRED_YET,
   },
 ];
 
-export const WAITABLE_EVENT_TYPES = EVENT_TYPES.filter((e) => e.waitable);
+export const WAITABLE_EVENT_TYPES = EVENT_TYPES.filter((e) => e.waitable && !e.unavailable);
 
 // --- Recipient resolvers (used by send editors) -------------------------
 

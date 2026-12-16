@@ -54,6 +54,15 @@ def insert_activity(
     return activity
 
 
+async def get_contact_id_of(
+    session: AsyncSession, *, table: type, entity_id: uuid.UUID
+) -> uuid.UUID | None:
+    """The ``contact_id`` of one row of a parent table (lead, walk-in,
+    appointment…), or None when the row is gone."""
+    result = await session.execute(select(table.contact_id).where(table.id == entity_id))
+    return result.scalar_one_or_none()
+
+
 async def bump_last_activity(
     session: AsyncSession,
     *,
@@ -111,6 +120,7 @@ async def list_activities_for_entity(
 
 __all__ = [
     "bump_last_activity",
+    "get_contact_id_of",
     "insert_activity",
     "list_activities_for_entity",
 ]

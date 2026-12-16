@@ -232,4 +232,41 @@ async def create_note(
     )
     await session.commit()
     await session.refresh(activity)
+    await _publish_note_added(session, org_id=org_id, note=activity)
     return activity
+
+
+async def _publish_note_added(session: AsyncSession, *, org_id: uuid.UUID, note: Activity) -> None:
+    """``note.added`` for a note a person wrote through the notes API, so
+    a workflow can react to it. Notes the system writes (duplicate
+    submissions, auto-routing…) go through ``log`` and don't fire it.
+    Never raises — the note is already saved."""
+    try:
+        from src.app.core.events.bus import publish as events_publish
+
+        contact_id: uuid.UUID | None = None
+        if note.entity_type == "contact":
+            contact_id = note.entity_id
+        else:
+            table = _LAST_ACTIVITY_TABLES.get(note.entity_type)
+            if table is not None and hasattr(table, "contact_id"):
+                contact_id = await _da.get_contact_id_of(
+                    session, table=table, entity_id=note.entity_id
+                )
+        payload: dict[str, Any] = {
+            "contact_id": str(contact_id) if contact_id else None,
+            "note": {
+                "id": str(note.id),
+                "text": (note.payload or {}).get("text"),
+                "entity_type": note.entity_type,
+                "entity_id": str(note.entity_id),
+                "author_user_id": str(note.user_id) if note.user_id else None,
+            },
+        }
+        if note.entity_type == "lead":
+            payload["lead_id"] = str(note.entity_id)
+        await events_publish(
+            "note.added", payload, org_id=org_id, event_id=f"note_added:{note.id}"
+        )
+    except Exception:
+        logger.exception("activities.publish_note_added failed org=%s note=%s", org_id, note.id)

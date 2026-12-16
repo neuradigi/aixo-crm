@@ -22,11 +22,15 @@ Checks (per the Step-2 spec):
 
   1. Exactly one node of ``type='trigger'`` (the entry point).
   2. Trigger node carries a non-empty ``config.event_type``; a live
-     "Lead tagged" trigger also names at least one tag.
+     "Lead tagged" trigger also names at least one tag, and a live
+     trigger's event is one something in the CRM publishes
+     (``event_catalog.NOT_YET_PUBLISHED`` would never start a run).
   3. Every edge's ``source`` and ``target`` reference existing
      node ids.
-  4. No cycles. Wait-for-event nodes are special-cased — their
-     single back-edge (timeout → previous node) is allowed.
+  4. No cycles. A wait-for-event step's ``timeout`` exit may loop
+     back to an earlier step ("ask again") — the only cycle allowed.
+     A ``timeout`` exit leading forward ("no reply → do X") is an
+     ordinary edge.
   5. No orphan nodes — every non-trigger node is reachable from
      the trigger by directed traversal.
   6. At most one Goal step — the server derives the workflow's
@@ -63,7 +67,7 @@ from src.app.core.events.conditions import (
 from src.app.core.events.conditions import (
     validate as validate_conditions,
 )
-from src.app.core.events.event_catalog import LEAD_TAGGED
+from src.app.core.events.event_catalog import LEAD_TAGGED, NOT_YET_PUBLISHED
 from src.app.core.workflows import wait_timing
 from src.app.core.workflows.actions import get_spec
 from src.app.core.workflows.constants import (
@@ -78,9 +82,10 @@ from src.app.core.workflows.schemas import WorkflowGraph
 # Node-type prefixes the validator special-cases.
 _TRIGGER_TYPE = "trigger"
 _BRANCH_TYPES = frozenset({"branch.if", "branch.switch"})
-# Wait-for-event nodes emit one labelled `timeout` edge that may
-# legally back-flow to a previously-traversed node. The cycle
-# detector skips edges with this label.
+# Wait-for-event nodes emit one labelled `timeout` edge. When it
+# loops back to a previously-traversed node it is the only allowed
+# cycle; when it leads forward it is an ordinary edge
+# (:func:`_wait_back_edges`).
 _WAIT_BACK_EDGE_LABEL = "timeout"
 
 
@@ -153,6 +158,31 @@ def goal_node_id(graph: WorkflowGraph) -> str | None:
     return goals[0] if goals else None
 
 
+def _wait_back_edges(edges: list[Any]) -> set[str]:
+    """Ids of the ``timeout`` edges that loop back: the edge's source
+    can be reached again from its target. Those are the only edges
+    the cycle check may skip; a timeout edge to a new step is forward."""
+    outgoing: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for e in edges:
+        outgoing[e.source].append((e.id, e.target))
+    back: set[str] = set()
+    for e in edges:
+        if e.label != _WAIT_BACK_EDGE_LABEL:
+            continue
+        seen = {e.target}
+        stack = [e.target]
+        while stack:
+            current = stack.pop()
+            if current == e.source:
+                back.add(e.id)
+                break
+            for edge_id, target in outgoing[current]:
+                if edge_id != e.id and target not in seen:
+                    seen.add(target)
+                    stack.append(target)
+    return back
+
+
 def validate_graph(graph: WorkflowGraph, *, live: bool = False) -> None:
     """Pure-Python graph validation. Raises
     :class:`InvalidGraph` on the FIRST failed check.
@@ -192,6 +222,13 @@ def validate_graph(graph: WorkflowGraph, *, live: bool = False) -> None:
     ):
         raise InvalidGraph("'Lead tagged' needs at least one tag — add a Tag condition")
 
+    # --- 2c. Something fires the trigger's event (live tier) ----------
+    if live and event_type in NOT_YET_PUBLISHED:
+        raise InvalidGraph(
+            f"nothing in the CRM fires '{event_type}' yet, so this workflow would never "
+            "start — pick another trigger"
+        )
+
     # --- 3. Edges reference existing node ids ------------------------
     # (Pydantic already enforced this for source + target; we keep
     #  the check here as a defence-in-depth so the validator is
@@ -204,11 +241,12 @@ def validate_graph(graph: WorkflowGraph, *, live: bool = False) -> None:
             raise InvalidGraph(f"edge '{e.id}' references unknown target node '{e.target}'")
 
     # --- 4. No cycles (Kahn's algo, skipping wait-back edges) --------
+    back_edges = _wait_back_edges(edges)
     adjacency: dict[str, list[str]] = defaultdict(list)
     in_degree: dict[str, int] = {n.id: 0 for n in nodes}
     for e in edges:
-        # Wait-for-event timeout edges are allowed to back-flow.
-        if e.label == _WAIT_BACK_EDGE_LABEL:
+        # A wait's timeout exit looping back is the one allowed cycle.
+        if e.id in back_edges:
             continue
         adjacency[e.source].append(e.target)
         in_degree[e.target] = in_degree.get(e.target, 0) + 1
@@ -228,13 +266,11 @@ def validate_graph(graph: WorkflowGraph, *, live: bool = False) -> None:
         )
 
     # --- 5. No orphan nodes ------------------------------------------
-    # Directed reachability from the trigger (ignoring back-edges
-    # so the wait pattern doesn't falsely "save" a downstream
-    # orphan).
+    # Directed reachability from the trigger along every edge — a
+    # forward timeout exit reaches its step; a back-edge only points
+    # at a step that is already reachable.
     forward: dict[str, list[str]] = defaultdict(list)
     for e in edges:
-        if e.label == _WAIT_BACK_EDGE_LABEL:
-            continue
         forward[e.source].append(e.target)
     reachable: set[str] = {trigger.id}
     stack: list[str] = [trigger.id]

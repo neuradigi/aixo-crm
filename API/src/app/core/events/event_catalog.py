@@ -322,6 +322,36 @@ EVENT_DESCRIPTIONS: dict[str, str] = {
 }
 
 
+#: Declared events nothing in the CRM publishes yet (no module behind
+#: them — quotes, orders, form abandonment — or no sweep that detects
+#: them). The workflow trigger picker hides them and the graph validator
+#: refuses to activate a workflow on one: it would never start a run.
+#: Remove an entry the day its publisher ships.
+NOT_YET_PUBLISHED: frozenset[str] = frozenset(
+    {
+        LEAD_SCORE_THRESHOLD,
+        LEAD_STALE_7D,
+        LEAD_STALE_90D,
+        CONTACT_ANNIVERSARY,
+        QUOTE_SENT,
+        QUOTE_VIEWED,
+        QUOTE_ACCEPTED,
+        QUOTE_REJECTED,
+        QUOTE_EXPIRED,
+        ORDER_PLACED,
+        ORDER_DELIVERED,
+        ORDER_REFUNDED,
+        MEETING_BOOKED,
+        TASK_OVERDUE,
+        FORM_ABANDONED,
+        CAMPAIGN_SENT,
+        CAMPAIGN_COMPLETED,
+        SEQUENCE_COMPLETED,
+        TIME_DAILY_TICK,
+    }
+)
+
+
 def is_known_event(event_type: str) -> bool:
     """Pin-test + validator helper. Returns True iff ``event_type``
     is declared in the catalog. The workflows graph validator uses
@@ -338,6 +368,7 @@ def list_descriptions() -> list[dict[str, str]]:
 
 __all__ = [
     "ALL_EVENTS",
+    "NOT_YET_PUBLISHED",
     "APPOINTMENT_BOOKED",
     "APPOINTMENT_COMPLETED",
     "APPOINTMENT_MISSED",

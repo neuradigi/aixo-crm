@@ -72,7 +72,10 @@ from src.app.core.conversations.utils import OutboundAttachment, wake_on_inbound
 from src.app.core.conversations.whatsapp_session import compute_session_state
 from src.app.core.email.models import EmailAccountSyncState
 from src.app.core.events import bus as events_bus
-from src.app.core.events.event_catalog import WHATSAPP_MESSAGE_RECEIVED
+from src.app.core.events.event_catalog import (
+    WHATSAPP_MESSAGE_RECEIVED,
+    WHATSAPP_TEMPLATE_REPLIED,
+)
 from src.app.core.notifications.service import notify, push_event
 from src.app.core.permissions.service import role_has_permission
 from src.app.core.users import data_access as users_da
@@ -1264,14 +1267,15 @@ async def receive_webhook(
     # keep the rest of the inbound row — the frontend renders "Replied
     # to an earlier message" without the snippet.
     reply_to_uuid: uuid.UUID | None = None
+    quoted: Message | None = None
     if parsed.reply_to_channel_message_id:
-        target = await _da.get_message_by_channel_message_id(
+        quoted = await _da.get_message_by_channel_message_id(
             session,
             channel_message_id=parsed.reply_to_channel_message_id,
             conversation_id=conv.id,
         )
-        if target is not None:
-            reply_to_uuid = target.id
+        if quoted is not None:
+            reply_to_uuid = quoted.id
 
     msg = Message(
         org_id=conv.org_id,
@@ -1386,6 +1390,7 @@ async def receive_webhook(
     if conv.channel == ConversationChannel.whatsapp and conv.contact_id is not None:
         from src.app.core.contacts.consent_service import (
             auto_flip_on_inbound,
+            publish_opt_in_changed,
         )
         from src.app.core.contacts.service import get_contact
 
@@ -1407,6 +1412,7 @@ async def receive_webhook(
                 )
                 if result is not None and result.persisted:
                     await session.commit()
+                    await publish_opt_in_changed(org_id=conv.org_id, result=result)
                     if result.new_status == "opted_out":
                         customer_opted_out = True
                         # Ship the "you've been unsubscribed"
@@ -1570,7 +1576,64 @@ async def receive_webhook(
             message=msg,
             text=parsed.text,
         )
+        await _publish_template_replied(session, conversation=conv, message=msg, quoted=quoted)
     return msg
+
+
+def _template_of(message: Message | None) -> dict[str, Any] | None:
+    """The ``template`` block an outbound template send stored on its
+    message (inbox, workflow, chatbot and campaign sends), else None."""
+    if message is None or message.direction != MessageDirection.out:
+        return None
+    template = (message.payload or {}).get("template")
+    return template if isinstance(template, dict) else None
+
+
+async def _publish_template_replied(
+    session: AsyncSession,
+    *,
+    conversation: Conversation,
+    message: Message,
+    quoted: Message | None,
+) -> None:
+    """``whatsapp.template_replied`` when the customer answers a
+    template: taps one of its buttons / quotes it, or writes back right
+    after it. Only the first message after the template counts, so a
+    burst of customer messages starts one workflow run, not several.
+    Fire-and-forget like the message-received publish above."""
+    if conversation.contact_id is None:
+        return
+    try:
+        answered = quoted if _template_of(quoted) is not None else None
+        if answered is None:
+            previous = await _da.get_latest_message_excluding(
+                session, conversation_id=conversation.id, exclude_message_id=message.id
+            )
+            if _template_of(previous) is not None:
+                answered = previous
+        template = _template_of(answered)
+        if answered is None or template is None:
+            return
+        await events_bus.publish(
+            WHATSAPP_TEMPLATE_REPLIED,
+            {
+                "conversation_id": str(conversation.id),
+                "contact_id": str(conversation.contact_id),
+                "message_id": str(message.id),
+                "text": message.text,
+                "channel": conversation.channel.value,
+                "replied_to_message_id": str(answered.id),
+                "template": {"id": template.get("id"), "name": template.get("name")},
+            },
+            org_id=conversation.org_id,
+            event_id=f"template_replied:{message.id}",
+        )
+    except Exception:
+        logger.exception(
+            "conversations.publish_template_replied failed conv=%s msg=%s",
+            conversation.id,
+            message.id,
+        )
 
 
 async def _publish_inbound_message_received(
