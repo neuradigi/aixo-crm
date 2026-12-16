@@ -51,7 +51,7 @@ from src.app.core.email import data_access as email_da
 from src.app.core.integrations.whatsapp import data_access as wa_da
 from src.app.core.integrations.whatsapp.block_list import is_blocked
 from src.app.core.integrations.whatsapp.meta_variables import (
-    convert_to_positional,
+    fill_whatsapp_body,
     resolve_named_body_to_positional_params,
     whatsapp_fill_problem,
 )
@@ -401,10 +401,8 @@ async def preview_template_for_contact(
         contact_data, org_data = await conversations_service.named_variable_data(
             session, org_id=org_id, contact_id=contact_id
         )
-        text, _ = convert_to_positional(named_body)
         params = resolve_named_body_to_positional_params(named_body, contact_data, org_data)
-        for index, value in params.items():
-            text = text.replace("{{" + str(index) + "}}", value)
+        text = fill_whatsapp_body(named_body, params)
         needs_values = await template_fill_reason(session, org_id=org_id, template=template)
         return TemplatePreview(
             subject=None,

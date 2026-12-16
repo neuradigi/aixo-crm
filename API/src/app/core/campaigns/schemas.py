@@ -397,5 +397,8 @@ class CampaignReadinessOut(BaseModel):
     excluded_opted_out: int = 0
     excluded_no_email: int = 0
     excluded_bounced: int = 0
+    # WhatsApp only: no phone number, or the number is on the block list.
+    excluded_no_phone: int = 0
+    excluded_blocked: int = 0
     blockers: list[CampaignReadinessItem] = []
     warnings: list[CampaignReadinessItem] = []

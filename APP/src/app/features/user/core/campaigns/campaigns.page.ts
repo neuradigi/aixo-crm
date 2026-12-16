@@ -411,12 +411,14 @@ export class CampaignsPageComponent {
             this.busyId.set(null);
             this.toast.warn(`No one to send “${c.name}” to`, {
               subtitle:
-                'Every contact in the audience is opted out, missing an address, or bounced.',
+                'Everyone in the audience is opted out, blocked, missing an address, or bounced.',
             });
             return;
           }
           const excluded = [
             readiness.excluded_opted_out ? `${readiness.excluded_opted_out} opted out` : '',
+            readiness.excluded_blocked ? `${readiness.excluded_blocked} blocked` : '',
+            readiness.excluded_no_phone ? `${readiness.excluded_no_phone} without a phone` : '',
             readiness.excluded_no_email ? `${readiness.excluded_no_email} without an email` : '',
             readiness.excluded_bounced ? `${readiness.excluded_bounced} bounced` : '',
           ].filter(Boolean);

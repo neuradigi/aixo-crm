@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from fastapi import (
@@ -35,10 +37,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.auth.dependencies import require_permissions
 from src.app.core.conversations.adapters.whatsapp import (
+    WhatsAppAuthError,
     WhatsAppNotConnected,
+    WhatsAppRateLimited,
+    WhatsAppSendError,
     resolve_whatsapp_adapter,
 )
 from src.app.core.conversations.ai_assist_service import run_ai_assist
+from src.app.core.conversations.exceptions import ReplyWindowClosed
 from src.app.core.conversations.media_upload import (
     MAX_CAPTION_LENGTH,
     MediaUploadError,
@@ -243,6 +249,45 @@ async def _require_conversation_write_access(
         caller_role_id=user.role_id,
     )
     return conv.id
+
+
+@contextmanager
+def _send_errors_as_http(what: str) -> Iterator[None]:
+    """Translate a send failure into the error the composer shows
+    (every message is user-facing, surfaced verbatim):
+
+    * ``ReplyWindowClosed`` → 409 — free text outside the 24-hour window.
+    * ``ValueError`` → 400 — wrong channel, block list, template not
+      approved, variable mismatch.
+    * ``WhatsAppNotConnected`` / ``WhatsAppAuthError`` → 409 — no active
+      connection, or Meta rejected its token (now "Reconnect required").
+    * ``WhatsAppRateLimited`` → 429 with ``Retry-After`` from Meta.
+    * ``WhatsAppSendError`` → 502 — Meta refused this one message; the
+      detail carries Meta's reason.
+    """
+    try:
+        yield
+    except ReplyWindowClosed as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except (WhatsAppNotConnected, WhatsAppAuthError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except WhatsAppRateLimited as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                f"WhatsApp rate limit hit — try again in "
+                f"{exc.retry_after_seconds}s. Meta throttles bursts to "
+                "protect the sender's number."
+            ),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    except WhatsAppSendError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"WhatsApp refused this {what}. Details: {str(exc)[:400]}",
+        ) from exc
 
 
 @router.get("", response_model=ConversationListResponse)
@@ -648,7 +693,7 @@ async def send_message_endpoint(
     interactive_dict = (
         payload.interactive.model_dump(mode="json") if payload.interactive is not None else None
     )
-    try:
+    with _send_errors_as_http("message"):
         msg = await send_outbound(
             db,
             conversation_id=conversation_id,
@@ -659,8 +704,6 @@ async def send_message_endpoint(
             reply_to_message_id=payload.reply_to_message_id,
             send_from_phone_id=payload.send_from_phone_id,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return MessageOut.model_validate(msg)
 
 
@@ -679,28 +722,9 @@ async def send_template_message_endpoint(
     """Send an approved WhatsApp template message inside an existing
     conversation. Powers the inbox composer's inline template picker
     when the 24-hour session window has expired — Meta only accepts
-    approved templates outside the window.
-
-    Error translation (all messages user-facing — surfaced verbatim
-    on the SPA's error banner):
-
-    * ``ValueError`` → 400 with the raised message. Covers wrong
-      channel, blocklist hit, template not approved, variable count
-      / key mismatch.
-    * ``WhatsAppNotConnected`` → 409 — org has no active WhatsApp
-      integration; prompt to reconnect in Settings → Integrations.
-    * ``WhatsAppRateLimited`` → 429 with ``Retry-After`` set from
-      Meta so the SPA can back off cleanly.
-    * ``WhatsAppSendError`` → 502 — Meta refused the send (bad
-      template state, phone unreachable, invalid variable value).
-      Message carries Meta's raw reason for debugging.
-    """
-    from src.app.core.conversations.adapters.whatsapp import (
-        WhatsAppRateLimited,
-        WhatsAppSendError,
-    )
-
-    try:
+    approved templates outside the window. Errors as in
+    :func:`_send_errors_as_http`."""
+    with _send_errors_as_http("template"):
         msg = await send_template_message(
             db,
             conversation_id=conversation_id,
@@ -709,31 +733,6 @@ async def send_template_message_endpoint(
             variables=payload.variables,
             send_from_phone_id=payload.send_from_phone_id,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except WhatsAppNotConnected as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "WhatsApp is not connected for this organisation. "
-                "Reconnect it in Settings → Integrations, then try again."
-            ),
-        ) from exc
-    except WhatsAppRateLimited as exc:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=(
-                f"WhatsApp rate limit hit — try again in "
-                f"{exc.retry_after_seconds}s. Meta throttles bursts to "
-                "protect the sender's number."
-            ),
-            headers={"Retry-After": str(exc.retry_after_seconds)},
-        ) from exc
-    except WhatsAppSendError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=(f"Meta refused this template send. Details: {str(exc)[:400]}"),
-        ) from exc
     return MessageOut.model_validate(msg)
 
 
@@ -973,13 +972,14 @@ async def send_media_message_endpoint(
     if not text_body:
         text_body = f"[{type}]"
 
-    msg = await send_outbound(
-        db,
-        conversation_id=conversation_id,
-        user_id=user.legacy_uuid,
-        text_body=text_body,
-        attachments=[attachment_record],
-    )
+    with _send_errors_as_http("message"):
+        msg = await send_outbound(
+            db,
+            conversation_id=conversation_id,
+            user_id=user.legacy_uuid,
+            text_body=text_body,
+            attachments=[attachment_record],
+        )
     return MessageOut.model_validate(msg)
 
 

@@ -246,7 +246,7 @@ async def _validate_with_meta(
     if response.status_code >= 400:
         raise MetaValidationError(
             _extract_meta_error(response),
-            credentials_rejected=_is_credential_rejection(response),
+            credentials_rejected=is_credential_rejection(response),
         )
     body = response.json()
     if not isinstance(body, dict):
@@ -317,7 +317,7 @@ def _extract_meta_error(response: httpx.Response) -> str:
 _CREDENTIAL_ERROR_CODES = frozenset({10, 102, 190})
 
 
-def _is_credential_rejection(response: httpx.Response) -> bool:
+def is_credential_rejection(response: httpx.Response) -> bool:
     """True when Meta's error means the stored token or its permissions
     are no good, as opposed to an outage or throttle."""
     if response.status_code in (401, 403):
@@ -820,5 +820,6 @@ __all__ = [
     "find_org_by_waba_id",
     "get_active_config",
     "get_status",
+    "is_credential_rejection",
     "test_connection",
 ]

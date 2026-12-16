@@ -50,7 +50,7 @@ from src.app.core.conversations.adapters.whatsapp import (
     WhatsAppNotConnected,
     resolve_whatsapp_adapter,
 )
-from src.app.core.conversations.exceptions import TemplateSendRejected
+from src.app.core.conversations.exceptions import ReplyWindowClosed, TemplateSendRejected
 from src.app.core.conversations.models import (
     Conversation,
     ConversationChannel,
@@ -69,6 +69,7 @@ from src.app.core.conversations.schemas import (
     ConversationPatch,
 )
 from src.app.core.conversations.utils import OutboundAttachment, wake_on_inbound
+from src.app.core.conversations.whatsapp_session import compute_session_state
 from src.app.core.email.models import EmailAccountSyncState
 from src.app.core.events import bus as events_bus
 from src.app.core.events.event_catalog import WHATSAPP_MESSAGE_RECEIVED
@@ -623,6 +624,15 @@ async def send_outbound(
     send_from_phone_id: str | None = None,
 ) -> Message:
     conv = await get_conversation(session, conversation_id)
+    # Meta only delivers free text / media / buttons while the customer's
+    # last message is under 24 hours old. Refuse before anything else
+    # (AI pause, Meta call) so the operator gets a clear answer instead
+    # of Meta's rejection surfacing as a server error.
+    if (
+        conv.channel == ConversationChannel.whatsapp
+        and not compute_session_state(conv.last_customer_message_at)["in_session"]
+    ):
+        raise ReplyWindowClosed()
     # tasks/ai-assistants-omnichannel Step 5 — auto-pause AI when a
     # human replies on an AI-active conversation without clicking
     # Take Over first. Matches Intercom / Wati semantics: one implicit
@@ -915,6 +925,7 @@ async def send_template_message(
     from src.app.core.integrations.whatsapp.block_list import is_blocked
     from src.app.core.integrations.whatsapp.meta_variables import (
         extract_named_body,
+        fill_whatsapp_body,
         resolve_named_body_to_positional_params,
     )
     from src.app.core.templates import data_access as _templates_da
@@ -1043,13 +1054,13 @@ async def send_template_message(
     now = datetime.now(UTC)
     sent_at = ref.sent_at or now
 
-    # Render a plaintext preview of the template so the inbox row +
-    # bubble text isn't blank — substitute `{{n}}` with the resolved
-    # value the operator typed. Full body components stay in the
-    # `payload` JSONB for debugging.
-    preview = template.body or f"[template: {template.name}]"
-    for idx, val in parsed_variables.items():
-        preview = preview.replace("{{" + str(idx) + "}}", val)
+    # Store the text the customer received — every slot filled, also
+    # when the body is still in the named form — so the chat never shows
+    # raw placeholders. Full body components stay in the `payload`
+    # JSONB for debugging.
+    preview = fill_whatsapp_body(template.body, parsed_variables) or (
+        f"[template: {template.name}]"
+    )
 
     msg = Message(
         org_id=conv.org_id,

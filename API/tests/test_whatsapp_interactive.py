@@ -222,6 +222,44 @@ class TestInboundReplyParse:
         assert att["reply_to_title"] == "Yes"
         assert att["reply_to_message_id"] == "wamid.original"
 
+    def test_template_quick_reply_button_parses_into_text(self):
+        # A template's quick-reply button arrives as `type: button`, not
+        # interactive — its text must still become the message text.
+        adapter = _adapter(_stub_factory())
+        payload = {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "messages": [
+                                    {
+                                        "from": "919876543210",
+                                        "id": "wamid.tap",
+                                        "timestamp": "1700000000",
+                                        "type": "button",
+                                        "context": {"id": "wamid.template"},
+                                        "button": {"text": "Call me", "payload": "Call me"},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+        parsed = adapter.parse_webhook(payload)
+        assert parsed.text == "Call me"
+        assert parsed.attachments == [
+            {
+                "type": "reply",
+                "reply_kind": "button",
+                "reply_to_id": "Call me",
+                "reply_to_title": "Call me",
+                "reply_to_message_id": "wamid.template",
+            }
+        ]
+
     def test_list_reply_event_parses_into_attribution(self):
         adapter = _adapter(_stub_factory())
         payload = {

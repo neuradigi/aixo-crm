@@ -152,6 +152,18 @@ def convert_to_positional(text: str) -> tuple[str, list[str]]:
     return _VAR_RE.sub(_sub, text), names_in_order
 
 
+def fill_whatsapp_body(body: str | None, values: dict[int, str]) -> str:
+    """The text a recipient actually received: ``body`` with each
+    ``{{n}}`` replaced by its value. A body still in the CRM's named
+    form (``Hi {{contact.first_name}}``) is numbered first, the same way
+    a send numbers its parameters, so it fills too instead of reaching
+    the chat with raw placeholders."""
+    text, _ = convert_to_positional(body or "")
+    for index, value in values.items():
+        text = text.replace("{{" + str(index) + "}}", value)
+    return text
+
+
 def sample_examples(param_names: list[str]) -> list[str]:
     """Given a list of CRM variable names (in positional order),
     return the sample values Meta's reviewer sees.
@@ -366,6 +378,7 @@ __all__ = [
     "convert_all_components",
     "convert_to_positional",
     "extract_named_body",
+    "fill_whatsapp_body",
     "numbered_slots",
     "resolve_named_body_to_positional_params",
     "sample_examples",

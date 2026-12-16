@@ -760,6 +760,7 @@ async def _send_whatsapp_cloud_template(session, *, adapter, run, template, valu
     the step's ``values`` (:func:`_whatsapp_values`). Returns
     ``(ref, preview)`` where ``preview`` is the Meta body with the
     positional params substituted."""
+    from src.app.core.integrations.whatsapp.meta_variables import fill_whatsapp_body
     from src.app.core.templates.service import ensure_wa_extension_row
 
     wa_template = await ensure_wa_extension_row(session, template=template)
@@ -772,9 +773,7 @@ async def _send_whatsapp_cloud_template(session, *, adapter, run, template, valu
         header_type=wa_template.header_type,
         header_text=wa_template.header_text,
     )
-    preview = wa_template.body or f"[template: {wa_template.name}]"
-    for idx, val in values.items():
-        preview = preview.replace("{{" + str(idx) + "}}", val)
+    preview = fill_whatsapp_body(wa_template.body, values) or f"[template: {wa_template.name}]"
     return ref, preview
 
 

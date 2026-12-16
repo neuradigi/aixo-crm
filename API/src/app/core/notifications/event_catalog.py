@@ -111,6 +111,16 @@ CATALOG: list[NotificationEventEntry] = [
         description="Someone @-mentioned you in an internal conversation note.",
         group="Messages",
     ),
+    # --- Integrations -----------------------------------------------------
+    NotificationEventEntry(
+        event_type="integration.reconnect_required",
+        label="An integration needs reconnecting",
+        description=(
+            "A connected service (e.g. WhatsApp) rejected its saved access token, so "
+            "messages can't be sent until it is reconnected."
+        ),
+        group="Integrations",
+    ),
     # --- Templates --------------------------------------------------------
     NotificationEventEntry(
         event_type="templates.external_status_changed",

@@ -187,6 +187,21 @@ async def list_contact_ids_in_scope(
     return [row for (row,) in (await session.execute(stmt)).all()]
 
 
+async def list_whatsapp_audience_rows(
+    session: AsyncSession,
+    *,
+    contact_ids: list[uuid.UUID],
+) -> list[Any]:
+    """``(id, phone, whatsapp_opt_in_status)`` per audience contact — what
+    the WhatsApp readiness check needs to count who dispatch will skip."""
+    if not contact_ids:
+        return []
+    stmt = select(Contact.id, Contact.phone, Contact.whatsapp_opt_in_status).where(
+        Contact.id.in_(contact_ids)
+    )
+    return list((await session.execute(stmt)).all())
+
+
 async def list_contact_ids_for_audience(
     session: AsyncSession,
     *,
@@ -598,6 +613,7 @@ __all__ = [
     "list_messages_page",
     "list_queued_contact_ids",
     "list_stalled_running_campaigns",
+    "list_whatsapp_audience_rows",
     "requeue_failed_messages",
     "stats_by_status",
     "email_tracking_counts",

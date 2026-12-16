@@ -24,7 +24,7 @@ from sqlalchemy import or_, select, tuple_
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.app.core.integrations.whatsapp.models import WhatsAppTemplate
+from src.app.core.integrations.whatsapp.models import WhatsAppBlockListEntry, WhatsAppTemplate
 
 
 async def list_live_claims_for_waba(
@@ -196,6 +196,22 @@ async def delete_template(session: AsyncSession, row: WhatsAppTemplate) -> None:
     await session.delete(row)
 
 
+async def list_blocked_numbers(
+    session: AsyncSession, *, org_id: uuid.UUID, phone_numbers: list[str]
+) -> set[str]:
+    """Which of ``phone_numbers`` (digits only, as the block list stores
+    them) are on the org's block list — one query for a whole audience."""
+    if not phone_numbers:
+        return set()
+    rows = await session.execute(
+        select(WhatsAppBlockListEntry.phone_number).where(
+            WhatsAppBlockListEntry.org_id == org_id,
+            WhatsAppBlockListEntry.phone_number.in_(phone_numbers),
+        )
+    )
+    return set(rows.scalars().all())
+
+
 __all__ = [
     "add_template",
     "delete_template",
@@ -203,6 +219,7 @@ __all__ = [
     "get_by_integration_name_lang",
     "get_by_message_template_id",
     "get_by_meta_template_id",
+    "list_blocked_numbers",
     "list_connected_org_ids",
     "list_live_claims_for_waba",
     "list_templates_for_integration",

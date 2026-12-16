@@ -20,7 +20,9 @@ What this module owns:
   Meta-required GET-time verification handshake (`hub.mode=subscribe`).
 
 Outbound errors (non-2xx from the Cloud API) raise `WhatsAppSendError`,
-which the engine surfaces as a 502 to the caller.
+which the engine surfaces as a 502 to the caller. A rejected token
+raises its subclass `WhatsAppAuthError` after flipping the connection
+to "Reconnect required" (see `_raise_for_status`).
 """
 
 from __future__ import annotations
@@ -47,6 +49,21 @@ logger = logging.getLogger(__name__)
 
 class WhatsAppSendError(Exception):
     """Raised when the Cloud API returns a non-2xx."""
+
+
+class WhatsAppAuthError(WhatsAppSendError):
+    """Meta rejected the stored access token or its permissions (code
+    190 expired / revoked, 102, 10 / 2xx permission lost, HTTP 401 /
+    403). The connection has been flipped to "Reconnect required";
+    callers surface it as a setup problem, not a per-message failure.
+    Subclasses ``WhatsAppSendError`` so every existing handler still
+    catches it."""
+
+
+WHATSAPP_RECONNECT_MESSAGE = (
+    "WhatsApp rejected the saved access token (it may have expired). "
+    "Reconnect WhatsApp in Settings → Integrations, then try again."
+)
 
 
 class WhatsAppRateLimited(Exception):
@@ -420,12 +437,18 @@ class WhatsAppAdapter:
         verify_token: str,
         api_version: str = "v18.0",
         http_client_factory: Any = None,
+        org_id: uuid.UUID | None = None,
+        integration_id: uuid.UUID | None = None,
     ) -> None:
         self._phone_id = phone_id
         self._token = token
         self._app_secret = app_secret
         self._verify_token = verify_token
         self._api_version = api_version
+        # The connection this adapter sends for, so a rejected token can
+        # flip it to "Reconnect required" (None for ad-hoc adapters).
+        self._org_id = org_id
+        self._integration_id = integration_id
         # Tests inject an httpx.AsyncClient or a stand-in. Default is a
         # fresh client per call so we never leak connections across
         # process restarts.
@@ -434,6 +457,31 @@ class WhatsAppAdapter:
     @property
     def endpoint(self) -> str:
         return f"https://graph.facebook.com/{self._api_version}/{self._phone_id}/messages"
+
+    async def _raise_for_status(self, resp: httpx.Response, *, what: str) -> None:
+        """Map a Cloud API error response to the adapter's exceptions:
+        429 → :class:`WhatsAppRateLimited`; a rejected token or lost
+        permission → flip the connection to "Reconnect required" and
+        raise :class:`WhatsAppAuthError`; anything else →
+        :class:`WhatsAppSendError` carrying Meta's response."""
+        if resp.status_code == 429:
+            raise _make_rate_limit_error(resp)
+        if resp.status_code < 400:
+            return
+        from src.app.core.integrations.whatsapp.connect import is_credential_rejection
+
+        if is_credential_rejection(resp):
+            if self._org_id is not None and self._integration_id is not None:
+                from src.app.core.integrations import service as integrations_service
+
+                await integrations_service.mark_credentials_rejected(
+                    org_id=self._org_id,
+                    integration_id=self._integration_id,
+                    provider_label="WhatsApp",
+                    reason=f"{what} rejected: {resp.status_code} {resp.text[:500]}",
+                )
+            raise WhatsAppAuthError(WHATSAPP_RECONNECT_MESSAGE)
+        raise WhatsAppSendError(f"whatsapp {what} failed: {resp.status_code} {resp.text}")
 
     async def download_media(self, media_id: str) -> tuple[bytes, str | None]:
         """Fetch a media blob by Meta ``media_id`` (inbound or one we
@@ -547,10 +595,7 @@ class WhatsAppAdapter:
         }
         async with self._http_factory() as client:
             resp = await client.post(self.endpoint, json=envelope, headers=headers)
-        if resp.status_code == 429:
-            raise _make_rate_limit_error(resp)
-        if resp.status_code >= 400:
-            raise WhatsAppSendError(f"whatsapp send failed: {resp.status_code} {resp.text}")
+        await self._raise_for_status(resp, what="send")
         body = resp.json()
         msg_id = body.get("messages", [{}])[0].get("id") if isinstance(body, dict) else None
         return ChannelMessageRef(
@@ -597,12 +642,7 @@ class WhatsAppAdapter:
         }
         async with self._http_factory() as client:
             resp = await client.post(self.endpoint, json=envelope, headers=headers)
-        if resp.status_code == 429:
-            raise _make_rate_limit_error(resp)
-        if resp.status_code >= 400:
-            raise WhatsAppSendError(
-                f"whatsapp reaction send failed: {resp.status_code} {resp.text}"
-            )
+        await self._raise_for_status(resp, what="reaction send")
         body = resp.json()
         msg_id = body.get("messages", [{}])[0].get("id") if isinstance(body, dict) else None
         return ChannelMessageRef(
@@ -659,12 +699,7 @@ class WhatsAppAdapter:
         }
         async with self._http_factory() as client:
             resp = await client.post(self.endpoint, json=envelope, headers=headers)
-        if resp.status_code == 429:
-            raise _make_rate_limit_error(resp)
-        if resp.status_code >= 400:
-            raise WhatsAppSendError(
-                f"whatsapp template send failed: {resp.status_code} {resp.text}"
-            )
+        await self._raise_for_status(resp, what="template send")
         body = resp.json()
         msg_id = body.get("messages", [{}])[0].get("id") if isinstance(body, dict) else None
         return ChannelMessageRef(
@@ -836,6 +871,27 @@ class WhatsAppAdapter:
         # Surface the tapped row as the text body so the inbox renders
         # something readable, and stash the attribution shape on
         # `attachments[]` so the bubble can show "↳ Reply to: …".
+        # A quick-reply button on a TEMPLATE arrives differently from an
+        # interactive one: `type: button, button: {text, payload}`, with
+        # the template's wamid in `context.id`. The button's text is what
+        # the customer "said", so it becomes the message text — the inbox,
+        # chatbots, keyword rules and the AI read it like typed text — and
+        # the same reply attachment as an interactive tap marks it.
+        button = message.get("button")
+        if isinstance(button, dict):
+            button_text = button.get("text")
+            if isinstance(button_text, str) and not text_body:
+                text_body = button_text
+            attachments.append(
+                {
+                    "type": "reply",
+                    "reply_kind": "button",
+                    "reply_to_id": button.get("payload"),
+                    "reply_to_title": button_text,
+                    "reply_to_message_id": reply_to_wamid,
+                }
+            )
+
         interactive = message.get("interactive")
         if isinstance(interactive, dict):
             kind = interactive.get("type")
@@ -998,6 +1054,8 @@ async def resolve_whatsapp_adapter(
             app_secret=app_secret,
             verify_token=config.verify_token,
             api_version=config.api_version,
+            org_id=integration.org_id,
+            integration_id=integration.id,
         )
 
     if phone_id is not None:
@@ -1114,7 +1172,9 @@ def parse_inbound_phone(payload: dict[str, Any]) -> str | None:
 
 
 __all__ = [
+    "WHATSAPP_RECONNECT_MESSAGE",
     "WhatsAppAdapter",
+    "WhatsAppAuthError",
     "WhatsAppNotConnected",
     "WhatsAppRateLimited",
     "WhatsAppSendError",

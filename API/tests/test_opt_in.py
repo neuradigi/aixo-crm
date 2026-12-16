@@ -89,37 +89,52 @@ class _FakeSession:
 
 
 class TestStopKeyword:
-    @pytest.mark.parametrize("text", ["STOP", "stop", "Stop", "I want to STOP"])
-    def test_ascii_matches(self, text):
+    @pytest.mark.parametrize(
+        "text",
+        ["STOP", "stop", "Stop.", "  STOP!! ", "Unsubscribe 🙏", "opt out", "Opt-Out"],
+    )
+    def test_whole_message_keyword_matches(self, text):
         assert detect_stop_keyword(text) is True
 
     @pytest.mark.parametrize(
         "text",
-        ["stop by tomorrow", "non-stop service", "stopwatch is cool"],
+        [
+            "I want to cancel my order",
+            "cancel",
+            "I want to STOP",
+            "please stop by tomorrow",
+            "non-stop service",
+            "stopwatch is cool",
+            "no more",
+        ],
     )
-    def test_word_bounded_ascii(self, text):
-        # Word-boundary regex avoids false positives on incidental
-        # substring hits.
+    def test_keyword_inside_a_sentence_is_a_normal_message(self, text):
+        # Only a message that IS the keyword opts out — a sentence that
+        # mentions one ("cancel my order") must never silence the
+        # customer on every WhatsApp message.
         assert detect_stop_keyword(text) is False
 
     def test_hindi_devanagari(self):
-        assert detect_stop_keyword("कृपया बंद करो") is True
+        assert detect_stop_keyword("बंद करो") is True
+        assert detect_stop_keyword("कृपया बंद करो") is False
 
     def test_romanised_hindi(self):
-        assert detect_stop_keyword("band karo bhai") is True
+        assert detect_stop_keyword("Band karo") is True
+        assert detect_stop_keyword("band karo bhai") is False
 
     def test_empty_and_none(self):
         assert detect_stop_keyword("") is False
         assert detect_stop_keyword(None) is False
         assert detect_stop_keyword("   ") is False
+        assert detect_stop_keyword("!!") is False
 
     def test_env_override_extends_default_set(self, monkeypatch):
         monkeypatch.setenv("WHATSAPP_STOP_KEYWORDS", "fermez,detente")
         # Defaults still work…
         assert detect_stop_keyword("STOP") is True
-        # …and the override kicks in.
-        assert detect_stop_keyword("merci, fermez") is True
-        assert detect_stop_keyword("zen detente") is True
+        # …and the override kicks in, as whole messages too.
+        assert detect_stop_keyword("Fermez.") is True
+        assert detect_stop_keyword("merci, fermez") is False
 
     def test_env_override_empty_safe(self, monkeypatch):
         monkeypatch.setenv("WHATSAPP_STOP_KEYWORDS", "  , , ")

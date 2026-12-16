@@ -12,6 +12,7 @@ needs them — no module-level caching, no logging.
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 import uuid
@@ -43,6 +44,8 @@ from src.app.core.integrations.schemas import (
 from src.app.core.leads.schemas import TagRules
 from src.app.core.pipelines.service import get_pipeline_by_key
 from src.app.shared.audit import log_entity_change
+
+logger = logging.getLogger(__name__)
 
 # Same constant the leads service uses for its own stage validation.
 # Duplicated (not imported) to avoid a leads → integrations dependency.
@@ -202,6 +205,67 @@ async def disconnect(
         after={"provider": provider.value},
     )
     return row
+
+
+async def mark_credentials_rejected(
+    *,
+    org_id: uuid.UUID,
+    integration_id: uuid.UUID,
+    provider_label: str,
+    reason: str,
+) -> None:
+    """A provider refused the stored token at send time (WhatsApp: Meta
+    code 190 / HTTP 401). Flip the connection to ``error`` — the
+    Integrations card shows "Reconnect required" and every send path
+    stops with a clear "not connected" instead of failing one by one —
+    and tell everyone who can reconnect it.
+
+    Own session + tenant context: the caller is mid-send and its
+    transaction may roll back. Only the first rejection flips and
+    notifies (a campaign hitting a dead token on every row sends one
+    bell); a passing Test connection or health check flips it back.
+    Never raises."""
+    from src.app.core.notifications import service as notifications
+    from src.app.core.permissions import data_access as permissions_da
+    from src.app.shared.context import RequestContext, reset_context, set_context
+    from src.app.shared.db import async_session
+
+    token = set_context(RequestContext(org_id=org_id))
+    try:
+        async with async_session() as session:
+            row = await _da.get_integration_by_id(session, integration_id)
+            if row is None or row.status != IntegrationStatus.connected:
+                return
+            row.status = IntegrationStatus.error
+            row.last_error = reason[:1024]
+            await session.commit()
+            recipient_ids = await permissions_da.list_user_ids_with_permission(
+                session, org_id=org_id, permission_key="settings.integrations.manage"
+            )
+        await audit.log(
+            "integration.credentials_rejected",
+            entity_type="integration",
+            entity_id=integration_id,
+            after={"provider": provider_label, "reason": reason[:500]},
+        )
+        for user_id in recipient_ids:
+            await notifications.notify(
+                org_id=org_id,
+                user_id=user_id,
+                type="integration.reconnect_required",
+                title=f"{provider_label} needs reconnecting",
+                body=(
+                    f"{provider_label} rejected the saved access token, so messages can't be "
+                    "sent. Reconnect it in Integrations."
+                ),
+                payload={"integration_id": str(integration_id), "deeplink": "/user/integrations"},
+            )
+    except Exception:
+        logger.exception(
+            "mark_credentials_rejected failed org=%s integration=%s", org_id, integration_id
+        )
+    finally:
+        reset_context(token)
 
 
 def decrypt_tokens(integration: Integration) -> tuple[str, str | None]:

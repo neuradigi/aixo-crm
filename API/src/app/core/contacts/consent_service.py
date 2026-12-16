@@ -11,11 +11,14 @@ log is the single source of truth.
 STOP-keyword detection
 ----------------------
 
-``detect_stop_keyword`` runs a compiled regex over inbound text.
-The default set covers English + Hindi (Devanagari + romanised);
-operators can extend the table without touching this file by
-overriding the env var ``WHATSAPP_STOP_KEYWORDS`` (comma-separated)
-— same pattern as Step 21's cost-rate override.
+``detect_stop_keyword`` opts a customer out only when their whole
+message IS an opt-out keyword ("STOP", "Unsubscribe 🙏") — a sentence
+that merely contains one ("I want to cancel my order", "please stop
+by") is an ordinary message. The default set covers English + Hindi
+(Devanagari + romanised); operators can extend the table without
+touching this file by overriding the env var
+``WHATSAPP_STOP_KEYWORDS`` (comma-separated) — same pattern as
+Step 21's cost-rate override.
 
 Idempotency
 -----------
@@ -25,21 +28,23 @@ new row, no audit emit). A status change ALWAYS emits a row, even
 if the underlying fields (recorded_at, actor) differ. This keeps
 the audit trail clean without losing any legitimate transitions.
 
-Confirmation template
----------------------
+Confirmation
+------------
 
-When the flip is to ``opted_out``, the consent service tries to
-send a "you've been unsubscribed" template through the WhatsApp
-adapter. If no opt-out template is configured the flip still
-persists — DPDP compliance trumps the courtesy notice. The
-template send failure is logged but does not raise.
+When the flip is to ``opted_out``, the consent service sends a
+"you've been unsubscribed" message through the WhatsApp adapter: the
+org's approved confirmation template when it has one, otherwise a
+plain message (the customer has just written, so the 24-hour window
+is open). The flip persists whatever happens to the send — DPDP
+compliance trumps the courtesy notice. A send failure is logged but
+does not raise.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import re
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -59,18 +64,21 @@ from src.app.core.contacts.models import (
 logger = logging.getLogger(__name__)
 
 
-# Default STOP keywords. Substring + case-insensitive match against the
-# stripped inbound text. Operators extending the list via env var
-# don't lose these defaults — we union, not replace.
+# Default STOP keywords, matched case-insensitively against the WHOLE
+# inbound message (see ``detect_stop_keyword``). Words that are also
+# everyday replies on their own — "cancel" (an order or a visit), "no
+# more", "ruko" ("wait") — are left out: opting someone out of every
+# message is not something to guess at. Operators extending the list
+# via env var don't lose these defaults — we union, not replace.
 _DEFAULT_STOP_KEYWORDS: tuple[str, ...] = (
     # English
     "stop",
+    "stop all",
     "unsubscribe",
     "opt out",
     "opt-out",
+    "optout",
     "remove me",
-    "cancel",
-    "no more",
     # Hindi — Devanagari
     "बंद करो",
     "रोको",
@@ -78,8 +86,14 @@ _DEFAULT_STOP_KEYWORDS: tuple[str, ...] = (
     # Hindi — romanised
     "band karo",
     "roko",
-    "ruko",
 )
+
+# Characters ignored at either end of a message before it is compared
+# with the keywords: punctuation, symbols / emoji, spaces, controls and
+# the emoji variation selector. Letters and combining marks stay, so a
+# Devanagari word keeps its vowel signs.
+_EDGE_CATEGORIES = ("P", "S", "Z", "C")
+_EMOJI_VARIATION_SELECTOR = "\ufe0f"
 
 
 class ConsentError(RuntimeError):
@@ -96,53 +110,43 @@ class TransitionResult:
     event_id: uuid.UUID | None
 
 
-def _normalised_keywords() -> list[str]:
+def _normalise_message(text: str) -> str:
+    """Lowercase, single-spaced, with punctuation / emoji / spaces
+    trimmed from both ends — the form a message and a keyword are
+    compared in."""
+
+    def _is_edge(ch: str) -> bool:
+        return ch == _EMOJI_VARIATION_SELECTOR or unicodedata.category(ch)[0] in _EDGE_CATEGORIES
+
+    start, end = 0, len(text)
+    while start < end and _is_edge(text[start]):
+        start += 1
+    while end > start and _is_edge(text[end - 1]):
+        end -= 1
+    return " ".join(text[start:end].lower().split())
+
+
+def _normalised_keywords() -> set[str]:
     raw = os.getenv("WHATSAPP_STOP_KEYWORDS", "").strip()
-    extra: list[str] = []
-    if raw:
-        for token in raw.split(","):
-            token = token.strip().lower()
-            if token:
-                extra.append(token)
+    extra = raw.split(",") if raw else []
     # Union — defaults always included.
-    seen: set[str] = set()
-    out: list[str] = []
-    for kw in (*_DEFAULT_STOP_KEYWORDS, *extra):
-        lowered = kw.lower()
-        if lowered not in seen:
-            seen.add(lowered)
-            out.append(lowered)
-    return out
+    keywords = {_normalise_message(kw) for kw in (*_DEFAULT_STOP_KEYWORDS, *extra)}
+    keywords.discard("")
+    return keywords
 
 
 def detect_stop_keyword(text: str | None) -> bool:
-    """True if the inbound text matches any STOP keyword.
+    """True when the whole inbound message is a STOP keyword.
 
-    Match rules:
-      * Lowercased substring.
-      * For pure-ASCII keywords, we also enforce a word boundary so
-        "I'll stop by tomorrow" doesn't auto-opt-out the customer.
-      * For Unicode (Hindi) keywords, plain substring — Devanagari +
-        the romanised aliases are already distinctive enough that a
-        word-boundary check would be over-engineering.
+    Case, surrounding punctuation / emoji and extra spaces are ignored
+    ("STOP", "Stop.", " unsubscribe 🙏 "), but nothing else may be in the
+    message: "I want to cancel my order" or "I'll stop by tomorrow" is a
+    normal message, never an opt-out of every WhatsApp message.
     """
     if not text:
         return False
-    lowered = text.strip().lower()
-    if not lowered:
-        return False
-    for kw in _normalised_keywords():
-        if not kw:
-            continue
-        if kw.isascii():
-            # Word-boundary match — guard against incidental substring hits.
-            pattern = r"\b" + re.escape(kw) + r"\b"
-            if re.search(pattern, lowered):
-                return True
-        else:
-            if kw in lowered:
-                return True
-    return False
+    normalised = _normalise_message(text)
+    return bool(normalised) and normalised in _normalised_keywords()
 
 
 def _validate_status(status: str) -> str:
@@ -338,6 +342,18 @@ async def auto_flip_on_inbound(
     return None
 
 
+def _opt_out_confirmation_text(org_name: str | None) -> str:
+    """The plain confirmation sent when the org has no approved
+    confirmation template. A person can still reply to the customer
+    from the inbox, so it promises only that no more messages are sent
+    unprompted."""
+    sender = org_name.strip() if org_name and org_name.strip() else "us"
+    return (
+        f"You've been unsubscribed and won't receive any more messages from {sender}. "
+        "If you write to us here, we'll still reply."
+    )
+
+
 async def send_opt_out_confirmation(
     session: AsyncSession,
     *,
@@ -349,11 +365,13 @@ async def send_opt_out_confirmation(
     Strategy:
       1. Look up an approved utility template named one of
          ``opt_out_confirmation`` / ``unsubscribe_confirmation`` /
-         ``stop_confirmation`` for the org.
-      2. If found, send it via the adapter as a template message.
-      3. If none exists, log + skip. DPDP rule: the opt-out flip is
-         the legally-meaningful action; the confirmation is a
-         courtesy and its absence must never block compliance.
+         ``stop_confirmation`` for the org; if found, send it.
+      2. Otherwise send a plain-text confirmation. It is only ever
+         called on the customer's own STOP message, so the 24-hour
+         window is open and Meta accepts free text — no template
+         needs to be set up for the customer to hear back.
+    DPDP rule: the opt-out flip is the legally-meaningful action; the
+    confirmation is a courtesy and a failed send never undoes it.
 
     Best-effort throughout — caller (the webhook handler) catches
     any escaping exception so the inbound message processing path
@@ -369,6 +387,7 @@ async def send_opt_out_confirmation(
         from src.app.core.integrations.whatsapp.models import (
             WhatsAppTemplate,
         )
+        from src.app.core.tenants import service as tenants_service
 
         template = (
             await session.execute(
@@ -386,21 +405,29 @@ async def send_opt_out_confirmation(
                 .limit(1)
             )
         ).scalar_one_or_none()
-        if template is None:
-            logger.info(
-                "send_opt_out_confirmation: no opt-out template configured; "
-                "opt-out persisted without confirmation"
-            )
-            return
 
-        adapter = await resolve_whatsapp_adapter(session)
-        ref = await adapter.send_template(
-            org_id=conversation.org_id,
-            external_id=conversation.external_id,
-            template_name=template.name,
-            language=template.language,
-            variables=[],
+        # Reply from the number the customer wrote to (multi-number orgs).
+        adapter = await resolve_whatsapp_adapter(
+            session, phone_id=getattr(conversation, "received_via_phone_id", None)
         )
+        if template is not None:
+            ref = await adapter.send_template(
+                org_id=conversation.org_id,
+                external_id=conversation.external_id,
+                template_name=template.name,
+                language=template.language,
+                variables={},
+            )
+            text = template.body
+        else:
+            org = await tenants_service.get_organization_by_id(session, conversation.org_id)
+            text = _opt_out_confirmation_text(org.name if org is not None else None)
+            ref = await adapter.send(
+                org_id=conversation.org_id,
+                external_id=conversation.external_id,
+                text=text,
+                attachments=[],
+            )
         now = datetime.now(UTC)
         sent_at = ref.sent_at or now
         msg = Message(
@@ -408,7 +435,7 @@ async def send_opt_out_confirmation(
             conversation_id=conversation.id,
             direction=MessageDirection.out,
             sender_user_id=None,
-            text=template.body,
+            text=text,
             attachments=[],
             channel_message_id=ref.channel_message_id,
             payload={"author": "system", "kind": "opt_out_confirmation"},

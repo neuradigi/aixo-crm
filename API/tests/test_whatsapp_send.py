@@ -13,6 +13,7 @@ import pytest
 
 from src.app.core.conversations.adapters.whatsapp import (
     WhatsAppAdapter,
+    WhatsAppAuthError,
     WhatsAppSendError,
 )
 
@@ -88,6 +89,24 @@ async def test_send_raises_on_non_2xx():
     client = _FakeAsyncClient(status=400, body={"error": "bad"})
     adapter = _adapter(client)
     with pytest.raises(WhatsAppSendError):
+        await adapter.send(
+            org_id=uuid.uuid4(),
+            external_id="+919876500000",
+            text="hi",
+            attachments=[],
+        )
+
+
+@pytest.mark.asyncio
+async def test_send_raises_auth_error_on_expired_token():
+    # Meta code 190 = access token expired / revoked: a setup problem
+    # ("Reconnect required"), still catchable as WhatsAppSendError.
+    client = _FakeAsyncClient(
+        status=401,
+        body={"error": {"message": "Error validating access token", "code": 190}},
+    )
+    adapter = _adapter(client)
+    with pytest.raises(WhatsAppAuthError, match="Reconnect WhatsApp"):
         await adapter.send(
             org_id=uuid.uuid4(),
             external_id="+919876500000",

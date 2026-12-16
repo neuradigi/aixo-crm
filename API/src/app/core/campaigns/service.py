@@ -356,6 +356,8 @@ async def check_readiness(
             "excluded_opted_out": N,
             "excluded_no_email": N,    # Email only
             "excluded_bounced": N,     # Email only, hard/complaint bounces
+            "excluded_no_phone": N,    # WhatsApp only
+            "excluded_blocked": N,     # WhatsApp only, on the block list
             "blockers": [{"code": ..., "message": ...}],
             "warnings": [{"code": ..., "message": ...}],
         }
@@ -383,6 +385,8 @@ async def check_readiness(
     excluded_opted_out = 0
     excluded_no_email = 0
     excluded_bounced = 0
+    excluded_no_phone = 0
+    excluded_blocked = 0
     eligible = audience_size
 
     if audience_size == 0:
@@ -484,6 +488,40 @@ async def check_readiness(
                         ),
                     }
                 )
+    elif campaign.channel == ConversationChannel.whatsapp and audience_size:
+        # --- Audience eligibility (no phone / opted out / blocked) ---
+        # The same rules dispatch applies per contact, counted up front
+        # so the confirm dialog says who will actually get the message.
+        from src.app.core.campaigns.send_guard import evaluate_contact
+        from src.app.core.integrations.whatsapp import data_access as wa_da
+        from src.app.core.integrations.whatsapp.block_list import normalise_phone
+
+        rows = await campaigns_da.list_whatsapp_audience_rows(session, contact_ids=contact_ids)
+        blocked = await wa_da.list_blocked_numbers(
+            session,
+            org_id=campaign.org_id,
+            phone_numbers=[normalise_phone(row.phone) for row in rows if row.phone],
+        )
+        for row in rows:
+            if not row.phone:
+                excluded_no_phone += 1
+            elif evaluate_contact(row, allow_implicit=True).should_block:
+                excluded_opted_out += 1
+            elif normalise_phone(row.phone) in blocked:
+                excluded_blocked += 1
+        eligible = audience_size - excluded_no_phone - excluded_opted_out - excluded_blocked
+        if eligible == 0:
+            blockers.append(
+                {
+                    "code": "no_eligible_contacts",
+                    "message": (
+                        f"None of the {audience_size} audience contacts can "
+                        "receive this WhatsApp message — every recipient has "
+                        "opted out, has no phone number, or is on the block "
+                        "list. Fix the filter before sending."
+                    ),
+                }
+            )
 
     # A/B minimum-audience guard mirrors the enqueue check so the
     # wizard warns the operator before Start.
@@ -508,6 +546,8 @@ async def check_readiness(
         "excluded_opted_out": excluded_opted_out,
         "excluded_no_email": excluded_no_email,
         "excluded_bounced": excluded_bounced,
+        "excluded_no_phone": excluded_no_phone,
+        "excluded_blocked": excluded_blocked,
         "blockers": blockers,
         "warnings": warnings,
     }

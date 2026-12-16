@@ -186,6 +186,9 @@ export interface CampaignReadiness {
   excluded_opted_out: number;
   excluded_no_email: number;
   excluded_bounced: number;
+  /** WhatsApp only. */
+  excluded_no_phone: number;
+  excluded_blocked: number;
   blockers: CampaignReadinessItem[];
   warnings: CampaignReadinessItem[];
 }
