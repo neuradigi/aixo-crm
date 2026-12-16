@@ -3,7 +3,10 @@
 Ends the current bot run by:
   1. Setting ``Conversation.assigned_to_id`` to the resolved user.
   2. Sending an optional ``final_bot_message`` line.
-  3. Returning ``end_run=True`` so the engine marks the run
+  3. Pausing the AI assistant when one would answer the chat
+     (``conversations.service.hand_over_to_team``), so it stops
+     replying once a person owns the thread.
+  4. Returning ``end_run=True`` so the engine marks the run
      completed with the correct reason.
 
 Config shape::
@@ -41,7 +44,11 @@ from src.app.core.chatbots.engine import (
     register_node,
 )
 from src.app.core.chatbots.nodes import _shared
-from src.app.core.conversations.service import eligible_assignees
+from src.app.core.conversations.service import (
+    compute_ai_active,
+    eligible_assignees,
+    hand_over_to_team,
+)
 
 _NODE_TYPE = "handoff_to_human"
 
@@ -117,6 +124,20 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
             text=rendered,
             is_test=False,
         )
+
+    # The thread now belongs to a person: when an AI assistant would
+    # otherwise keep answering (and making promises for the team), hand
+    # over exactly as the AI's own hand-over does — pause the AI, route
+    # the chat if nobody could be assigned above, tell the assignee.
+    if conversation is not None and not ctx.is_test:
+        ai_active = await compute_ai_active(ctx.session, [conversation])
+        if ai_active.get(conversation.id):
+            await hand_over_to_team(
+                ctx.session,
+                conversation=conversation,
+                reason="bot_handover",
+                customer_text=None,
+            )
 
     return NodeResult(
         end_run=True,

@@ -78,6 +78,8 @@ class LeadSource(str, enum.Enum):
     walk_in = "walk_in"
     # AI assistant lead capture. Migration 0207 added the PG enum value.
     ai_assistant = "ai_assistant"
+    # Chatbot "Create Lead" step. Migration 0266 added the PG enum value.
+    chatbot = "chatbot"
 
 
 lead_source_enum = ENUM(

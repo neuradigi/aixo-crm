@@ -4,8 +4,12 @@
 Two modes:
 
   * ``detect_email`` — every user message is regex-scanned for an
-    email. On match: upsert a Contact by email +
-    dedup-or-create a Lead + attach the contact to the conversation.
+    email. On match: the conversation's own contact (a WhatsApp chat
+    always has one) gets the email when it has none; only an anonymous
+    chat (web widget) finds-or-creates a contact by email and is
+    linked to it. Then the shared lead intake dedups-or-creates the
+    Lead — a customer with an open lead gets a touchpoint on it, not a
+    second lead.
   * ``ask_at_turn`` — at conversation turn N the runtime injects a
     system-side prompt telling the model to weave the ask into its
     reply. The visitor's next message is then handled by the same
@@ -19,8 +23,10 @@ the string. Better to over-capture and let the operator merge
 duplicates than to under-capture and lose a hot lead.
 
 Reuses existing infrastructure — never invents:
+  * :func:`contacts.service.update_contact` to put the email on the
+    conversation's contact.
   * :func:`contacts.service.get_or_create_placeholder_contact`
-    for the Contact upsert (idempotent by email).
+    for the anonymous-chat Contact upsert (idempotent by email).
   * :func:`leads.ingest.ingest` for the Lead dedup + creation
     (routing + activity-log entries fire from there).
   * Direct UPDATE on ``tbl_conversations.contact_id`` for the
@@ -39,7 +45,11 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.ai_assistants.models import AiAssistant, LeadCaptureMode
+from src.app.core.contacts import service as contacts_service
+from src.app.core.contacts.models import Contact
+from src.app.core.contacts.schemas import ContactUpdate
 from src.app.core.contacts.service import get_or_create_placeholder_contact
+from src.app.core.conversations import service as conversations_service
 from src.app.core.leads.ingest import ingest as leads_ingest
 from src.app.core.leads.models import LeadSource
 from src.app.core.leads.schemas import LeadCreate
@@ -114,6 +124,51 @@ def ask_message_for(assistant: AiAssistant) -> str:
     return (assistant.lead_capture_message or "").strip() or DEFAULT_ASK_MESSAGE
 
 
+async def _contact_for_capture(
+    session: AsyncSession,
+    *,
+    assistant: AiAssistant,
+    conversation_id: uuid.UUID,
+    email: str,
+) -> tuple[Contact, bool]:
+    """The contact a captured email belongs to, and whether the
+    conversation still has to be linked to it.
+
+    A conversation that already has a contact (every WhatsApp chat) is
+    that person: the email goes onto the contact when it has none, and
+    no second contact is made. Only an anonymous chat falls back to the
+    contact found — or created — by the email."""
+    conversation = await conversations_service.get_conversation(session, conversation_id)
+    if conversation.contact_id is not None:
+        contact = await contacts_service.get_contact(session, conversation.contact_id)
+        if contact is not None:
+            if not contact.email:
+                try:
+                    contact = await contacts_service.update_contact(
+                        session,
+                        contact_id=contact.id,
+                        payload=ContactUpdate(email=email),
+                        org_id=assistant.org_id,
+                    )
+                except Exception as exc:
+                    # An address the contact form wouldn't accept stays
+                    # off the contact; the lead is still captured.
+                    logger.warning(
+                        "ai_assistants.lead_capture email_not_saved contact=%s err=%r",
+                        contact.id,
+                        exc,
+                    )
+            return contact, False
+
+    contact = await get_or_create_placeholder_contact(
+        session,
+        org_id=assistant.org_id,
+        external_id=email,
+        channel="email",
+    )
+    return contact, True
+
+
 async def capture_lead_from_message(
     session: AsyncSession,
     *,
@@ -139,11 +194,11 @@ async def capture_lead_from_message(
         return CaptureOutcome(skipped_reason="no_email_in_message")
 
     try:
-        contact = await get_or_create_placeholder_contact(
+        contact, needs_link = await _contact_for_capture(
             session,
-            org_id=assistant.org_id,
-            external_id=email,
-            channel="email",
+            assistant=assistant,
+            conversation_id=conversation_id,
+            email=email,
         )
     except Exception as exc:
         logger.warning(
@@ -186,28 +241,29 @@ async def capture_lead_from_message(
             skipped_reason="lead_ingest_failed",
         )
 
-    # Link the conversation to the contact so the inbox row shows a
-    # named person instead of the session-token snippet. Only set if
-    # currently NULL — an operator who manually re-linked shouldn't
-    # get overwritten by a later email match.
-    try:
-        await session.execute(
-            sql_text(
-                """
-                UPDATE tbl_conversations
-                SET contact_id = :contact_id
-                WHERE id = :conv_id
-                  AND contact_id IS NULL
-                """
-            ),
-            {"contact_id": str(contact.id), "conv_id": str(conversation_id)},
-        )
-    except Exception as exc:
-        logger.warning(
-            "ai_assistants.lead_capture conv_attach_failed conv=%s err=%r",
-            conversation_id,
-            exc,
-        )
+    # Link an anonymous conversation to the contact so the inbox row
+    # shows a named person instead of the session-token snippet. Only
+    # set if currently NULL — an operator who manually re-linked
+    # shouldn't get overwritten by a later email match.
+    if needs_link:
+        try:
+            await session.execute(
+                sql_text(
+                    """
+                    UPDATE tbl_conversations
+                    SET contact_id = :contact_id
+                    WHERE id = :conv_id
+                      AND contact_id IS NULL
+                    """
+                ),
+                {"contact_id": str(contact.id), "conv_id": str(conversation_id)},
+            )
+        except Exception as exc:
+            logger.warning(
+                "ai_assistants.lead_capture conv_attach_failed conv=%s err=%r",
+                conversation_id,
+                exc,
+            )
 
     logger.info(
         "ai_assistants.lead_capture ok org=%s assistant=%s lead=%s contact=%s "

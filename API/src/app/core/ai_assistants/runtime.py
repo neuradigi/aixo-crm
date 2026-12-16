@@ -70,7 +70,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.app.core.ai_assistants import data_access as _da
 from src.app.core.ai_assistants.models import AiAssistant, AiAssistantStatus
-from src.app.core.ai_assistants.output_sanitizer import sanitize_output
+from src.app.core.ai_assistants.output_sanitizer import emails_in, sanitize_output
 from src.app.core.integrations.ai import service as _budget_service
 from src.app.shared.llm import LLMChunk, ProviderError, factory
 from src.app.shared.llm.base import Usage
@@ -768,7 +768,15 @@ class ChatRuntime:
         # operator sees exactly what the model produced.
         full_reply = "".join(acc_parts).strip()
         if self._is_public and assistant.output_sanitizer_enabled:
-            full_reply = sanitize_output(full_reply, list(assistant.allowed_domains or []))
+            # Addresses the customer wrote themselves may be echoed back.
+            customer_emails = emails_in(
+                [t["content"] for t in history if t.get("role") == "user"] + [self._user_message]
+            )
+            full_reply = sanitize_output(
+                full_reply,
+                list(assistant.allowed_domains or []),
+                customer_emails=customer_emails,
+            )
 
         # 10. Persist the sanitised reply text onto the assistant
         # message row + confirm the outbox row.

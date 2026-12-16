@@ -2647,6 +2647,7 @@ async def apply_auto_pause(
     pause (None for an AI → team handover — the customer is not a
     user). ``reason`` is one of ``handover_keyword`` (customer typed a
     handover phrase) / ``ai_handover`` (the assistant handed over) /
+    ``bot_handover`` (a chatbot's Handoff to Human step) /
     ``human_reply``; it's stored on the marker message's payload so
     analytics can attribute later. A won pause also cancels parked
     chatbot runs (see :func:`_cancel_parked_bot_runs`).
@@ -2672,6 +2673,8 @@ async def apply_auto_pause(
         body = "— Customer requested a human; AI is paused. —"
     elif reason == "ai_handover":
         body = "— AI handed this conversation to the team; AI is paused. —"
+    elif reason == "bot_handover":
+        body = "— Chatbot handed this conversation to the team; AI is paused. —"
     elif reason == "human_reply":
         who = holder_name or "A team member"
         body = f"— {who} replied; AI is paused. —"
@@ -2708,7 +2711,8 @@ async def hand_over_to_team(
     the thread to someone, and tell them.
 
     ``reason`` is ``handover_keyword`` (the customer typed a handover
-    phrase) or ``ai_handover`` (the assistant decided). A still-
+    phrase), ``ai_handover`` (the assistant decided) or ``bot_handover``
+    (a chatbot's Handoff to Human step). A still-
     unassigned WhatsApp thread goes through the org's assignment rules
     first; then the assignee is notified — or, when nobody is assigned,
     everyone holding ``conversations.assign_others`` — so the request

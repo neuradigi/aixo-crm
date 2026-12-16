@@ -1,14 +1,17 @@
 """Create Lead node (``tasks/chatbot-builder`` Step 10).
 
-Creates a lead via :func:`core.leads.service.create_lead`, which
-already handles cross-tenant guards + score computation + custom-
-field validation. The bot builds the ``LeadCreate`` payload from
-the run's ``answers`` + ``contact_id``.
+Hands the run's contact to the shared lead intake
+(:func:`core.leads.ingest.ingest`) — the same dedup + routing every
+other channel gets: a contact who already has an open lead gets a
+"touchpoint" note on it instead of a second lead, and a new lead is
+round-robined to someone with ``leads.own``. The lead's source is
+always ``chatbot``; the step's free-text ``source`` label is kept on
+the lead's attribution so reports can still tell bots apart.
 
 Config shape::
 
     {
-      "source": "chatbot",                   # required — Lead.source label
+      "source": "chatbot",                   # label saved on the lead's attribution
       "budget_from": "answers.budget",       # optional path resolution
       "expected_close_date_from": "answers.close_date",
       "pipeline_stage": null,                # None → default first stage
@@ -18,9 +21,10 @@ Config shape::
       }
     }
 
-Output ports: ``created`` (default), ``duplicate`` (contact already
-has an active lead — best-effort check), ``error`` (payload
-rejected by leads service).
+Output ports: ``created`` (default) — a new lead, or the contact's open
+lead reused (``output.merged``); ``error`` — the intake rejected the
+payload. Either way the run remembers the lead, so later steps that
+save answers onto the lead write to it.
 """
 
 from __future__ import annotations
@@ -32,14 +36,13 @@ from src.app.core.chatbots.engine import (
     NodeResult,
     register_node,
 )
-from src.app.core.chatbots.nodes import _shared
 
 _NODE_TYPE = "create_lead"
 
 
 async def handle(ctx: NodeExecutionContext) -> NodeResult:
     cfg = ctx.node_config or {}
-    source = str(cfg.get("source") or "chatbot")
+    label = str(cfg.get("source") or "chatbot")
 
     if ctx.run.contact_id is None:
         return NodeResult(
@@ -51,7 +54,8 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
         return NodeResult(
             next_edge_label="created",
             output={
-                "source": source,
+                "source": "chatbot",
+                "label": label,
                 "contact_id": str(ctx.run.contact_id),
                 "test_mode": True,
             },
@@ -76,37 +80,49 @@ async def handle(ctx: NodeExecutionContext) -> NodeResult:
             custom_data[str(field_key)] = value
 
     try:
+        from src.app.core.leads.ingest import ingest
+        from src.app.core.leads.models import LeadSource
         from src.app.core.leads.schemas import LeadCreate
-        from src.app.core.leads.service import create_lead as _create_lead_service
 
         payload = LeadCreate(
             contact_id=ctx.run.contact_id,
             pipeline_stage=cfg.get("pipeline_stage"),
-            source=source,
+            source=LeadSource.chatbot,
             budget=budget,
             expected_close_date=expected_close,
             custom_data=custom_data,
+            attribution={
+                "chatbot_id": str(ctx.run.chatbot_id),
+                "chatbot_run_id": str(ctx.run.id),
+                "label": label,
+            },
         )
-        lead = await _create_lead_service(
+        # No signed-in user: a new lead is round-robined, and a contact
+        # at the tag cap never loses the lead.
+        result = await ingest(
             ctx.session,
             org_id=ctx.run.org_id,
-            payload=payload,
-            require_all_required=False,  # bot-created leads skip staff-form gates
+            source=LeadSource.chatbot,
+            contact_id=ctx.run.contact_id,
+            lead_payload=payload,
+            strict_tags=False,
         )
     except Exception as exc:  # noqa: BLE001
         return NodeResult(
             next_edge_label="error",
             skip_reason="lead_service_rejected",
-            output={"error": str(exc), "source": source},
+            output={"error": str(exc), "source": "chatbot", "label": label},
         )
 
+    ctx.run.lead_id = result.lead_id
     return NodeResult(
         next_edge_label="created",
         output={
-            "lead_id": str(lead.id),
+            "lead_id": str(result.lead_id),
             "contact_id": str(ctx.run.contact_id),
-            "source": source,
-            "pipeline_stage": lead.pipeline_stage,
+            "source": "chatbot",
+            "label": label,
+            "merged": result.action == "merged",
         },
     )
 

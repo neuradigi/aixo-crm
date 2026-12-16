@@ -492,9 +492,10 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
       pipeline_stage: null, custom_field_map: {},
     },
     configSchema: [
-      { key: 'source', label: 'Lead source', type: 'text',
+      { key: 'source', label: 'Lead label', type: 'text',
         placeholder: 'chatbot',
-        help: 'Free-text; shows in reporting. Common: chatbot, website, whatsapp.' },
+        help: 'Saved on the lead to show which bot captured it. Source is always Chatbot; '
+          + 'a contact with an open lead gets it added there, not a second lead.' },
       { key: 'pipeline_stage', label: 'Pipeline stage', type: 'ref', ref: 'lead_stage',
         emptyLabel: 'Default first stage',
         help: 'Stage of the Leads pipeline the new lead starts in.' },

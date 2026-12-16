@@ -18,6 +18,7 @@ the step's Risks note.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from urllib.parse import urlparse
 
 # URL matcher — plain HTTP(S) + ``www.`` bare-domain URLs. Intent
@@ -83,7 +84,20 @@ def _is_on_allow_list(domain: str, allow_list: frozenset[str]) -> bool:
     return any(domain.endswith(f".{allowed}") for allowed in allow_list)
 
 
-def sanitize_output(text: str, allowed_domains: list[str]) -> str:
+def emails_in(texts: Iterable[str]) -> frozenset[str]:
+    """Every email address in ``texts``, lower-cased — e.g. the ones a
+    customer wrote in the conversation."""
+    return frozenset(
+        match.group(0).lower() for text in texts if text for match in _EMAIL_RE.finditer(text)
+    )
+
+
+def sanitize_output(
+    text: str,
+    allowed_domains: list[str],
+    *,
+    customer_emails: frozenset[str] = frozenset(),
+) -> str:
     """Return ``text`` with off-allow-list URLs + emails removed.
 
     Substitutes each match with ``[removed link]`` / ``[removed
@@ -91,6 +105,11 @@ def sanitize_output(text: str, allowed_domains: list[str]) -> str:
     end-user rather than silently absent. Callers should surface a
     small banner ("Some links removed for safety") in the widget on
     a first sanitisation event; not part of this pure function.
+
+    ``customer_emails`` (lower-cased, see :func:`emails_in`) are the
+    addresses the customer wrote themselves: echoing one back ("we'll
+    send the brochure to asha@example.com") leaks nothing, so those
+    stay. Any other off-list address is still removed.
     """
     allow_set: frozenset[str] = frozenset(_normalise_domain(d) for d in allowed_domains if d)
 
@@ -103,6 +122,8 @@ def sanitize_output(text: str, allowed_domains: list[str]) -> str:
 
     def _email_sub(match: re.Match[str]) -> str:
         email = match.group(0)
+        if email.lower() in customer_emails:
+            return email
         domain = _extract_email_domain(email)
         if _is_on_allow_list(domain, allow_set):
             return email
@@ -113,4 +134,4 @@ def sanitize_output(text: str, allowed_domains: list[str]) -> str:
     return stripped
 
 
-__all__ = ["sanitize_output"]
+__all__ = ["emails_in", "sanitize_output"]

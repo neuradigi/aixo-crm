@@ -55,6 +55,7 @@ const STANDARD_FIELDS: StandardFieldDef[] = [
       { value: 'whatsapp_flow', label: 'WhatsApp Flow' },
       { value: 'walk_in', label: 'Walk-in' },
       { value: 'ai_assistant', label: 'AI assistant' },
+      { value: 'chatbot', label: 'Chatbot' },
     ],
   },
   { field: 'assigned_to_id', label: 'Owner', kind: 'uuid' },

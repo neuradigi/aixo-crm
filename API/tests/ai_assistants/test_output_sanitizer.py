@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from src.app.core.ai_assistants.output_sanitizer import sanitize_output
+from src.app.core.ai_assistants.output_sanitizer import emails_in, sanitize_output
 
 
 def test_url_off_allow_list_stripped() -> None:
@@ -90,3 +90,17 @@ def test_www_prefix_normalised() -> None:
 def test_plain_text_unaffected() -> None:
     text = "This message has no URLs or emails at all."
     assert sanitize_output(text, allowed_domains=["example.com"]) == text
+
+
+def test_customer_own_email_preserved() -> None:
+    # Echoing back the address the customer gave leaks nothing; any other
+    # off-list address is still removed.
+    customer = emails_in(["My email is Asha@Example.com", "thanks"])
+    out = sanitize_output(
+        "We'll send the brochure to asha@example.com, or write to evil@attacker.io.",
+        [],
+        customer_emails=customer,
+    )
+    assert "asha@example.com" in out
+    assert "evil@attacker.io" not in out
+    assert "[removed email]" in out

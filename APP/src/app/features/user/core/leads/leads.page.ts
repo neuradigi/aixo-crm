@@ -478,6 +478,7 @@ export class LeadsPageComponent {
     { value: 'whatsapp_flow', label: 'WhatsApp' },
     { value: 'bulk_import', label: 'Bulk import' },
     { value: 'ai_assistant', label: 'AI assistant' },
+    { value: 'chatbot', label: 'Chatbot' },
   ]);
 
   /** Turn a raw source token like "google_ads" or "walk_in" into a
@@ -540,6 +541,8 @@ export class LeadsPageComponent {
         return 'bg-green-500/10 text-green-400 ring-green-500/30';
       case 'walk_in':
         return 'bg-teal-500/10 text-teal-400 ring-teal-500/30';
+      case 'chatbot':
+        return 'bg-cyan-500/10 text-cyan-400 ring-cyan-500/30';
       default:
         return 'bg-surface-2 text-default ring-subtle';
     }

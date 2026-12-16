@@ -211,6 +211,8 @@ export class LeadCardComponent {
         return 'bg-teal-500/10 text-teal-400 ring-teal-500/30';
       case 'ai_assistant':
         return 'bg-violet-500/10 text-violet-400 ring-violet-500/30';
+      case 'chatbot':
+        return 'bg-cyan-500/10 text-cyan-400 ring-cyan-500/30';
       default:
         return 'bg-blue-500/10 text-blue-400 ring-blue-500/30';
     }
@@ -235,6 +237,8 @@ export class LeadCardComponent {
         return 'Walk-in';
       case 'ai_assistant':
         return 'AI assistant';
+      case 'chatbot':
+        return 'Chatbot';
       default:
         return 'Manual';
     }

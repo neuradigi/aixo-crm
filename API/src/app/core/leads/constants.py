@@ -16,4 +16,5 @@ LEAD_SOURCE_LABELS: dict[LeadSource, str] = {
     LeadSource.whatsapp_flow: "WhatsApp",
     LeadSource.walk_in: "walk-in",
     LeadSource.ai_assistant: "AI assistant",
+    LeadSource.chatbot: "chatbot",
 }

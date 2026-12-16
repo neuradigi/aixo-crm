@@ -25,7 +25,8 @@ export type LeadSource =
   | 'meta_ads'
   | 'whatsapp_flow'
   | 'walk_in'
-  | 'ai_assistant';
+  | 'ai_assistant'
+  | 'chatbot';
 
 export interface Lead {
   id: string;
