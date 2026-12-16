@@ -16,7 +16,12 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
 
-from src.app.core.contacts.schemas import CONTACT_TAG_COUNT_MAX, ContactTagDelta, TagName
+from src.app.core.contacts.schemas import (
+    CONTACT_TAG_COUNT_MAX,
+    ContactName,
+    ContactTagDelta,
+    TagName,
+)
 from src.app.core.leads.auto_send.schemas import AutoSendSummary
 from src.app.core.leads.models import LeadSource, LeadStatus
 from src.app.core.tasks.models import TaskFollowupType
@@ -209,7 +214,7 @@ class FollowUpContactBasics(BaseModel):
     + additional permissions. Every unknown key is rejected.
     """
 
-    full_name: str | None = Field(default=None, min_length=1, max_length=255)
+    full_name: ContactName | None = None
     phone: str | None = Field(default=None, min_length=1, max_length=32)
     email: EmailStr | None = None
 

@@ -2,6 +2,7 @@ import { ValidatorFn, Validators } from '@angular/forms';
 
 import {
   choicesCsvValidator,
+  contactNameValidator,
   currencyCodeValidator,
   dateFutureValidator,
   dateNotFutureValidator,
@@ -66,6 +67,8 @@ export const commonValidators = {
   email: emailValidator as ValidatorFn,
   phone: (): ValidatorFn => phoneValidator,
   name: nameValidator as ValidatorFn,
+  /** Customer names (contacts, leads, walk-ins); `name` is for staff. */
+  contactName: contactNameValidator as ValidatorFn,
   password: passwordStrengthValidator as ValidatorFn,
   url: urlValidator as ValidatorFn,
   maxLength: (n: number): ValidatorFn => Validators.maxLength(n),

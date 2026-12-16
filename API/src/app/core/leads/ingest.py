@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.app.core import audit
 from src.app.core.activities.models import ActivityType
 from src.app.core.activities.service import log as activities_log
+from src.app.core.leads.constants import LEAD_SOURCE_LABELS
 from src.app.core.leads.dedup import find_open_lead_for_contact
 from src.app.core.leads.models import LeadSource
 from src.app.core.leads.routing import pick_assignee
@@ -52,21 +53,6 @@ from src.app.core.leads.schemas import LeadCreate
 from src.app.core.leads.service import add_enquiry_tags_to_contact, create_lead
 
 logger = logging.getLogger(__name__)
-
-
-# Friendly labels for the timeline "duplicate submission" note. Raw
-# enum values ("manual", "whatsapp_flow") read like internal codes to
-# an operator; these labels are what actually shows up on the lead's
-# timeline + the Activities tab.
-_SOURCE_LABEL: dict[LeadSource, str] = {
-    LeadSource.manual: "manual entry",
-    LeadSource.bulk_import: "bulk import",
-    LeadSource.widget: "website form",
-    LeadSource.google_ads: "Google Ads",
-    LeadSource.meta_ads: "Meta Ads",
-    LeadSource.whatsapp_flow: "WhatsApp",
-    LeadSource.walk_in: "walk-in",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +76,7 @@ async def ingest(
     lead_payload: LeadCreate,
     actor_user_id: uuid.UUID | None = None,
     strict_tags: bool = True,
+    notify_owner: bool = True,
 ) -> IngestResult:
     """Resolve dedup + routing for one inbound lead.
 
@@ -107,6 +94,10 @@ async def ingest(
     the new lead, or on their own when the submission merges into an
     open lead. Channels without a signed-in user pass
     `strict_tags=False` so a contact at the tag cap never loses a lead.
+
+    A new lead's owner is notified unless they created it themselves.
+    Batch callers (CSV import) pass `notify_owner=False` and send one
+    summary per owner when the batch ends (`notify_leads_assigned`).
     """
     # 1. Dedup against an open lead for the resolved contact.
     existing_lead_id = await find_open_lead_for_contact(
@@ -139,7 +130,7 @@ async def ingest(
         # timeline shows the new inbound signal. Uses `ActivityType.note`
         # (the existing enum has no dedicated value) with `kind` in the
         # payload so the UI can render it specially if needed.
-        source_label = _SOURCE_LABEL.get(source, source.value)
+        source_label = LEAD_SOURCE_LABELS.get(source, source.value)
         await activities_log(
             entity_type="lead",
             entity_id=existing_lead_id,
@@ -202,6 +193,8 @@ async def ingest(
         payload=final_payload,
         require_all_required=False,
         strict_tags=strict_tags,
+        actor_user_id=actor_user_id,
+        notify_owner=notify_owner,
     )
     return IngestResult(
         action="created",

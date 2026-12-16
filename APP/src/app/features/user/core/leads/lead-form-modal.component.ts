@@ -226,7 +226,7 @@ export class LeadFormModalComponent extends BaseFormModalComponent {
     if (!this.isEdit()) {
       this.contactBasics.controls.full_name.setValidators([
         commonValidators.required,
-        commonValidators.name,
+        commonValidators.contactName,
         commonValidators.maxLength(255),
       ]);
       this.contactBasics.controls.phone.setValidators([

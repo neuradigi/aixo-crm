@@ -586,15 +586,6 @@ export class EmbedIntegrationsTabComponent {
     this.dirty.set(true);
   }
 
-  protected onOptionInput(index: number, event: Event): void {
-    const raw = (event.target as HTMLInputElement).value;
-    const options = raw
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    this.updateField(index, { options });
-  }
-
   protected interestOptionsValue(): string {
     const cur = this.config();
     if (!cur) return '';
@@ -611,10 +602,21 @@ export class EmbedIntegrationsTabComponent {
     return cur.fields.findIndex((f) => f.key === 'interest');
   });
 
+  /** Options make "interest" a dropdown; clearing them turns it back
+   *  into a free-text answer (a text field may not carry options). */
   protected onInterestOptionsInput(event: Event): void {
     const idx = this.interestIndex();
     if (idx < 0) return;
-    this.onOptionInput(idx, event);
+    const options = (event.target as HTMLInputElement).value
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    this.updateField(
+      idx,
+      options.length > 0
+        ? { field_type: 'select', options }
+        : { field_type: 'text', options: null },
+    );
   }
 
   protected onSubmitLabelInput(event: Event): void {

@@ -131,6 +131,23 @@ export function nameValidator(control: AbstractControl): ValidationErrors | null
 }
 
 /**
+ * Customer name (contact / lead / walk-in) — any language, digits and
+ * punctuation, as people actually type them ("AB Contact 01",
+ * "राहुल शर्मा"). Only a blank value fails; length is capped by the
+ * caller's `maxLength(255)`. Mirrors `validate_contact_name` in
+ * `api/src/app/shared/validators.py`, which every API path and CSV
+ * import uses, so a name the form accepts is never rejected elsewhere.
+ * Staff / account names keep the stricter `nameValidator`.
+ *
+ * Returns `nameInvalid` so the forms' existing error slot renders it.
+ */
+export function contactNameValidator(control: AbstractControl): ValidationErrors | null {
+  const raw = control.value;
+  if (isEmpty(raw)) return null;
+  return String(raw).trim() ? null : { nameInvalid: REASON.requiredMissing };
+}
+
+/**
  * RFC-lite email check — must contain `@` and a `.` in the domain, no
  * spaces, max 254 chars. Deliberately looser than the full RFC 5322
  * grammar; matches what HubSpot / Salesforce accept.

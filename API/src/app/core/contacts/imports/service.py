@@ -549,6 +549,8 @@ async def _run_commit(
         if shape_error is not None:
             errors.append(shape_error.model_dump())
             continue
+        # Stored the way the shared rule cleans it, same as Add contact.
+        full_name = validators.validate_contact_name(full_name)
 
         method_error = _check_contact_method(row_no, mapped)
         if method_error is not None:
@@ -777,7 +779,7 @@ def _check_row_shape(row_no: int, mapped: dict[str, Any]) -> RowError | None:
     """
     full_name = mapped.get("full_name") or ""
     try:
-        validators.validate_name(full_name)
+        validators.validate_contact_name(full_name)
     except validators.ValidationError as exc:
         return RowError(
             row=row_no,

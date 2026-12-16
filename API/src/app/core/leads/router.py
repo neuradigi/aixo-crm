@@ -38,7 +38,7 @@ from src.app.core.leads import scoring
 from src.app.core.leads.auto_send.schemas import AutoSendPreview, AutoSendSummary
 from src.app.core.leads.csv_export import export_filename, export_rows
 from src.app.core.leads.ingest import ingest as ingest_lead
-from src.app.core.leads.models import LeadStatus
+from src.app.core.leads.models import LeadSource, LeadStatus
 from src.app.core.leads.schemas import (
     LeadBulkDelete,
     LeadBulkDeleteResult,
@@ -180,7 +180,7 @@ async def list_leads_endpoint(
         ),
     ),
     q: str | None = Query(default=None, max_length=255),
-    source: str | None = Query(default=None, max_length=64),
+    source: LeadSource | None = Query(default=None),
     last_activity_lt: datetime | None = Query(default=None),
     last_activity_gt: datetime | None = Query(default=None),
     # Inclusive date range on ``created_at``. UTC-anchored; a bare date
@@ -307,7 +307,7 @@ async def export_leads_csv_endpoint(
     status_filter: LeadStatus | None = Query(default=None, alias="status"),
     assigned_to: uuid.UUID | None = Query(default=None),
     q: str | None = Query(default=None, max_length=255),
-    source: str | None = Query(default=None, max_length=64),
+    source: LeadSource | None = Query(default=None),
     last_activity_lt: datetime | None = Query(default=None),
     last_activity_gt: datetime | None = Query(default=None),
     created_from: date | None = Query(default=None),

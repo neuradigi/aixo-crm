@@ -8,7 +8,9 @@ errors and `errors.csv` rows read identically.
 
 Rule matrix (locked in tasks/application-updates/step-1-shared-validators.md):
 
-- name     letters / spaces / . - '        2–100 chars, trimmed
+- name     letters / spaces / . - '        2–100 chars, trimmed (staff / account names)
+- contact  any language, digits, punctuation  1–255 chars once whitespace is collapsed
+  name     (customer names everywhere)        and control characters are dropped
 - email    RFC-lite, must have @ and .     max 254, lowercased on return
 - phone    E.164 with mandatory `+<code>`  8–15 digits after `+`, separators stripped
 - password 8–128 chars with upper, lower, digit, special
@@ -23,6 +25,7 @@ so the two sides can never silently drift.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -34,6 +37,7 @@ REASON_REQUIRED_MISSING = "required field missing"
 REASON_INVALID_EMAIL = "invalid email format"
 REASON_INVALID_PHONE = "phone must include country code (e.g. +919876543210)"
 REASON_INVALID_NAME = "name contains disallowed characters"
+REASON_CONTACT_NAME_TOO_LONG = "name must be at most 255 characters"
 REASON_WEAK_PASSWORD = "password must be 8–128 chars with upper, lower, digit, and special"
 REASON_INVALID_URL = "invalid URL"
 
@@ -51,7 +55,9 @@ PHONE_RE = re.compile(r"^\+[1-9][0-9]{7,14}$")
 URL_RE = re.compile(r"^https?://[^\s]+$")
 
 _PHONE_SEPARATORS_RE = re.compile(r"[\s()\-]")
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
 
+CONTACT_NAME_MAX = 255
 EMAIL_MAX = 254
 URL_MAX = 2048
 PASSWORD_MIN = 8
@@ -89,6 +95,25 @@ def validate_name(value: str) -> str:
     if not NAME_RE.match(trimmed):
         raise ValidationError(REASON_INVALID_NAME, value=value)
     return trimmed
+
+
+def validate_contact_name(value: str) -> str:
+    """Return a customer's name, cleaned: whitespace runs (tabs, line
+    breaks) become one space, other control characters are dropped, the
+    ends are trimmed. Any language, digits and punctuation are kept —
+    names arrive from forms, ads, imports and WhatsApp as people typed
+    them ("AB Contact 01", "राहुल शर्मा", "Asha (Mumbai)").
+
+    One rule for every place a contact name enters the CRM, so a name
+    Add contact accepts is never rejected by an import.
+    """
+    collapsed = _WHITESPACE_RUN_RE.sub(" ", value or "")
+    cleaned = "".join(ch for ch in collapsed if unicodedata.category(ch) != "Cc").strip()
+    if not cleaned:
+        raise ValidationError(REASON_REQUIRED_MISSING, value=value)
+    if len(cleaned) > CONTACT_NAME_MAX:
+        raise ValidationError(REASON_CONTACT_NAME_TOO_LONG, value=value)
+    return cleaned
 
 
 def validate_email(value: str) -> str:

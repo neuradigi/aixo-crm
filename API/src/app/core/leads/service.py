@@ -26,7 +26,8 @@ Responsibilities:
    ``create_lead`` and ``update_lead``.
 
 Filtered list joins the `contacts` table so `q` (name/phone/email
-search) and `source` (contact.source equality) can apply.
+search) and `tags` (contact tags) can apply; `source` filters on the
+lead's own channel.
 """
 
 from __future__ import annotations
@@ -51,10 +52,12 @@ from src.app.core.contacts.models import Contact
 from src.app.core.leads import data_access as _da
 from src.app.core.leads import filter_dsl, scoring
 from src.app.core.leads.auto_send.schemas import AutoSendPreview, AutoSendSummary
+from src.app.core.leads.constants import LEAD_SOURCE_LABELS
 from src.app.core.leads.csv_export import resolve_custom_columns
 from src.app.core.leads.models import (
     Lead,
     LeadScoringRule,
+    LeadSource,
     LeadStatus,
 )
 from src.app.core.leads.schemas import (
@@ -205,8 +208,15 @@ async def create_lead(
     payload: LeadCreate,
     require_all_required: bool = True,
     strict_tags: bool = True,
+    actor_user_id: uuid.UUID | None = None,
+    notify_owner: bool = True,
 ) -> Lead:
     """Create a lead.
+
+    `actor_user_id` is the signed-in user creating it (None for
+    forms, ads, imports); the owner is notified unless they created
+    the lead themselves, or `notify_owner=False` (a batch that sends
+    one summary at the end).
 
     `require_all_required=True` (default) enforces every required
     custom-field definition — the right behaviour for staff-driven
@@ -322,6 +332,14 @@ async def create_lead(
             from_user_id=None,
             to_user_id=lead.assigned_to_id,
         )
+        if notify_owner:
+            await _notify_lead_assigned(
+                session,
+                org_id=org_id,
+                leads=[lead],
+                to_user_id=lead.assigned_to_id,
+                actor_user_id=actor_user_id,
+            )
 
     return lead
 
@@ -471,6 +489,79 @@ async def _publish_lead_assigned(
             org_id,
             lead.id,
             to_user_id,
+        )
+
+
+async def _notify_lead_assigned(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    leads: list[Lead],
+    to_user_id: uuid.UUID,
+    actor_user_id: uuid.UUID | None,
+    notify_self: bool = False,
+) -> None:
+    """Bell the new owner of ``leads`` (``lead.assigned``).
+
+    One lead names its contact and source and links to the lead; several
+    (bulk reassign, offboarding) send one summary linking to the list.
+    Skipped when people assign leads to themselves, unless
+    ``notify_self`` — workflow routing acts as the workflow's creator,
+    who still needs to hear about a lead the round robin handed them.
+    Called after the caller's commit; ``notify`` never raises.
+    """
+    if not leads or (to_user_id == actor_user_id and not notify_self):
+        return
+    from src.app.core.notifications import service as notifications
+
+    if len(leads) == 1:
+        lead = leads[0]
+        contact = await _contacts_da.get_contact(session, lead.contact_id)
+        name = contact.full_name if contact is not None else "A lead"
+        source = LEAD_SOURCE_LABELS.get(lead.source) if lead.source else None
+        title = "New lead assigned to you"
+        body = f"{name} · from {source}" if source else name
+        payload: dict[str, Any] = {
+            "lead_id": str(lead.id),
+            "deeplink": f"/user/leads/{lead.id}",
+        }
+    else:
+        title = f"{len(leads)} leads assigned to you"
+        body = "Open Leads to see them."
+        payload = {"count": len(leads), "deeplink": "/user/leads"}
+    await notifications.notify(
+        org_id=org_id,
+        user_id=to_user_id,
+        type="lead.assigned",
+        title=title,
+        body=body,
+        payload=payload,
+    )
+
+
+async def notify_leads_assigned(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    lead_ids_by_owner: dict[uuid.UUID, list[uuid.UUID]],
+) -> None:
+    """One ``lead.assigned`` bell per owner for leads a batch shared out
+    (CSV import), which ingested them with ``notify_owner=False``. One
+    read for every lead in the batch."""
+    ids = [lead_id for owner_ids in lead_ids_by_owner.values() for lead_id in owner_ids]
+    if not ids:
+        return
+    by_id = {
+        lead.id: lead
+        for lead in await _da.list_leads_by_ids_in_org(session, ids=ids, org_id=org_id)
+    }
+    for owner_id, owner_ids in lead_ids_by_owner.items():
+        await _notify_lead_assigned(
+            session,
+            org_id=org_id,
+            leads=[by_id[lead_id] for lead_id in owner_ids if lead_id in by_id],
+            to_user_id=owner_id,
+            actor_user_id=None,
         )
 
 
@@ -680,6 +771,7 @@ async def update_lead(
         lead = ensure_found(await get_lead(session, lead_id), entity="lead")
 
     before = _snapshot(lead)
+    prior_owner = lead.assigned_to_id
     changes = payload.model_dump(exclude_unset=True)
 
     if "contact_id" in changes and changes["contact_id"] is not None:
@@ -729,6 +821,23 @@ async def update_lead(
             org_id=lead.org_id,
             lead=lead,
             changed_fields=sorted(changed_fields),
+        )
+    # An owner change from the Edit form is an assignment like any
+    # reassign: same `lead.assigned` event and owner bell.
+    if lead.assigned_to_id is not None and lead.assigned_to_id != prior_owner:
+        await _publish_lead_assigned(
+            session,
+            org_id=lead.org_id,
+            lead=lead,
+            from_user_id=prior_owner,
+            to_user_id=lead.assigned_to_id,
+        )
+        await _notify_lead_assigned(
+            session,
+            org_id=lead.org_id,
+            leads=[lead],
+            to_user_id=lead.assigned_to_id,
+            actor_user_id=caller.legacy_uuid if caller is not None else None,
         )
     return lead
 
@@ -798,7 +907,7 @@ async def _build_list_query(
     assigned_to: uuid.UUID | None,
     unassigned_only: bool = False,
     q: str | None,
-    source: str | None,
+    source: LeadSource | None,
     last_activity_lt: datetime | None,
     last_activity_gt: datetime | None,
     created_from: date | None = None,
@@ -886,9 +995,10 @@ async def _build_list_query(
             )
         )
         needs_contact_join = True
-    if source:
-        filters.append(Contact.source == source)
-        needs_contact_join = True
+    if source is not None:
+        # The lead's own channel — a returning customer's contact keeps
+        # its first-touch source, but each lead records where it came from.
+        filters.append(Lead.source == source)
     if tags:
         # Tags describe the person, so they live on the contact. Array
         # overlap (`&&`) — any of the picked tags — uses the GIN index.
@@ -999,7 +1109,7 @@ async def list_leads_visible_to(
     assigned_to: uuid.UUID | None = None,
     unassigned_only: bool = False,
     q: str | None = None,
-    source: str | None = None,
+    source: LeadSource | None = None,
     last_activity_lt: datetime | None = None,
     last_activity_gt: datetime | None = None,
     created_from: date | None = None,
@@ -1073,7 +1183,7 @@ async def list_leads(
     assigned_to: uuid.UUID | None = None,
     unassigned_only: bool = False,
     q: str | None = None,
-    source: str | None = None,
+    source: LeadSource | None = None,
     last_activity_lt: datetime | None = None,
     last_activity_gt: datetime | None = None,
     created_from: date | None = None,
@@ -1209,7 +1319,7 @@ async def list_leads_where(
     status_filter: LeadStatus | None = None,
     assigned_to: uuid.UUID | None = None,
     q: str | None = None,
-    source: str | None = None,
+    source: LeadSource | None = None,
     last_activity_lt: datetime | None = None,
     last_activity_gt: datetime | None = None,
     created_from: date | None = None,
@@ -1613,9 +1723,13 @@ async def reassign_lead(
     assigned_to_id: uuid.UUID | None,
     note: str | None,
     actor_user_id: uuid.UUID | None,
+    notify_self: bool = False,
 ) -> Lead:
     """Single-row reassign. Writes an `Activity(type=reassign)` on the
-    same session so the lead update + the timeline row commit atomically."""
+    same session so the lead update + the timeline row commit atomically.
+
+    The new owner is notified unless they reassigned it to themselves;
+    `notify_self` (workflow routing) notifies them regardless."""
     lead = ensure_found(await get_lead(session, lead_id), entity="lead")
     if assigned_to_id is not None:
         await _assert_user_in_org(session, org_id=org_id, user_uuid=assigned_to_id)
@@ -1659,6 +1773,14 @@ async def reassign_lead(
             lead=lead,
             from_user_id=before_id,
             to_user_id=assigned_to_id,
+        )
+        await _notify_lead_assigned(
+            session,
+            org_id=org_id,
+            leads=[lead],
+            to_user_id=assigned_to_id,
+            actor_user_id=actor_user_id,
+            notify_self=notify_self,
         )
     return lead
 
@@ -1725,7 +1847,8 @@ async def bulk_reassign_leads(
 
     # Fan out `lead.assigned` events per touched row when the new
     # owner is a real user (unassign → null skips — no one to notify).
-    # Same event the single-row reassign path publishes.
+    # Same event the single-row reassign path publishes. The owner gets
+    # one bell for the whole batch.
     if assigned_to_id is not None:
         for lead, before_id, _snap in assigned_rows:
             await _publish_lead_assigned(
@@ -1735,6 +1858,13 @@ async def bulk_reassign_leads(
                 from_user_id=before_id,
                 to_user_id=assigned_to_id,
             )
+        await _notify_lead_assigned(
+            session,
+            org_id=org_id,
+            leads=[lead for lead, _before_id, _snap in assigned_rows],
+            to_user_id=assigned_to_id,
+            actor_user_id=actor_user_id,
+        )
     return reassigned
 
 
@@ -2250,8 +2380,8 @@ async def log_update_for_lead(
     #     `assigned_to_id=null` is a legal "clear owner" signal that
     #     Pydantic can't distinguish from an omitted field. Requires
     #     `leads.reassign` (checked in the router).
+    prior_owner = lead.assigned_to_id
     if payload.set_assigned_to and payload.assigned_to_id != lead.assigned_to_id:
-        prior_owner = lead.assigned_to_id
         lead.assigned_to_id = payload.assigned_to_id
         # Structured reassign activity so the timeline can render a
         # proper "Reassigned Ravi → Priya" row (payload preview
@@ -2342,6 +2472,24 @@ async def log_update_for_lead(
                 if payload.if_current_stage != next_stage_key
                 else lead.status.value
             ),
+        )
+
+    # 9b. Owner change → the same `lead.assigned` event and owner bell
+    #     as any reassign.
+    if lead.assigned_to_id is not None and lead.assigned_to_id != prior_owner:
+        await _publish_lead_assigned(
+            session,
+            org_id=org_id,
+            lead=lead,
+            from_user_id=prior_owner,
+            to_user_id=lead.assigned_to_id,
+        )
+        await _notify_lead_assigned(
+            session,
+            org_id=org_id,
+            leads=[lead],
+            to_user_id=lead.assigned_to_id,
+            actor_user_id=actor_id,
         )
 
     # 10. Notify + publish for the follow-up task, if one was created.

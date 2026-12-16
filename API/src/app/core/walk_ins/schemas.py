@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
-from src.app.core.contacts.schemas import ContactOut
+from src.app.core.contacts.schemas import ContactName, ContactOut
 from src.app.core.walk_ins.models import WalkInStatus
 from src.app.shared.schemas import TimestampedOrgScopedOut
 
@@ -59,7 +59,7 @@ class QuickRegisterPayload(BaseModel):
     a deduplication key; everything else is optional."""
 
     phone: str = Field(min_length=1, max_length=32)
-    full_name: str = Field(min_length=1, max_length=255)
+    full_name: ContactName
     email: EmailStr | None = None
     source: str | None = Field(default=None, max_length=64)
     requirement: str | None = None

@@ -87,6 +87,7 @@ from src.app.core.leads.imports.parser import HeaderInfo, ParsedRow, parse_rows
 from src.app.core.leads.ingest import ingest as ingest_lead
 from src.app.core.leads.models import LeadSource
 from src.app.core.leads.schemas import LeadCreate
+from src.app.core.leads.service import notify_leads_assigned
 from src.app.core.pipelines.service import get_pipeline_by_key
 from src.app.shared import validators as shared_validators
 from src.app.shared.context import RequestContext, reset_context, set_context
@@ -165,7 +166,7 @@ async def process_lead_import_async(import_id: uuid.UUID) -> dict[str, Any]:
             raise
 
         try:
-            counts, error_rows, skipped_rows, warning_rows = await _commit_rows(
+            counts, error_rows, skipped_rows, warning_rows, assigned = await _commit_rows(
                 org_id=org_id, mapping=mapping, rows_iter=rows_iter
             )
         except Exception as exc:
@@ -212,6 +213,8 @@ async def process_lead_import_async(import_id: uuid.UUID) -> dict[str, Any]:
             row.skipped_report_path = skipped_report_path
             row.warnings_report_path = warnings_report_path
             await session.commit()
+            # One "leads assigned to you" bell per owner, not one per row.
+            await notify_leads_assigned(session, org_id=org_id, lead_ids_by_owner=assigned)
 
         await audit.log(
             "lead_imports.completed",
@@ -307,8 +310,12 @@ async def _commit_rows(
     list[dict[str, Any]],
     list[dict[str, Any]],
     list[dict[str, Any]],
+    dict[uuid.UUID, list[uuid.UUID]],
 ]:
     """Walk the parsed-row iterator and create one contact+lead per row.
+
+    Also returns the new leads by round-robin owner, so the caller sends
+    each owner one summary bell when the import completes.
 
     Each row's writes happen in their own session/transaction so a
     single bad row doesn't roll back the batch. Three per-row buffers
@@ -340,6 +347,7 @@ async def _commit_rows(
     error_reasons: dict[str, int] = {}
     skipped_reasons: dict[str, int] = {}
     warning_reasons: dict[str, int] = {}
+    assigned: dict[uuid.UUID, list[uuid.UUID]] = {}
 
     # Load org-scoped registries once per import — every row reuses
     # them. Custom-field routing splits `custom_data.*` mapped cells
@@ -466,6 +474,7 @@ async def _commit_rows(
                     source=LeadSource.bulk_import,
                     contact_id=contact_id,
                     lead_payload=lead_payload,
+                    notify_owner=False,
                 )
                 if result.action == "merged":
                     # `duplicates_skipped` keeps its original meaning
@@ -490,6 +499,8 @@ async def _commit_rows(
                     # substitution was moot (no new lead was created).
                 else:
                     imported += 1
+                    if result.assignee_id is not None:
+                        assigned.setdefault(result.assignee_id, []).append(result.lead_id)
                     if stage_fallback is not None:
                         # Stamp the substitution onto the new lead's
                         # timeline + increment the warnings surface.
@@ -552,6 +563,7 @@ async def _commit_rows(
         error_rows,
         skipped_rows,
         warning_rows,
+        assigned,
     )
 
 
@@ -705,7 +717,7 @@ def _validate_row_shape(
     that are blank sail through.
     """
     try:
-        shared_validators.validate_name(full_name)
+        shared_validators.validate_contact_name(full_name)
     except shared_validators.ValidationError as exc:
         return _make_error_row(parsed, exc.reason, column="contact.full_name", value=full_name)
 

@@ -26,6 +26,12 @@ from src.app.shared.schemas import (
     PaginatedResponse,
     TimestampedOrgScopedOut,
 )
+from src.app.shared.validators import validate_contact_name
+
+# A customer's name as every API surface accepts it — the same rule the
+# CSV imports apply (`validate_contact_name`), so a name the form takes is
+# never rejected by an import.
+ContactName = Annotated[str, AfterValidator(validate_contact_name)]
 
 _TAG_MAX = 64
 # Most tags one contact may carry; the service enforces it on the
@@ -62,7 +68,7 @@ TagName = Annotated[str, AfterValidator(_validate_tag)]
 
 
 class ContactCreate(BaseModel):
-    full_name: str = Field(min_length=1, max_length=255)
+    full_name: ContactName
     phone: str | None = Field(default=None, max_length=32)
     email: EmailStr | None = None
     source: str | None = Field(default=None, max_length=64)
@@ -89,7 +95,7 @@ class ContactUpdate(BaseModel):
     activities-service insert hook; never accepted from the client.
     """
 
-    full_name: str | None = Field(default=None, min_length=1, max_length=255)
+    full_name: ContactName | None = None
     phone: str | None = Field(default=None, max_length=32)
     email: EmailStr | None = None
     source: str | None = Field(default=None, max_length=64)

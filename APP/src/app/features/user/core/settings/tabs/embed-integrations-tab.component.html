@@ -455,14 +455,14 @@
                 <label class="mb-1 block text-xs font-medium text-default">
                   Interest options
                   <span class="font-normal text-faint"
-                    >(comma-separated; used when "interest" is a select field)</span
+                    >(comma-separated to show a dropdown; leave blank for a free-text answer)</span
                   >
                 </label>
                 <input
                   type="text"
                   [value]="interestOptionsValue()"
                   (input)="onInterestOptionsInput($event)"
-                  placeholder="Sofas, Beds, Dining, Wardrobes, Other"
+                  placeholder="e.g. Option A, Option B, Other"
                   class="block w-full rounded-lg border border-subtle bg-surface px-3 py-2 text-sm"
                 />
               </div>

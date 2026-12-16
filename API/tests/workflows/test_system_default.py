@@ -10,10 +10,10 @@ Covers:
   * Those three can now be archived like any other workflow.
   * Rows installed as system defaults before the change still refuse
     archive (:class:`WorkflowLocked`).
-  * The Lead Auto-Triage seed graph has the expected structure (8
+  * The Lead Auto-Triage seed graph has the expected structure (6
     nodes: lead.created trigger, source switch with the paid-ad tag,
-    routing, tag, notify, task, goal — workflow-builder-contract
-    step 16).
+    tag, task, goal). No routing or notify step: the lead intake
+    assigns owners and the core bells them.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ pytestmark = pytest.mark.asyncio
 
 
 def test_lead_auto_triage_graph_has_expected_structure():
-    """Pin the 8-node intake graph so a refactor of
+    """Pin the 6-node intake graph so a refactor of
     `_lead_auto_triage_graph` can't silently drop required steps."""
     entry = next(e for e in wf_gallery.CATALOG if e.id == "lead.auto_triage")
     graph = entry.graph_preview
@@ -60,16 +60,20 @@ def test_lead_auto_triage_graph_has_expected_structure():
     # One branch.switch on the lead's source (there's no score on
     # lead.created to switch on).
     assert nodes_by_type.get("branch.switch") == 1
-    # Routing assignment.
-    assert nodes_by_type.get("routing.round_robin") == 1
+    # No routing or notify step: the lead intake round-robins inbound
+    # leads (a hand-added lead stays with its creator) and the core
+    # bells the new owner, so re-routing here would override both.
+    assert not any(t.startswith("routing.") for t in nodes_by_type)
+    assert "flow_control.notify_user" not in nodes_by_type
     # No stamp steps: they wrote fields a workflow can't set
-    # (workflow-builder-contract step 12); routing assigns the lead.
+    # (workflow-builder-contract step 12).
     assert "record.update_lead_field" not in nodes_by_type
     assert "record.update_contact_field" not in nodes_by_type
-    # Paid-ad tag + auto-triaged tag, notify, task.
+    # Paid-ad tag + auto-triaged tag, task for the lead owner.
     assert nodes_by_type.get("tagging.add_tag") == 2
-    assert nodes_by_type.get("flow_control.notify_user") == 1
     assert nodes_by_type.get("record.create_task") == 1
+    task = next(n for n in graph["nodes"] if n["type"] == "record.create_task")
+    assert task["config"]["assignee"] == {"kind": "lead_owner"}
     # No Slack step (it can't run without an org Slack connection);
     # one Goal step (workflow-builder-contract step 6b).
     assert "send.slack" not in nodes_by_type

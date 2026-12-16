@@ -2,6 +2,7 @@ import { FormControl, FormGroup } from '@angular/forms';
 
 import {
   REASON,
+  contactNameValidator,
   emailValidator,
   matchFieldValidator,
   nameValidator,
@@ -65,6 +66,25 @@ describe('shared validators', () => {
     it('rejects too-long names with a length-specific reason', () => {
       const v = 'A'.repeat(101);
       expect(nameValidator(ctl(v))).toEqual({ nameInvalid: REASON.nameTooLong });
+    });
+  });
+
+  describe('contactNameValidator', () => {
+    it('returns null for empty values', () => {
+      expect(contactNameValidator(ctl(''))).toBeNull();
+      expect(contactNameValidator(ctl(null))).toBeNull();
+    });
+
+    it('accepts names with digits, any language and punctuation', () => {
+      for (const v of ['AB Contact 01', 'राहुल शर्मा', 'Asha (Mumbai)', 'J']) {
+        expect(contactNameValidator(ctl(v)))
+          .withContext(v)
+          .toBeNull();
+      }
+    });
+
+    it('rejects a blank name', () => {
+      expect(contactNameValidator(ctl('   '))).toEqual({ nameInvalid: REASON.requiredMissing });
     });
   });
 

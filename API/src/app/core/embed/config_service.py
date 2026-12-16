@@ -89,14 +89,15 @@ def _default_document() -> WidgetConfigDocument:
                 order=2,
                 field_type="email",
             ),
+            # Free text so every business can use it as-is; the owner
+            # types options in Settings → Forms to turn it into a dropdown.
             WidgetConfigField(
                 key="interest",
                 label="Interested in",
-                placeholder="Sofa, Bed, Wardrobe…",
+                placeholder="What are you looking for?",
                 required=False,
                 order=3,
-                field_type="select",
-                options=["Sofas", "Beds", "Dining", "Wardrobes", "Other"],
+                field_type="text",
             ),
             WidgetConfigField(
                 key="notes",

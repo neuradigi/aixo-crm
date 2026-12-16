@@ -26,6 +26,7 @@ from src.app.shared.validators import (
     PHONE_RE,
     URL_RE,
     ValidationError,
+    validate_contact_name,
     validate_email,
     validate_name,
     validate_password_strength,
@@ -63,6 +64,41 @@ def test_validate_name_rejects_bad(value: str) -> None:
     with pytest.raises(ValidationError) as exc:
         validate_name(value)
     assert exc.value.reason == validators.REASON_INVALID_NAME
+
+
+# ---------------------------------------------------------------------------
+# validate_contact_name
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("AB Contact 01", "AB Contact 01"),
+        ("राहुल शर्मा", "राहुल शर्मा"),
+        ("Asha (Mumbai) 😀", "Asha (Mumbai) 😀"),
+        ("  Asha \t\n Reddy  ", "Asha Reddy"),
+        ("Asha\x00Reddy", "AshaReddy"),
+        ("J", "J"),
+    ],
+)
+def test_validate_contact_name_keeps_what_people_type(value: str, expected: str) -> None:
+    assert validate_contact_name(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("", validators.REASON_REQUIRED_MISSING),
+        (" \t\n ", validators.REASON_REQUIRED_MISSING),
+        ("\x00\x07", validators.REASON_REQUIRED_MISSING),
+        ("a" * 256, validators.REASON_CONTACT_NAME_TOO_LONG),
+    ],
+)
+def test_validate_contact_name_rejects_blank_and_too_long(value: str, reason: str) -> None:
+    with pytest.raises(ValidationError) as exc:
+        validate_contact_name(value)
+    assert exc.value.reason == reason
 
 
 # ---------------------------------------------------------------------------

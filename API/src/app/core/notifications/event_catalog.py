@@ -26,6 +26,16 @@ class NotificationEventEntry:
 
 
 CATALOG: list[NotificationEventEntry] = [
+    # --- Leads ------------------------------------------------------------
+    NotificationEventEntry(
+        event_type="lead.assigned",
+        label="New lead assigned to me",
+        description=(
+            "A lead was assigned to you — shared out from a form, ad or import, "
+            "reassigned by a teammate, or routed by a workflow."
+        ),
+        group="Leads",
+    ),
     # --- Appointments -----------------------------------------------------
     NotificationEventEntry(
         event_type="appointment.assigned",

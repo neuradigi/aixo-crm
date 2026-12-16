@@ -136,7 +136,7 @@ export class RegisterWalkinModalComponent extends BaseFormModalComponent {
     }),
     full_name: this.fb.control('', {
       nonNullable: true,
-      validators: [Validators.required, commonValidators.name, Validators.maxLength(255)],
+      validators: [Validators.required, commonValidators.contactName, Validators.maxLength(255)],
     }),
     email: this.fb.control('', {
       nonNullable: true,
@@ -206,7 +206,7 @@ export class RegisterWalkinModalComponent extends BaseFormModalComponent {
 
     this.form.controls.full_name.setValidators([
       Validators.required,
-      commonValidators.name,
+      commonValidators.contactName,
       Validators.maxLength(255),
     ]);
     this.form.controls.full_name.updateValueAndValidity({ emitEvent: false });

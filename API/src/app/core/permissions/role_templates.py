@@ -65,6 +65,11 @@ _CORE_ADMIN_KEYS: list[str] = [
     "leads.import",
     "leads.reassign",
     "leads.export",
+    # Round-robin eligibility for ad / widget / import leads. Every
+    # default role holds it so inbound leads are shared across the team
+    # instead of landing Unassigned; an Owner removes it on the Roles
+    # page from anyone who shouldn't receive leads.
+    "leads.own",
     "appointments.read",
     "appointments.write",
     "appointments.reassign",
@@ -229,10 +234,6 @@ _CORE_OWNER_KEYS: list[str] = _CORE_ADMIN_KEYS + [
     # invoice surface but cannot mutate plan / payment state.
     "billing.manage",
     "leads.scoring.manage",
-    # Round-robin eligibility for ad / widget / import leads. The Owner
-    # role is locked (no UI edit), so without this grant an org whose
-    # only seller is the owner gets every inbound lead Unassigned.
-    "leads.own",
     # mailgun-inbound Step 5 — inspect / reprocess the Mailgun
     # inbound-email DLQ. Owner-only because the DLQ can contain PII
     # from every SMTP-sender inbound that failed ingest (spoofed
@@ -253,6 +254,8 @@ _CORE_EMPLOYEE_KEYS: list[str] = [
     "contacts.write",
     "leads.read",
     "leads.write",
+    # In the round-robin pool for inbound leads, same as Owner / Admin.
+    "leads.own",
     "activities.read",
     "activities.write",
     "tasks.read",

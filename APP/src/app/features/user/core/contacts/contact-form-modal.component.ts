@@ -117,7 +117,7 @@ export class ContactFormModalComponent extends BaseFormModalComponent {
   readonly standard = this.fb.group({
     full_name: [
       '',
-      [commonValidators.required, commonValidators.name, commonValidators.maxLength(255)],
+      [commonValidators.required, commonValidators.contactName, commonValidators.maxLength(255)],
     ],
     phone: ['+', [commonValidators.phone(), commonValidators.maxLength(32)]],
     email: ['', [commonValidators.email, commonValidators.maxLength(254)]],
@@ -159,10 +159,10 @@ export class ContactFormModalComponent extends BaseFormModalComponent {
    * stays required always (registry locks it).
    */
   protected applyStandardValidators(map: Record<string, StandardFieldRendered>): void {
-    // full_name — always required + name shape + max 255 (backend NOT NULL, backend max 255).
+    // full_name — always required + not blank + max 255 (backend NOT NULL, backend max 255).
     this.standard.controls.full_name.setValidators([
       commonValidators.required,
-      commonValidators.name,
+      commonValidators.contactName,
       commonValidators.maxLength(255),
     ]);
     this.standard.controls.full_name.updateValueAndValidity({

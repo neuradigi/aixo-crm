@@ -24,6 +24,7 @@ from pydantic import (
     model_validator,
 )
 
+from src.app.core.contacts.schemas import ContactName
 from src.app.core.leads.schemas import TagRules
 from src.app.shared.schemas import ORMModel
 
@@ -139,7 +140,7 @@ class EmbedSubmission(BaseModel):
     """
 
     embed_key: str | None = Field(default=None, max_length=128)
-    full_name: str = Field(min_length=1, max_length=255)
+    full_name: ContactName
     phone: str | None = Field(default=None, max_length=32)
     email: EmailStr | None = None
     interest: str | None = Field(default=None, max_length=255)

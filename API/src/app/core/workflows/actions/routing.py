@@ -334,6 +334,8 @@ async def _assign_to_user(
             lead_id = getattr(run, "_routing_lead_id", None)
             if lead_id is None:
                 return "target_not_found", "no lead_id available"
+            # The actor is the workflow's creator (or the picked user);
+            # the picked user still hears about the lead either way.
             await leads_service.reassign_lead(
                 session,
                 lead_id=lead_id,
@@ -341,6 +343,7 @@ async def _assign_to_user(
                 assigned_to_id=user_id,
                 note=note,
                 actor_user_id=actor_user_id,
+                notify_self=True,
             )
             return None, None
         if target == "contact.assigned_to_id":

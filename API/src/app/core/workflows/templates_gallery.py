@@ -112,30 +112,29 @@ def _deal_won_graph() -> dict[str, Any]:
 
 
 # --- Step 21: Lead Auto-Triage graph (the system-default day-one
-# safety net). Matches the Salesforce / HubSpot / Zoho default-
-# assignment pattern: every new lead gets a route + tag + notify +
-# follow-up task; paid-ad leads are tagged on the way. Internal-only —
-# no contact-facing sends. -------------------------------------------
+# safety net): every new lead is tagged (paid-ad leads too) and its
+# owner gets a follow-up task. Ownership itself is decided before the
+# workflow runs — the lead intake round-robins inbound leads across
+# everyone with ``leads.own`` and a lead added by hand stays with its
+# creator — and the core bells the owner on assignment, so the graph
+# neither re-routes nor notifies. Internal-only — no contact-facing
+# sends. ------------------------------------------------------------
 
 
 def _lead_auto_triage_graph() -> dict[str, Any]:
-    """Build the 8-node Lead Auto-Triage graph (D17: every step in the
-    engine's own settings).
+    """Build the 6-node Lead Auto-Triage graph (D17: every step in the
+    engine's own settings, none needing per-org setup).
 
         trigger(lead.created)
           → branch.switch by source     # Google / Meta ads → tag "paid-ad"
-          → routing.round_robin         # pick the role / people before going live
           → tagging.add_tag "auto-triaged"
-          → flow_control.notify_user    # the lead owner — whoever routing picked
           → record.create_task          # follow-up for the lead owner, due tomorrow
           → flow_control.goal "Lead triaged"
     """
     trigger_id = "lead-triage-trigger"
     source_branch_id = "lead-triage-source-branch"
     paid_tag_id = "lead-triage-paid-tag"
-    route_id = "lead-triage-route"
     tag_id = "lead-triage-tag"
-    notify_id = "lead-triage-notify"
     task_id = "lead-triage-task"
     goal_id = "lead-triage-goal"
 
@@ -168,38 +167,16 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
             "label": "Tag paid ad",
         },
         {
-            "id": route_id,
-            "type": "routing.round_robin",
-            "position": {"x": 360, "y": 460},
-            # Pick the role / people before going live (an org's roles
-            # aren't known to the gallery).
-            "config": {},
-            "label": "Round-robin assign",
-        },
-        {
             "id": tag_id,
             "type": "tagging.add_tag",
-            "position": {"x": 360, "y": 600},
+            "position": {"x": 360, "y": 460},
             "config": {"tag": "auto-triaged"},
             "label": "Tag auto-triaged",
         },
         {
-            "id": notify_id,
-            "type": "flow_control.notify_user",
-            "position": {"x": 360, "y": 740},
-            # The lead owner is read live, so it's whoever the round robin
-            # just assigned.
-            "config": {
-                "recipient": {"kind": "lead_owner"},
-                "title": "New lead assigned to you",
-                "body": "{{lead.full_name}} from {{lead.source}}",
-            },
-            "label": "Notify assignee",
-        },
-        {
             "id": task_id,
             "type": "record.create_task",
-            "position": {"x": 360, "y": 880},
+            "position": {"x": 360, "y": 600},
             "config": {
                 "title": "Follow up with {{lead.full_name}}",
                 "description": (
@@ -215,8 +192,8 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
         {
             "id": goal_id,
             "type": "flow_control.goal",
-            "position": {"x": 360, "y": 1020},
-            "config": {"name": "Lead triaged + assigned"},
+            "position": {"x": 360, "y": 740},
+            "config": {"name": "Lead triaged"},
             "label": "Lead triaged",
         },
     ]
@@ -226,13 +203,11 @@ def _lead_auto_triage_graph() -> dict[str, Any]:
         # Paid-ad sources get tagged, then join the main path.
         {"id": "e-2a", "source": source_branch_id, "target": paid_tag_id, "label": "google_ads"},
         {"id": "e-2b", "source": source_branch_id, "target": paid_tag_id, "label": "meta_ads"},
-        {"id": "e-2c", "source": source_branch_id, "target": route_id, "label": "default"},
-        {"id": "e-3", "source": paid_tag_id, "target": route_id, "label": None},
+        {"id": "e-2c", "source": source_branch_id, "target": tag_id, "label": "default"},
+        {"id": "e-3", "source": paid_tag_id, "target": tag_id, "label": None},
         # Main flow
-        {"id": "e-4", "source": route_id, "target": tag_id, "label": None},
-        {"id": "e-5", "source": tag_id, "target": notify_id, "label": None},
-        {"id": "e-6", "source": notify_id, "target": task_id, "label": None},
-        {"id": "e-7", "source": task_id, "target": goal_id, "label": None},
+        {"id": "e-4", "source": tag_id, "target": task_id, "label": None},
+        {"id": "e-5", "source": task_id, "target": goal_id, "label": None},
     ]
 
     return {"nodes": nodes, "edges": edges, "goal_node_id": goal_id}
@@ -271,15 +246,13 @@ def _sequence_entry(seq: _sequences.SequenceSeed) -> GalleryTemplate:
 CATALOG: tuple[GalleryTemplate, ...] = (
     GalleryTemplate(
         # Step 21 — renamed from "New Lead Welcome + Auto-Assign" +
-        # rebuilt as the intake graph. Internal-only (round-robin
-        # assign + tag + notify + follow-up task) — no contact-facing
-        # email send.
+        # rebuilt as the intake graph. Internal-only (tag + follow-up
+        # task) — no contact-facing email send.
         id="lead.auto_triage",
         name="New Lead Auto-Triage",
         description=(
-            "Round-robin assign every new lead to a sales rep, tag it "
-            "(paid-ad leads too), notify the assignee and create a "
-            "follow-up task."
+            "Tag every new lead (paid-ad leads too) and create a follow-up "
+            "task for its owner, due tomorrow."
         ),
         category=CATEGORY_SALES,
         channels=["internal"],
